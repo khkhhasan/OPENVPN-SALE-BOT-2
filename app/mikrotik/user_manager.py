@@ -273,11 +273,13 @@ def parse_ros_bytes(value) -> int:
         return int(float(s))
     except ValueError:
         pass
-    mult = {"": 1, "b": 1, "kib": 1024, "kb": 1024, "mib": 1024 ** 2,
-            "mb": 1024 ** 2, "gib": 1024 ** 3, "gb": 1024 ** 3,
-            "tib": 1024 ** 4, "tb": 1024 ** 4}
+    mult = {"": 1, "b": 1, "kib": 1024, "kb": 1024, "k": 1024,
+            "mib": 1024 ** 2, "mb": 1024 ** 2, "m": 1024 ** 2,
+            "gib": 1024 ** 3, "gb": 1024 ** 3, "g": 1024 ** 3,
+            "tib": 1024 ** 4, "tb": 1024 ** 4, "t": 1024 ** 4}
     low = s.lower()
-    for suffix in ("kib", "mib", "gib", "tib", "kb", "mb", "gb", "tb", "b"):
+    for suffix in ("kib", "mib", "gib", "tib", "kb", "mb", "gb", "tb",
+                   "k", "m", "g", "t", "b"):
         if low.endswith(suffix):
             try:
                 return int(round(float(low[: -len(suffix)].strip()) * mult[suffix]))
@@ -379,6 +381,47 @@ def get_all_user_stats(server_id: int) -> dict[str, dict]:
             stats = _ppp_secret_stats(api, name)
             if stats:
                 out[name] = stats
+    return out
+
+
+def _limitation_total(row: dict) -> int:
+    """سقف حجم یک لیمیتیشن UM به بایت: transfer-limit، وگرنه دانلود+آپلود."""
+    transfer = parse_ros_bytes(row.get("transfer-limit"))
+    if transfer > 0:
+        return transfer
+    return (parse_ros_bytes(row.get("download-limit"))
+            + parse_ros_bytes(row.get("upload-limit")))
+
+
+def get_all_volume_limits(server_id: int) -> dict[str, int]:
+    """محدودیت حجم هر کاربر UM از روی پروفایلش: {username: volume_limit_bytes}.
+
+    مسیر: user-profile (کاربر ← پروفایل، ترجیحاً running-active) ←
+    profile-limitation (پروفایل ← لیمیتیشن) ← limitation (transfer-limit یا
+    دانلود+آپلود). اگر چند لیمیتیشن باشد بزرگ‌ترین سقف ملاک است؛ پروفایل بدون
+    محدودیت یعنی ۰ (نامحدود). کاربری که هیچ انتساب پروفایلی ندارد در نقشه نیست.
+    """
+    with get_api(server_id) as api:
+        lim_by_name: dict[str, int] = {}
+        for r in list(api("/user-manager/limitation/print")):
+            if r.get("name") is not None:
+                lim_by_name[str(r["name"])] = _limitation_total(r)
+        lim_by_profile: dict[str, list[str]] = {}
+        for pl in list(api("/user-manager/profile-limitation/print")):
+            if pl.get("profile") is not None and pl.get("limitation") is not None:
+                lim_by_profile.setdefault(str(pl["profile"]), []).append(
+                    str(pl["limitation"]))
+        prof_by_user: dict[str, list[tuple[str, str]]] = {}
+        for up in list(api("/user-manager/user-profile/print")):
+            if up.get("user") is not None and up.get("profile") is not None:
+                prof_by_user.setdefault(str(up["user"]), []).append(
+                    (str(up.get("state") or ""), str(up["profile"])))
+    out: dict[str, int] = {}
+    for user, profs in prof_by_user.items():
+        chosen = [p for s, p in profs if s == "running-active"] or [p for _, p in profs]
+        vals = [lim_by_name[lname] for p in chosen
+                for lname in lim_by_profile.get(p, []) if lname in lim_by_name]
+        out[user] = max(vals) if vals else 0
     return out
 
 

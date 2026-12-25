@@ -77,10 +77,12 @@ def sync_usage_job():
 
     همه اکانت‌های فعال (از جمله یوزرهای ساخته‌شده دستی در MikroTik که
     ایمپورت شده‌اند) گروهی بر اساس سرور خوانده می‌شوند. آمار سشن فعال PPP
-    (_session_only) تجمعی نیست، پس مقدار ذخیره‌شده کمتر نمی‌شود.
+    (_session_only) تجمعی نیست، پس مقدار ذخیره‌شده کمتر نمی‌شود. محدودیت حجم
+    اکانت‌های ایمپورت‌شده از پروفایل UM آن‌ها خوانده و به‌روز می‌شود.
     """
     with SessionLocal() as db:
-        active = [(a.id, a.server_id, a.username, a.volume_limit_bytes)
+        active = [(a.id, a.server_id, a.username, a.volume_limit_bytes,
+                   bool(getattr(a, "is_imported", False)))
                   for a in db.query(UserAccount).filter(
                       UserAccount.status == "active").all()]
     by_server: dict[int, list] = {}
@@ -91,18 +93,32 @@ def sync_usage_job():
             stats_map = um.get_all_user_stats(server_id) or {}
         except Exception:  # noqa: BLE001 - سرور بعدی هم امتحان شود
             continue
-        for acc_id, _sid, username, limit in items:
+        limits_map: dict[str, int] = {}
+        if any(row[4] for row in items):
+            try:
+                limits_map = um.get_all_volume_limits(server_id) or {}
+            except Exception:  # noqa: BLE001 - سینک مصرف بی‌محدودیت ادامه یابد
+                limits_map = {}
+        for acc_id, _sid, username, limit, is_imported in items:
             stats = stats_map.get(username)
-            if not stats:
+            profile_limit = limits_map.get(username) if is_imported else None
+            if not stats and profile_limit is None:
                 continue
             try:
-                dl = _stat_bytes(stats.get("total-download", 0))
-                ul = _stat_bytes(stats.get("total-upload", 0))
-                session_only = bool(stats.get("_session_only"))
+                session_only = bool(stats.get("_session_only")) if stats else False
                 with SessionLocal() as db:
                     acc = db.get(UserAccount, acc_id)
                     if not acc:
                         continue
+                    eff_limit = limit
+                    if profile_limit is not None:
+                        acc.volume_limit_bytes = int(profile_limit or 0)
+                        eff_limit = acc.volume_limit_bytes
+                    if not stats:
+                        db.commit()
+                        continue
+                    dl = _stat_bytes(stats.get("total-download", 0))
+                    ul = _stat_bytes(stats.get("total-upload", 0))
                     if session_only:
                         dl = max(int(acc.download_used_bytes or 0), dl)
                         ul = max(int(acc.upload_used_bytes or 0), ul)
@@ -110,6 +126,7 @@ def sync_usage_job():
                     acc.volume_used_bytes = used
                     acc.download_used_bytes = dl
                     acc.upload_used_bytes = ul
+                    limit = eff_limit
                     if limit and used >= limit:
                         try:
                             um.disable_user(server_id, username)

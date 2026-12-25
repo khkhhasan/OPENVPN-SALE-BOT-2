@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.24 است", APP_VERSION == "1.3.24")
+check("نسخه ربات 1.3.25 است", APP_VERSION == "1.3.25")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.24" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.25" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.24" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.25" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2266,5 +2266,56 @@ with open(os.path.join(os.path.dirname(__file__), "..", "app", "scheduler", "job
     _jobs_src3 = _f.read()
 check("سینک مصرف هنگام استارت ربات هم فوراً اجرا می‌شود",
       'id="sync", next_run_time=_now()' in _jobs_src3)
+
+print("== محدودیت حجم یوزرهای MikroTik از روی پروفایلشان خوانده شود (نسخه 1.3.25) ==")
+class _LimitApi:
+    def __call__(self, path, **kw):
+        if path == "/user-manager/limitation/print":
+            yield {"name": "30G-lim", "transfer-limit": "30G"}
+            yield {"name": "split-lim", "download-limit": "2G", "upload-limit": "1G"}
+            yield {"name": "free-lim", "transfer-limit": "0B"}
+        elif path == "/user-manager/profile-limitation/print":
+            yield {"profile": "30G-prof", "limitation": "30G-lim"}
+            yield {"profile": "split-prof", "limitation": "split-lim"}
+            yield {"profile": "free-prof", "limitation": "free-lim"}
+        elif path == "/user-manager/user-profile/print":
+            yield {"user": "30G-0515", "profile": "30G-prof", "state": "running-active"}
+            yield {"user": "splituser", "profile": "split-prof", "state": "running-active"}
+            yield {"user": "freeuser", "profile": "free-prof", "state": "running-active"}
+        else:
+            yield {}
+@_cm
+def _limit_get_api(sid):
+    yield _LimitApi()
+_orig_api_125 = um.get_api
+um.get_api = _limit_get_api  # type: ignore
+_vol_limits = um.get_all_volume_limits(server_id)
+um.get_api = _orig_api_125  # type: ignore
+check("محدودیت حجم از پروفایل خوانده می‌شود (transfer-limit و دانلود+آپلود)",
+      _vol_limits == {"30G-0515": 30 * 1024 ** 3, "splituser": 3 * 1024 ** 3,
+                      "freeuser": 0})
+_orig_fetch_125 = provisioning.um.fetch_existing_users
+_orig_limits_125 = provisioning.um.get_all_volume_limits
+provisioning.um.fetch_existing_users = lambda sid: ([  # type: ignore
+    {"source": "user-manager", "username": "30G-0516", "disabled": False,
+     "shared_users": "1"}], [])
+provisioning.um.get_all_volume_limits = lambda sid: {"30G-0516": 30 * _GIB}  # type: ignore
+_imp125 = provisioning.import_server_users(server_id, 111)
+provisioning.um.fetch_existing_users = _orig_fetch_125  # type: ignore
+provisioning.um.get_all_volume_limits = _orig_limits_125  # type: ignore
+with SessionLocal() as db:
+    _imp125_acc = db.query(UserAccount).filter_by(username="30G-0516").first()
+check("هنگام Import محدودیت حجم یوزر از پروفایلش ذخیره می‌شود",
+      _imp125["imported"] == 1 and _imp125_acc is not None
+      and _imp125_acc.volume_limit_bytes == 30 * _GIB)
+_orig_stats_125 = _jobs.um.get_all_user_stats
+_jobs.um.get_all_user_stats = lambda sid: {}  # type: ignore
+_jobs.um.get_all_volume_limits = lambda sid: {"30G-0515": 30 * _GIB}  # type: ignore
+_jobs.sync_usage_job()
+_jobs.um.get_all_user_stats = _orig_stats_125  # type: ignore
+_jobs.um.get_all_volume_limits = _orig_limits_125  # type: ignore
+with SessionLocal() as db:
+    check("سینک دوره‌ای محدودیت حجم اکانت ایمپورت‌شده موجود را هم از پروفایل پر می‌کند",
+          db.get(UserAccount, _imp124_id).volume_limit_bytes == 30 * _GIB)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

@@ -514,6 +514,13 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
         raw, fetch_errors = um.fetch_existing_users(server_id)
     else:  # سازگاری با Mockهای قدیمی
         raw, fetch_errors = um.import_existing_users(server_id), []
+    # محدودیت حجم یوزرهای UM از روی پروفایلشان (profile-limitation ← transfer-limit)
+    volume_limits: dict[str, int] = {}
+    if any(isinstance(it, dict) and it.get("source") == "user-manager" for it in raw):
+        try:
+            volume_limits = um.get_all_volume_limits(server_id) or {}
+        except Exception:  # noqa: BLE001 - نشد هم ایمپورت با سقف نامعلوم ادامه یابد
+            volume_limits = {}
     with SessionLocal() as db:
         existing = {u for (u,) in db.execute(
             select(UserAccount.username).where(UserAccount.server_id == server_id)).all()}
@@ -536,7 +543,8 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
                 server_id=server_id, product_id=None,
                 status="disabled" if item.get("disabled") else "active",
                 concurrent_limit=max(1, shared),
-                volume_limit_bytes=0, volume_used_bytes=0, is_extra=False,
+                volume_limit_bytes=int(volume_limits.get(name) or 0),
+                volume_used_bytes=0, is_extra=False,
                 is_imported=True))
             imported += 1
         db.add(AuditLog(
