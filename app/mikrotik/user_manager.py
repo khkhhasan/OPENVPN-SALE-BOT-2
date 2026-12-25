@@ -27,38 +27,60 @@ def _exec(api, path: str, **kwargs) -> list:
     return list(api(path, **kwargs))
 
 
+def _rows_where(api, path: str, key: str, value: str) -> list:
+    """خواندن همه ردیف‌ها و فیلتر در پایتون.
+
+    عمداً از where در librouteros استفاده نمی‌شود: انکودینگ عملگر آن روی
+    نسخه‌های مختلف روتر یکسان نیست و خطای آن بی‌صدا نتیجه خالی می‌داد.
+    """
+    out = []
+    for row in list(api(path)):
+        if str(row.get(key)) == str(value):
+            out.append(row)
+    return out
+
+
 def _find_um_user(api, username: str) -> list:
     """یافتن کاربر UM با هر دو نام فیلد ممکن (name در ROS7 ،username در قدیمی)."""
-    for prop in ("name", "username"):
-        try:
-            rows = list(api("/user-manager/user/print", where=(prop, "==", username)))
-        except Exception:  # noqa: BLE001 — فیلد نامعتبر در این نسخه
-            continue
-        if rows:
-            return rows
-    return []
+    rows = _rows_where(api, "/user-manager/user/print", "name", username)
+    if rows:
+        return rows
+    return _rows_where(api, "/user-manager/user/print", "username", username)
 
 
 def _activate_profile(api, username: str, profile_name: str, customer: str = "admin") -> None:
-    """فعال‌کردن پروفایل برای کاربر: مسیر جدید ROS7 و در صورت خطا مسیر قدیمی v6."""
+    """فعال‌کردن پروفایل برای کاربر: مسیر ROS7 و در صورت خطا مسیر قدیمی v6.
+
+    اگر همه مسیرها خطا بدهند، خطای واقعی روتر (با جزئیات هر تلاش) به‌صورت
+    MikroTikClientError پرتاب می‌شود تا در ربات نمایش داده شود.
+    """
+    errors: list[str] = []
     try:
         _exec(api, "/user-manager/user-profile/add",
               **{"user": username, "profile": profile_name})
-    except Exception:  # noqa: BLE001 — سرور قدیمی (UM v6)
+    except Exception as e:  # noqa: BLE001 — تلاش با مسیرهای دیگر
+        errors.append(f"ROS7 user-profile/add: {e}")
+    else:
+        # ROS7: فعال‌سازی فوری انتساب جدید (اختیاری؛ نبود فرمان خطا نیست)
         try:
-            _exec(api, "/user-manager/user/create-and-activate-profile",
-                  **{"username": username, "profile": profile_name, "customer": customer})
+            rows = _rows_where(api, "/user-manager/user-profile/print", "user", username)
+            target = next((r for r in rows if str(r.get("profile")) == profile_name), None)
+            if target is not None:
+                _exec(api, "/user-manager/user-profile/activate-user-profile",
+                      **{".id": target[".id"]})
+        except Exception:  # noqa: BLE001 — انتساب با starts-when مناسب خودکار فعال می‌شود
+            pass
+        return
+    for args in ({"username": username, "profile": profile_name, "customer": customer},
+                 {"numbers": username, "profile": profile_name, "customer": customer}):
+        try:
+            _exec(api, "/user-manager/user/create-and-activate-profile", **args)
             return
-        except Exception:  # noqa: BLE001
-            _exec(api, "/user-manager/user/create-and-activate-profile",
-                  **{"numbers": username, "profile": profile_name, "customer": customer})
-            return
-    # ROS7: فعال‌سازی فوری انتساب جدید (اگر سرور این فرمان را پشتیبانی کند)
-    try:
-        _exec(api, "/user-manager/user-profile/activate-user-profile",
-              where=[("user", "==", username), ("profile", "==", profile_name)])
-    except Exception:  # noqa: BLE001 — انتساب با starts-when مناسب خودکار فعال می‌شود
-        pass
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"v6 create-and-activate-profile: {e}")
+    raise MikroTikClientError(
+        f"فعال‌سازی پروفایل «{profile_name}» برای کاربر {username} روی سرور ناموفق بود: "
+        + " | ".join(errors))
 
 
 def _human_bytes(n: int) -> str:
@@ -83,7 +105,7 @@ def ensure_profile_and_limitation(
     profile_name = f"vpn-{product_name}".replace(" ", "_")[:50]
     with get_api(server_id) as api:
         # بررسی وجود پروفایل
-        existing = list(api("/user-manager/profile/print", where=("name", "==", profile_name)))
+        existing = _rows_where(api, "/user-manager/profile/print", "name", profile_name)
         if not existing:
             _exec(api, "/user-manager/profile/add", **{
                 "name": profile_name,
@@ -91,7 +113,7 @@ def ensure_profile_and_limitation(
             })
         # محدودیت
         lim_name = f"{profile_name}-lim"
-        if not list(api("/user-manager/limitation/print", where=("name", "==", lim_name))):
+        if not _rows_where(api, "/user-manager/limitation/print", "name", lim_name):
             lim_args = {
                 "name": lim_name,
                 "transfer-limit": int(volume_bytes),
@@ -101,8 +123,7 @@ def ensure_profile_and_limitation(
                 lim_args["rate-limit-tx"] = f"{rate_limit_mb}M"
             _exec(api, "/user-manager/limitation/add", **lim_args)
         # اتصال پروفایل به محدودیت (همیشه فعال)
-        if not list(api("/user-manager/profile-limitation/print",
-                        where=("profile", "==", profile_name))):
+        if not _rows_where(api, "/user-manager/profile-limitation/print", "profile", profile_name):
             _exec(api, "/user-manager/profile-limitation/add", **{
                 "profile": profile_name,
                 "limitation": lim_name,
@@ -210,7 +231,7 @@ def renew_user(
             raise MikroTikClientError("کاربر یافت نشد")
         uid = users[0][".id"]
         # حذف انتساب‌های پروفایل فعلی
-        for up in list(api("/user-manager/user-profile/print", where=("user", "==", username))):
+        for up in _rows_where(api, "/user-manager/user-profile/print", "user", username):
             _exec(api, "/user-manager/user-profile/remove", **{".id": up[".id"]})
         # فعال‌سازی پروفایل جدید و تنظیم اتصال همزمان
         _activate_profile(api, username, profile_name)

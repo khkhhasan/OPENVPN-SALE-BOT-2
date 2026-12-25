@@ -122,16 +122,22 @@ def provision_order(order_id: int) -> dict:
         username = _gen_username()
         password = _gen_password()
         bound = _bound_profile(product)
-        if bound:
-            # محصول به پروفایل مشخص MikroTik وصل است: همان پروفایل فعال می‌شود
-            # و shared-users از خود MikroTik/پروفایل می‌آید (تحمیل نمی‌شود).
-            _assert_bound_profile_exists(server.id, bound)
-            um.create_user(server.id, username, password, bound, None)
-        else:
-            profile = um.ensure_profile_and_limitation(
-                server.id, product.name, product.volume_bytes, f"{product.duration_days}d")
-            um.create_user(server.id, username, password, profile,
-                           product.concurrent_connections)
+        try:
+            if bound:
+                # محصول به پروفایل مشخص MikroTik وصل است: همان پروفایل فعال می‌شود
+                # و shared-users از خود MikroTik/پروفایل می‌آید (تحمیل نمی‌شود).
+                _assert_bound_profile_exists(server.id, bound)
+                um.create_user(server.id, username, password, bound, None)
+            else:
+                profile = um.ensure_profile_and_limitation(
+                    server.id, product.name, product.volume_bytes, f"{product.duration_days}d")
+                um.create_user(server.id, username, password, profile,
+                               product.concurrent_connections)
+        except MikroTikClientError:
+            raise
+        except Exception as e:  # noqa: BLE001 — خطای واقعی روتر باید به کاربر/مدیر گزارش شود
+            raise MikroTikClientError(
+                f"ایجاد کاربر روی MikroTik ناموفق بود: {e}") from e
 
         expiry = _now() + timedelta(days=product.duration_days)
         acc = UserAccount(
@@ -164,16 +170,24 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
 
     bound = _bound_profile(product)
     now = _now()
+    try:
+        if bound:
+            # تمدید با پروفایل متصل: انتساب قبلی حذف و همان پروفایل دوباره فعال می‌شود
+            # (validity پروفایل از همین لحظه شروع می‌شود)؛ پس انقضای دیتابیس هم از امروز است.
+            _assert_bound_profile_exists(server.id, bound)
+            um.renew_user(server.id, acc.username, bound, None)
+        else:
+            profile = um.ensure_profile_and_limitation(
+                server.id, product.name, product.volume_bytes, f"{product.duration_days}d")
+            um.renew_user(server.id, acc.username, profile, product.concurrent_connections)
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(
+            f"تمدید کاربر روی MikroTik ناموفق بود: {e}") from e
     if bound:
-        # تمدید با پروفایل متصل: انتساب قبلی حذف و همان پروفایل دوباره فعال می‌شود
-        # (validity پروفایل از همین لحظه شروع می‌شود)؛ پس انقضای دیتابیس هم از امروز است.
-        _assert_bound_profile_exists(server.id, bound)
-        um.renew_user(server.id, acc.username, bound, None)
         acc.expires_at = now + timedelta(days=product.duration_days)
     else:
-        profile = um.ensure_profile_and_limitation(
-            server.id, product.name, product.volume_bytes, f"{product.duration_days}d")
-        um.renew_user(server.id, acc.username, profile, product.concurrent_connections)
         exp = _aware(acc.expires_at)
         base = exp if (exp and exp > now) else now
         acc.expires_at = base + timedelta(days=product.duration_days)

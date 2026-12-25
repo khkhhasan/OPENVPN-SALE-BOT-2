@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.2.2 است", APP_VERSION == "1.2.2")
+check("نسخه ربات 1.2.3 است", APP_VERSION == "1.2.3")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.2" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.3" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.2.2" in str(_q.edit_message_text.call_args.args[0]))
+      "1.2.3" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -754,5 +754,77 @@ check("پس از تأیید مدیر، یوزر/پسورد قابل کپی بر�
           for t, pm in _send_texts))
 check("صفحه تأیید مدیر هم رمز عبور را نشان می‌دهد",
       "TestPw123" in str(_q.edit_message_text.call_args.args[0]))
+
+
+print("== مقاوم‌سازی ساخت کاربر روی روتر واقعی (نسخه 1.2.3) ==")
+from app.mikrotik.client import MikroTikClientError as _MtErr
+_nowhere_state = {"users": [], "calls": []}
+class _NoWhereApi:
+    def __call__(self, path, **kw):
+        _nowhere_state["calls"].append(path)
+        if "where" in kw:
+            raise RuntimeError("where operator not supported")
+        if path == "/user-manager/user/print":
+            for _u in _nowhere_state["users"]:
+                yield dict(_u)
+        elif path == "/user-manager/user/add":
+            _nowhere_state["users"].append({"name": kw.get("name"), ".id": "*1"})
+            yield {".id": "*1"}
+        elif path == "/user-manager/user-profile/print":
+            yield {"user": _nowhere_state["users"][-1]["name"] if _nowhere_state["users"] else "?",
+                   "profile": "VIP30", ".id": "*2"}
+        else:
+            yield {}
+@_cm
+def _nowhere_get_api(sid):
+    yield _NoWhereApi()
+um.get_api = _nowhere_get_api  # type: ignore
+um.create_user(server_id, "nowhereuser", "pw", "VIP30", None)
+check("ساخت کاربر بدون تکیه بر where در librouteros انجام می‌شود",
+      len(_nowhere_state["users"]) == 1
+      and "/user-manager/user-profile/add" in _nowhere_state["calls"])
+um.get_api = _orig_get_api  # type: ignore
+
+class _BadProfileApi:
+    def __call__(self, path, **kw):
+        if path == "/user-manager/user/print":
+            return
+            yield {}
+        elif path == "/user-manager/user/add":
+            yield {".id": "*3"}
+        elif path == "/user-manager/user-profile/add":
+            raise RuntimeError("bad profile name")
+        elif path == "/user-manager/user/create-and-activate-profile":
+            raise RuntimeError("v6 customer invalid")
+        else:
+            yield {}
+@_cm
+def _badprof_get_api(sid):
+    yield _BadProfileApi()
+um.get_api = _badprof_get_api  # type: ignore
+_act_err = ""
+try:
+    um.create_user(server_id, "badprofuser", "pw", "WRONG", None)
+except _MtErr as e:
+    _act_err = str(e)
+um.get_api = _orig_get_api  # type: ignore
+check("خطای واقعی فعال‌سازی پروفایل به‌جای خطای عمومی گزارش می‌شود",
+      "bad profile name" in _act_err and "v6 customer invalid" in _act_err)
+
+_orig_create = um.create_user
+um.ensure_profile_and_limitation = lambda *a, **k: "vpn-x"  # type: ignore
+def _boom_create(*a, **k):
+    raise RuntimeError("boom-raw-42")
+um.create_user = _boom_create  # type: ignore
+_o_boom = orders.create_order(_u4_id, product_id, "wallet", server_id=server_id,
+                              idempotency_key="v123-boom")
+_boom_msg = ""
+try:
+    provisioning.provision_order(_o_boom.id)
+except _MtErr as e:
+    _boom_msg = str(e)
+um.create_user = _orig_create  # type: ignore
+check("خطای خام MikroTik در پروویژنینگ به پیام قابل‌نمایش تبدیل می‌شود",
+      "boom-raw-42" in _boom_msg)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
