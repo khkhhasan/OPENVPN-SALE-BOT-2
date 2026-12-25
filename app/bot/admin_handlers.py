@@ -700,12 +700,15 @@ async def _show_test_config_admin(update: Update, tg_id: int):
             f"⏱ مدت هر تست: {cfg.duration_hours} ساعت\n"
             f"📶 حجم هر تست: {_vol}\n"
             f"🔢 سقف استفاده هر کاربر: {cfg.max_per_user} بار\n"
-            f"🖥 سرور تست: {_srv.name if _srv else '— تنظیم نشده —'}")
+            f"🖥 سرور تست: {_srv.name if _srv else '— تنظیم نشده —'}\n"
+            f"🔗 پروفایل MikroTik تست: {cfg.um_profile_name or '— (ساخت خودکار توسط ربات)'}")
     rows = [
         [("⏱ مدت تست (ساعت)", "adm:testcfg_hours")],
         [("📶 حجم تست (مگابایت)", "adm:testcfg_volume")],
         [("🔢 سقف استفاده هر کاربر", "adm:testcfg_max")],
         [("🖥 سرور تست", "adm:testcfgsrvpick")],
+        [("📋 انتخاب پروفایل تست از سرور", "adm:testcfgprofiles")],
+        [("✍️ نام پروفایل تست (دستی)", "adm:testcfgprofmanual")],
         [("⏯ فعال/غیرفعال کردن تست رایگان", "adm:testcfgtoggle")],
     ]
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "admin"))
@@ -1268,6 +1271,43 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _sid = int(route.split(":")[1])
         admin_service.update_test_config("server_id", _sid or None)
         await _show_test_config_admin(update, tg_id)
+    elif route.startswith("testcfgprofset:"):
+        if await _deny(update, tg_id, "settings"):
+            return True
+        _pname = route.split(":", 1)[1]
+        admin_service.update_test_config("um_profile_name", _pname or "-")
+        await _show_test_config_admin(update, tg_id)
+    elif route == "testcfgprofiles":
+        if await _deny(update, tg_id, "settings"):
+            return True
+        _cfg = admin_service.get_test_config()
+        _sid = _cfg.server_id or next(
+            (sv.id for sv in admin_service.list_servers() if sv.is_active), None)
+        if not _sid:
+            await safe_edit(q, "⚠️ اول سرور تست را انتخاب کنید.",
+                            reply_markup=back_only("adm:testcfg"))
+            return True
+        try:
+            _names = await asyncio.to_thread(um.list_um_profiles, _sid)
+        except Exception as e:  # noqa: BLE001
+            await safe_edit(q, f"⚠️ خواندن پروفایل‌های سرور ناموفق بود:\n{e}",
+                            reply_markup=back_only("adm:testcfg"))
+            return True
+        _rows = [[(f"🔗 {_n[:45]}", f"adm:testcfgprofset:{_n}")]
+                 for _n in _names if len(_n.encode("utf-8")) <= 55]
+        _rows.append([("✍️ ورود دستی نام پروفایل", "adm:testcfgprofmanual")])
+        _rows.append([("🧹 حذف اتصال پروفایل (ساخت خودکار ربات)", "adm:testcfgprofset:")])
+        _txt = "📋 پروفایل User Manager سرور تست را انتخاب کنید:"
+        if not _names:
+            _txt += "\n(پروفایلی خوانده نشد؛ نام را می‌توانید دستی وارد کنید.)"
+        await safe_edit(q, _txt, reply_markup=menu(_rows, "adm:testcfg"))
+    elif route == "testcfgprofmanual":
+        if await _deny(update, tg_id, "settings"):
+            return True
+        set_state(context, "adm_test_profile")
+        await safe_edit(q, "🔗 نام دقیق پروفایل User Manager سرور تست را ارسال کنید "
+                        "(برای حذف اتصال و ساخت خودکار ربات «-» بفرستید):",
+                        reply_markup=back_only("adm:testcfg"))
     elif route == "testcfgsrvpick":
         if await _deny(update, tg_id, "settings"):
             return True
@@ -1860,6 +1900,15 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("admin"))
             return True
         await update.message.reply_text("✅ هزینه ثبت شد.", reply_markup=back_only("admin"))
+        return True
+
+    if kind == "adm_test_profile":
+        clear_state(context)
+        _cfg = admin_service.update_test_config("um_profile_name", text.strip())
+        _show = _cfg.um_profile_name or "— (ساخت خودکار ربات)"
+        await update.message.reply_text(
+            f"✅ پروفایل تست ذخیره شد: {_show}",
+            reply_markup=back_only("adm:testcfg"))
         return True
 
     if kind in ("adm_test_hours", "adm_test_volume", "adm_test_max"):

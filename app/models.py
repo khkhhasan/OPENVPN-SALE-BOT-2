@@ -402,6 +402,7 @@ class TestAccountConfig(Base):
     duration_hours: Mapped[int] = mapped_column(Integer, default=1)
     max_per_user: Mapped[int] = mapped_column(Integer, default=1)  # یک بار در کل
     server_id: Mapped[Optional[int]] = mapped_column(ForeignKey("mikrotik_servers.id"))
+    um_profile_name: Mapped[Optional[str]] = mapped_column(String(120))  # پروفایل UM متصل به تست (اختیاری)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     starts_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
     ends_at: Mapped[Optional[datetime]] = mapped_column(DateTime)

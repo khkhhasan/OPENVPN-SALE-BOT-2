@@ -392,11 +392,21 @@ def _create_test_account_sync(user_id: int) -> dict:
         if not server:
             raise ValueError("سرور تست تنظیم نشده است.")
         username, password = gen_username(), gen_password()
-        _mb = int((cfg.volume_bytes or 0) / (1024 * 1024))
-        profile = um.ensure_profile_and_limitation(
-            server.id, f"test-{cfg.duration_hours}h-{_mb}mb",
-            cfg.volume_bytes, f"{cfg.duration_hours}h")
-        um.create_user(server.id, username, password, profile, 1)
+        _bound = (getattr(cfg, "um_profile_name", None) or "").strip() or None
+        if _bound:
+            # تست به پروفایل مشخص مدیر روی MikroTik وصل است (مثل محصولات پروفایل‌دار)
+            _profiles = um.list_um_profiles(server.id)
+            if _profiles and _bound not in _profiles:
+                raise ValueError(
+                    f"پروفایل تست «{_bound}» روی این سرور یافت نشد؛ "
+                    "از پنل مدیریت ← اکانت تست رایگان آن را اصلاح کنید.")
+            um.create_user(server.id, username, password, _bound, None)
+        else:
+            _mb = int((cfg.volume_bytes or 0) / (1024 * 1024))
+            profile = um.ensure_profile_and_limitation(
+                server.id, f"test-{cfg.duration_hours}h-{_mb}mb",
+                cfg.volume_bytes, f"{cfg.duration_hours}h")
+            um.create_user(server.id, username, password, profile, 1)
         expiry = datetime.now(timezone.utc) + timedelta(hours=cfg.duration_hours)
         acc = UserAccount(
             user_id=user_id, username=username,

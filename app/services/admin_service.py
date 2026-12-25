@@ -598,6 +598,9 @@ def update_test_config(field: str, value) -> TestAccountConfig:
             cfg.server_id = int(value) if value else None
             if cfg.server_id and not db.get(MikroTikServer, cfg.server_id):
                 raise ValueError("سرور انتخاب‌شده یافت نشد")
+        elif field == "um_profile_name":
+            v = str(value or "").strip()
+            cfg.um_profile_name = None if v in ("-", "") else v[:120]
         elif field == "is_active":
             cfg.is_active = bool(value)
         else:

@@ -43,6 +43,9 @@ def _ensure_added_columns() -> None:
             "phone_number": "VARCHAR(32)",
             "referral_prompted": "BOOLEAN",
         },
+        "test_account_config": {
+            "um_profile_name": "VARCHAR(120)",
+        },
     }
     wanted_pg = {
         "mikrotik_servers": {
@@ -55,6 +58,9 @@ def _ensure_added_columns() -> None:
         "users": {
             "phone_number": "VARCHAR(32)",
             "referral_prompted": "BOOLEAN",
+        },
+        "test_account_config": {
+            "um_profile_name": "VARCHAR(120)",
         },
     }
     try:

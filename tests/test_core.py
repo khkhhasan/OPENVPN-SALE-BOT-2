@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.2 است", APP_VERSION == "1.3.2")
+check("نسخه ربات 1.3.3 است", APP_VERSION == "1.3.3")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.2" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.3" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.2" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.3" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1081,6 +1081,74 @@ check("اکانت تست با مدت/حجم تنظیم‌شده ساخته شد"
       _cap.get("validity") == "3h" and _cap.get("vol") == 100 * 1024 * 1024
       and "test-3h-100mb" in _cap.get("pname", "")
       and _before + _td(hours=3) - _td(seconds=5) <= _tres["expires_at"] <= _after + _td(hours=3, seconds=5))
+admin_service.update_test_config("is_active", False)
+
+
+print("== اتصال اکانت تست به پروفایل MikroTik (نسخه 1.3.3) ==")
+admin_service.update_test_config("um_profile_name", "VIPTEST")
+check("پروفایل متصل تست از سرویس ذخیره شد",
+      admin_service.get_test_config().um_profile_name == "VIPTEST")
+admin_service.update_test_config("um_profile_name", "-")
+check("با «-» اتصال پروفایل تست حذف می‌شود",
+      admin_service.get_test_config().um_profile_name is None)
+admin_service.update_test_config("um_profile_name", "TESTPROF")
+admin_service.update_test_config("is_active", True)
+_cap2 = {}
+_orig_list = _usr_h.um.list_um_profiles
+_orig_ens2 = _usr_h.um.ensure_profile_and_limitation
+_orig_cu2 = _usr_h.um.create_user
+_usr_h.um.list_um_profiles = lambda sid: ["TESTPROF", "FREE1"]  # type: ignore
+def _cap_ens2(*a, **k):
+    _cap2["ensured"] = True
+    return "should-not-be-used"
+def _cap_create2(*a, **k):
+    _cap2["args"] = a
+    return a[1]
+_usr_h.um.ensure_profile_and_limitation = _cap_ens2  # type: ignore
+_usr_h.um.create_user = _cap_create2  # type: ignore
+with SessionLocal() as db:
+    _tu2 = User(telegram_id=888002, first_name="Tester2")
+    db.add(_tu2); db.commit(); _tu2_id = _tu2.id
+_tres2 = _usr_h._create_test_account_sync(_tu2_id)
+check("تست با پروفایل انتخابی مدیر ساخته شد (بدون ساخت پروفایل خودکار)",
+      len(_cap2.get("args") or ()) >= 5 and _cap2["args"][3] == "TESTPROF"
+      and _cap2["args"][4] is None and not _cap2.get("ensured"))
+_usr_h.um.list_um_profiles = lambda sid: ["OTHER"]  # type: ignore
+_missing_prof = ""
+with SessionLocal() as db:
+    _tu3 = User(telegram_id=888003, first_name="Tester3")
+    db.add(_tu3); db.commit(); _tu3_id = _tu3.id
+try:
+    _usr_h._create_test_account_sync(_tu3_id)
+except ValueError as e:
+    _missing_prof = str(e)
+_usr_h.um.list_um_profiles = _orig_list  # type: ignore
+_usr_h.um.ensure_profile_and_limitation = _orig_ens2  # type: ignore
+_usr_h.um.create_user = _orig_cu2  # type: ignore
+check("پروفایل ناموجود تست خطای واضح می‌دهد", "یافت نشد" in _missing_prof)
+_upd, _q = _fake_cb("adm:testcfgprofiles", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_orig_list2 = _adm_h.um.list_um_profiles
+_adm_h.um.list_um_profiles = lambda sid: ["TESTPROF", "FREE1"]  # type: ignore
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:testcfgprofiles", 111))
+_pick_kb = _q.edit_message_text.call_args.kwargs.get("reply_markup")
+check("انتخاب پروفایل تست از لیست پروفایل‌های سرور نمایش داده می‌شود",
+      "adm:testcfgprofset:TESTPROF" in _markup_cbs(_pick_kb))
+_upd, _q = _fake_cb("adm:testcfgprofset:TESTPROF", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:testcfgprofset:TESTPROF", 111))
+_adm_h.um.list_um_profiles = _orig_list2  # type: ignore
+check("مدیر پروفایل تست را از لیست انتخاب کرد",
+      admin_service.get_test_config().um_profile_name == "TESTPROF"
+      and "TESTPROF" in str(_q.edit_message_text.call_args.args[0]))
+_upd, _q = _fake_cb("adm:testcfgprofmanual", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:testcfgprofmanual", 111))
+_txt_upd = _NS(effective_user=_NS(id=111), message=_NS(text="MANUALPROF", reply_text=_AMock()))
+_asyncio.run(_adm_h.handle_text(_txt_upd, _ctx, _ctx.user_data["state"], "MANUALPROF"))
+check("نام پروفایل تست به‌صورت دستی هم قابل تنظیم است",
+      admin_service.get_test_config().um_profile_name == "MANUALPROF")
+admin_service.update_test_config("um_profile_name", "-")
 admin_service.update_test_config("is_active", False)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
