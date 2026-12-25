@@ -59,36 +59,69 @@ def check_expiry_job():
                 db.commit()
 
 
+def _stat_bytes(value) -> int:
+    parse = getattr(um, "parse_ros_bytes", None)
+    if parse is not None:
+        try:
+            return int(parse(value))
+        except Exception:  # noqa: BLE001
+            return 0
+    try:
+        return int(float(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def sync_usage_job():
-    """همگام‌سازی مصرف واقعی از میکروتیک به دیتابیس؛ قطع در صورت اتمام حجم."""
+    """همگام‌سازی مصرف واقعی از میکروتیک به دیتابیس؛ قطع در صورت اتمام حجم.
+
+    همه اکانت‌های فعال (از جمله یوزرهای ساخته‌شده دستی در MikroTik که
+    ایمپورت شده‌اند) گروهی بر اساس سرور خوانده می‌شوند. آمار سشن فعال PPP
+    (_session_only) تجمعی نیست، پس مقدار ذخیره‌شده کمتر نمی‌شود.
+    """
     with SessionLocal() as db:
         active = [(a.id, a.server_id, a.username, a.volume_limit_bytes)
                   for a in db.query(UserAccount).filter(
                       UserAccount.status == "active").all()]
-    for acc_id, server_id, username, limit in active:
-        stats = um.get_user_stats(server_id, username)
-        if not stats:
+    by_server: dict[int, list] = {}
+    for row in active:
+        by_server.setdefault(row[1], []).append(row)
+    for server_id, items in by_server.items():
+        try:
+            stats_map = um.get_all_user_stats(server_id) or {}
+        except Exception:  # noqa: BLE001 - سرور بعدی هم امتحان شود
             continue
-        dl = int(stats.get("total-download", 0) or 0)
-        ul = int(stats.get("total-upload", 0) or 0)
-        used = dl + ul
-        with SessionLocal() as db:
-            acc = db.get(UserAccount, acc_id)
-            if not acc:
+        for acc_id, _sid, username, limit in items:
+            stats = stats_map.get(username)
+            if not stats:
                 continue
-            acc.volume_used_bytes = used
-            acc.download_used_bytes = dl
-            acc.upload_used_bytes = ul
-            if limit and used >= limit:
-                try:
-                    um.disable_user(server_id, username)
-                except MikroTikClientError:
-                    pass
-                acc.status = "suspended"
-                db.add(AuditLog(actor_type="system", action="account_volume_exhausted",
-                                entity="user_account", entity_id=acc.id,
-                                detail={"used": used, "limit": limit}))
-            db.commit()
+            try:
+                dl = _stat_bytes(stats.get("total-download", 0))
+                ul = _stat_bytes(stats.get("total-upload", 0))
+                session_only = bool(stats.get("_session_only"))
+                with SessionLocal() as db:
+                    acc = db.get(UserAccount, acc_id)
+                    if not acc:
+                        continue
+                    if session_only:
+                        dl = max(int(acc.download_used_bytes or 0), dl)
+                        ul = max(int(acc.upload_used_bytes or 0), ul)
+                    used = dl + ul
+                    acc.volume_used_bytes = used
+                    acc.download_used_bytes = dl
+                    acc.upload_used_bytes = ul
+                    if limit and used >= limit:
+                        try:
+                            um.disable_user(server_id, username)
+                        except MikroTikClientError:
+                            pass
+                        acc.status = "suspended"
+                        db.add(AuditLog(actor_type="system", action="account_volume_exhausted",
+                                        entity="user_account", entity_id=acc.id,
+                                        detail={"used": used, "limit": limit}))
+                    db.commit()
+            except Exception:  # noqa: BLE001 - یک اکانت خراب کل سینک را نخواباند
+                continue
 
 
 def backup_job():
@@ -217,7 +250,8 @@ def start_scheduler():
     """زمان‌بند پس‌زمینه (بدون وابستگی به ایونت‌لوپ ربات)."""
     sched = BackgroundScheduler()
     sched.add_job(check_expiry_job, IntervalTrigger(minutes=10), id="expiry")
-    sched.add_job(sync_usage_job, IntervalTrigger(minutes=15), id="sync")
+    # سینک مصرف: اجرای فوری هنگام استارت (پر شدن مصرف یوزرهای ایمپورت‌شده) + هر ۱۵ دقیقه
+    sched.add_job(sync_usage_job, IntervalTrigger(minutes=15), id="sync", next_run_time=_now())
     sched.add_job(auto_renew_job, IntervalTrigger(hours=1), id="autorenew")
     # اصلاح اکانت‌های قبلی: اجرای فوری هنگام استارت ربات + تکرار هر ۱۲ ساعت
     sched.add_job(repair_concurrent_job, IntervalTrigger(hours=12),

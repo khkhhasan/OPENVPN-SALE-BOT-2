@@ -260,20 +260,126 @@ def delete_user(server_id: int, username: str) -> None:
             _exec(api, "/user-manager/user/remove", **{".id": users[0][".id"]})
 
 
+def parse_ros_bytes(value) -> int:
+    """تبدیل مقدار بایت RouterOS به int؛ عدد خام یا انسانی مثل 4.7GiB / 986.6MiB."""
+    if value is None:
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    s = str(value).strip()
+    if not s:
+        return 0
+    try:
+        return int(float(s))
+    except ValueError:
+        pass
+    mult = {"": 1, "b": 1, "kib": 1024, "kb": 1024, "mib": 1024 ** 2,
+            "mb": 1024 ** 2, "gib": 1024 ** 3, "gb": 1024 ** 3,
+            "tib": 1024 ** 4, "tb": 1024 ** 4}
+    low = s.lower()
+    for suffix in ("kib", "mib", "gib", "tib", "kb", "mb", "gb", "tb", "b"):
+        if low.endswith(suffix):
+            try:
+                return int(round(float(low[: -len(suffix)].strip()) * mult[suffix]))
+            except ValueError:
+                return 0
+    return 0
+
+
+def _monitor_row(api, path: str, attempts: list[dict]) -> Optional[dict]:
+    for args in attempts:
+        try:
+            res = list(api(path, **args))
+        except Exception:  # noqa: BLE001 — تلاش بعدی
+            continue
+        if res:
+            return dict(res[0])
+    return None
+
+
+def _um_stats_row(row: dict) -> dict:
+    return {
+        "total-download": parse_ros_bytes(row.get("total-download", row.get("download"))),
+        "total-upload": parse_ros_bytes(row.get("total-upload", row.get("upload"))),
+        "active-sessions": row.get("active-sessions"),
+        "actual-profile": row.get("actual-profile"),
+    }
+
+
+def _ppp_secret_stats(api, username: str) -> Optional[dict]:
+    """فالبک برای یوزرهای فقط PPP Secret (در UM نیستند): آمار سشن فعال فعلی."""
+    secrets = _rows_where(api, "/ppp/secret/print", "name", username)
+    if not secrets:
+        return None
+    sid = secrets[0].get(".id")
+    attempts = ([{".id": sid, "once": "yes"}] if sid else []) + [
+        {"name": username, "once": "yes"}]
+    row = _monitor_row(api, "/ppp/secret/monitor", attempts)
+    if not row:
+        return None
+    return {
+        "total-download": parse_ros_bytes(row.get("bytes-out")),
+        "total-upload": parse_ros_bytes(row.get("bytes-in")),
+        "_session_only": True,
+    }
+
+
 def get_user_stats(server_id: int, username: str) -> Optional[dict]:
-    """آمار مصرف از UM monitor (مجموع آپلود/دانلود/سشن فعال/پروفایل فعلی)."""
+    """آمار مصرف یک کاربر از UM monitor.
+
+    نکته مهم RouterOS: فرمان monitor با name=/username= خالی برمی‌گردد؛ باید با
+    .id داخلی کاربر (از print) و once=yes صدا زده شود. برای یوزرهایی که فقط در
+    MikroTik به‌صورت PPP Secret ساخته شده‌اند (کاربر UM نیستند)، از مانیتور
+    سکرت PPP آمار سشن فعال خوانده می‌شود (_session_only=True).
+    مقادیر total-download/total-upload همیشه به صورت int بایت برگردانده می‌شوند.
+    """
     try:
         with get_api(server_id) as api:
-            for param in ("username", "name"):
-                try:
-                    res = list(api("/user-manager/user/monitor", **{param: username}))
-                except Exception:  # noqa: BLE001
-                    continue
-                if res:
-                    return res[0]
+            users = _find_um_user(api, username)
+            if users:
+                uid = users[0].get(".id")
+                attempts = ([{".id": uid, "once": "yes"}] if uid else []) + [
+                    {"name": username, "once": "yes"},
+                    {"username": username, "once": "yes"},
+                ]
+                row = _monitor_row(api, "/user-manager/user/monitor", attempts)
+                if row:
+                    return _um_stats_row(row)
+            return _ppp_secret_stats(api, username)
     except Exception:  # noqa: BLE001
         return None
-    return None
+
+
+def get_all_user_stats(server_id: int) -> dict[str, dict]:
+    """آمار مصرف همه کاربران یک سرور در یک اتصال (برای سینک دوره‌ای).
+
+    کلید نقشه نام کاربر است؛ برای یوزرهای UM از monitor با .id و برای
+    سکرت‌های PPP بدون کاربر UM از مانیتور سکرت (فقط سشن فعال) آمار می‌آید.
+    """
+    out: dict[str, dict] = {}
+    with get_api(server_id) as api:
+        for u in list(api("/user-manager/user/print")):
+            raw_name = u.get("name") if u.get("name") is not None else u.get("username")
+            if raw_name is None or not str(raw_name).strip():
+                continue
+            name = str(raw_name)
+            uid = u.get(".id")
+            attempts = ([{".id": uid, "once": "yes"}] if uid else []) + [
+                {"name": name, "once": "yes"}]
+            row = _monitor_row(api, "/user-manager/user/monitor", attempts)
+            if row:
+                out[name] = _um_stats_row(row)
+        for s in list(api("/ppp/secret/print")):
+            raw_name = s.get("name")
+            if raw_name is None or not str(raw_name).strip():
+                continue
+            name = str(raw_name)
+            if name in out:
+                continue
+            stats = _ppp_secret_stats(api, name)
+            if stats:
+                out[name] = stats
+    return out
 
 
 def fetch_existing_users(server_id: int) -> tuple[list[dict], list[str]]:

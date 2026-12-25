@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.23 است", APP_VERSION == "1.3.23")
+check("نسخه ربات 1.3.24 است", APP_VERSION == "1.3.24")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.23" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.24" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.23" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.24" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1666,9 +1666,11 @@ with SessionLocal() as db:
                           upload_used_bytes=0, volume_used_bytes=0)
     db.add(_sy_acc); db.commit(); _sy_id = _sy_acc.id
 _orig_stats = _jobs.um.get_user_stats
-_jobs.um.get_user_stats = lambda sid, uname: (  # type: ignore
-    {"total-download": str(2 * _GIB), "total-upload": str(_GIB)} if uname == "vpnsync1" else {})
+_orig_all_stats = _jobs.um.get_all_user_stats
+_jobs.um.get_all_user_stats = lambda sid: (  # type: ignore
+    {"vpnsync1": {"total-download": str(2 * _GIB), "total-upload": str(_GIB)}})
 _jobs.sync_usage_job()
+_jobs.um.get_all_user_stats = _orig_all_stats  # type: ignore
 _jobs.um.get_user_stats = _orig_stats  # type: ignore
 with SessionLocal() as db:
     _sy_row = db.get(UserAccount, _sy_id)
@@ -2189,5 +2191,80 @@ with SessionLocal() as db:
 check("تستِ قبلاً با پلن پولی تمدیدشده هم در اصلاح دوره‌ای ۳ می‌شود و تست نمی‌ماند",
       _cv_calls == [(server_id, "vpnconverted", 3)]
       and _cv_db.concurrent_limit == 3 and _cv_db.is_test is False)
+
+print("== مصرف یوزرهای ساخته‌شده در MikroTik (ایمپورت‌شده) درست خوانده شود (نسخه 1.3.24) ==")
+class _StatsApi:
+    def __call__(self, path, **kw):
+        if path == "/user-manager/user/print":
+            yield {"name": "30G-0515", "shared-users": "1", ".id": "*42"}
+            yield {"name": "vpnbotstat", "shared-users": "3", ".id": "*7"}
+        elif path == "/user-manager/user/monitor":
+            if kw.get(".id") == "*42":
+                yield {"total-download": "4.7GiB", "total-upload": "986.6MiB",
+                       "active-sessions": "1"}
+            elif kw.get(".id") == "*7":
+                yield {"total-download": "2048", "total-upload": "1024"}
+            else:
+                yield {}
+        elif path == "/ppp/secret/print":
+            yield {"name": "ppponly1", ".id": "*9"}
+        elif path == "/ppp/secret/monitor":
+            if kw.get(".id") == "*9":
+                yield {"bytes-out": "4096", "bytes-in": "1024", "uptime": "1h"}
+            else:
+                yield {}
+        else:
+            yield {}
+@_cm
+def _stats_get_api(sid):
+    yield _StatsApi()
+_orig_api_124 = um.get_api
+um.get_api = _stats_get_api  # type: ignore
+_stats_imp = um.get_user_stats(server_id, "30G-0515")
+_stats_ppp = um.get_user_stats(server_id, "ppponly1")
+_all_124 = um.get_all_user_stats(server_id)
+um.get_api = _orig_api_124  # type: ignore
+check("مانیتور UM با .id خوانده می‌شود و مقادیر انسانی GiB/MiB به بایت تبدیل می‌شوند",
+      _stats_imp["total-download"] == round(4.7 * 1024 ** 3)
+      and _stats_imp["total-upload"] == round(986.6 * 1024 ** 2))
+check("یوزر فقط PPP هم آمار سشن می‌گیرد و در آمار گروهی سرور هست",
+      _stats_ppp == {"total-download": 4096, "total-upload": 1024, "_session_only": True}
+      and _all_124["30G-0515"]["total-download"] == round(4.7 * 1024 ** 3)
+      and _all_124["ppponly1"]["_session_only"] is True)
+with SessionLocal() as db:
+    _imp124 = UserAccount(user_id=None, username="30G-0515", password_encrypted="",
+                          server_id=server_id, status="active", concurrent_limit=1,
+                          volume_limit_bytes=0, download_used_bytes=0,
+                          upload_used_bytes=0, volume_used_bytes=0, is_imported=True)
+    _ppp124 = UserAccount(user_id=None, username="ppponly1", password_encrypted="",
+                          server_id=server_id, status="active", concurrent_limit=1,
+                          volume_limit_bytes=0, download_used_bytes=5 * _GIB,
+                          upload_used_bytes=_GIB, volume_used_bytes=6 * _GIB,
+                          is_imported=True)
+    db.add_all([_imp124, _ppp124]); db.commit()
+    _imp124_id, _ppp124_id = _imp124.id, _ppp124.id
+_orig_all_124 = _jobs.um.get_all_user_stats
+_jobs.um.get_all_user_stats = lambda sid: {  # type: ignore
+    "30G-0515": {"total-download": 2 * _GIB, "total-upload": _GIB},
+    "ppponly1": {"total-download": 2 * _GIB, "total-upload": 512 * 1024 * 1024,
+                 "_session_only": True}}
+_jobs.sync_usage_job()
+_jobs.um.get_all_user_stats = _orig_all_124  # type: ignore
+with SessionLocal() as db:
+    _imp124_db = db.get(UserAccount, _imp124_id)
+    _ppp124_db = db.get(UserAccount, _ppp124_id)
+check("سینک مصرف، یوزر ایمپورت‌شده 30G-0515 را از MikroTik پر می‌کند (نه صفر)",
+      _imp124_db.download_used_bytes == 2 * _GIB
+      and _imp124_db.upload_used_bytes == _GIB
+      and _imp124_db.volume_used_bytes == 3 * _GIB)
+check("آمار سشن PPP مقدار ذخیره‌شده قبلی را کمتر نمی‌کند",
+      _ppp124_db.download_used_bytes == 5 * _GIB
+      and _ppp124_db.upload_used_bytes == _GIB
+      and _ppp124_db.volume_used_bytes == 6 * _GIB)
+with open(os.path.join(os.path.dirname(__file__), "..", "app", "scheduler", "jobs.py"),
+          encoding="utf-8") as _f:
+    _jobs_src3 = _f.read()
+check("سینک مصرف هنگام استارت ربات هم فوراً اجرا می‌شود",
+      'id="sync", next_run_time=_now()' in _jobs_src3)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
