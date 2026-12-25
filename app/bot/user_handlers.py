@@ -38,10 +38,6 @@ from app.bot.keyboards import (back_only, list_keyboard, menu, product_list,
                                  referral_prompt_keyboard, two_col)
 from app.services import referral as referral_svc
 
-import logging
-
-logger = logging.getLogger(__name__)
-
 TX_FA = {"credit": "واریز", "debit": "برداشت", "adjust": "اصلاح موجودی"}
 
 
@@ -259,13 +255,7 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
     await safe_edit(q, ACCOUNT_READY.format(username=result["username"],
                                             server=result["server_name"], expiry=expiry),
                     reply_markup=back_only("main"))
-    await context.bot.send_message(
-        chat_id=tg_id, text=common.credentials_text(result), parse_mode="HTML",
-        reply_markup=result_keyboard(tg_id, "main"))
-    await context.bot.send_document(
-        chat_id=tg_id, document=ovpn_document_bytes(result),
-        filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما",
-        reply_markup=result_keyboard(tg_id, "main"))
+    await common.deliver_account(context.bot, tg_id, result)
 
 
 # ---------------------------------------------------------------------------
@@ -389,10 +379,8 @@ async def _show_account_detail(update: Update, tg_id: int, acc_id: int):
 async def _account_action_done(update, context, tg_id, acc_id, ok_text, doc_result=None):
     if doc_result:
         await safe_edit(update.callback_query, ok_text, reply_markup=result_keyboard(tg_id, "accounts"))
-        await context.bot.send_document(
-            chat_id=tg_id, document=ovpn_document_bytes(doc_result),
-            filename=f"{doc_result['username']}.ovpn", caption="📄 فایل کانفیگ به‌روزشده",
-            reply_markup=result_keyboard(tg_id, "accounts"))
+        await common.deliver_account(context.bot, tg_id, doc_result, back="accounts",
+                                     caption="📄 فایل کانفیگ به‌روزشده")
     else:
         await _show_account_detail(update, tg_id, acc_id)
 
@@ -458,34 +446,9 @@ async def _give_test(update: Update, context, tg_id: int):
                     f"🎁 اکانت تست رایگان فعال شد (بدون پرداخت)!\nنام کاربری: {result['username']}\n"
                     f"انقضا: {fmt_dt(result['expires_at'], False)}",
                     reply_markup=result_keyboard(tg_id, "main"))
-    # ارسال از context.bot (در PTB 22 اتریبیوت .bot روی آبجکت‌های تلگرام حذف شده).
-    # خطای ارسال یکی نباید به خطای عمومی منجر شود یا ارسال دیگری را خراب کند:
-    # اول پیام اطلاعات ورود، بعد فایل کانفیگ؛ اگر فایل نشد، متن کانفیگ فرستاده می‌شود.
-    bot = context.bot
-    try:
-        await bot.send_message(
-            chat_id=tg_id, text=common.credentials_text(result), parse_mode="HTML",
-            reply_markup=result_keyboard(tg_id, "main"))
-    except Exception:  # noqa: BLE001
-        logger.exception("ارسال پیام اطلاعات ورود تست ناموفق بود (tg=%s)", tg_id)
-    try:
-        await bot.send_document(
-            chat_id=tg_id, document=ovpn_document_bytes(result),
-            filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ تست",
-            reply_markup=result_keyboard(tg_id, "main"))
-    except Exception:  # noqa: BLE001
-        logger.exception("ارسال فایل کانفیگ تست ناموفق بود (tg=%s)", tg_id)
-        try:
-            _fallback = common.build_ovpn_config(
-                result.get("host") or "", int(result.get("ovpn_port") or 1194),
-                result.get("ovpn_proto") or "tcp", int(result.get("server_id") or 0),
-                result.get("username") or "", result.get("password") or "")
-            await bot.send_message(
-                chat_id=tg_id,
-                text=f"📄 ارسال فایل کانفیگ ممکن نشد؛ متن کانفیگ تست شما:\n{_fallback}",
-                reply_markup=result_keyboard(tg_id, "main"))
-        except Exception:  # noqa: BLE001
-            logger.exception("ارسال متن جایگزین کانفیگ تست هم ناموفق بود (tg=%s)", tg_id)
+    # یوزر/پسورد جدا + فایل کانفیگ تست از context.bot (سازگار با PTB 22):
+    # خطای ارسال یکی مانع دیگری نمی‌شود و در صورت خطای فایل، متن کانفیگ فرستاده می‌شود.
+    await common.deliver_account(context.bot, tg_id, result, caption="📄 فایل کانفیگ تست")
 
 
 # ---------------------------------------------------------------------------

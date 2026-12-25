@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 import html as _html
+import logging
 import random
 import re
 import string
@@ -22,6 +23,8 @@ from app.bot import i18n as texts
 from app.bot.keyboards import dynamic_menu, main_menu, result_nav
 
 DATA_DIR = settings.data_dir
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -365,6 +368,52 @@ def credentials_text(result: dict) -> str:
 def result_keyboard(tg_id: int, back: str = "main"):
     """کیبورد نتیجه برای کاربر جاری: بازگشت + شروع مجدد (+ پنل مدیریت اگر مدیر باشد)."""
     return result_nav(back, is_admin=is_admin(tg_id))
+
+
+async def deliver_account(bot, tg_id: int, result: dict, *, back: str = "main",
+                          caption: str = "📄 فایل کانفیگ OpenVPN شما",
+                          intro_text: Optional[str] = None) -> dict:
+    """تحویل اکانت تازه‌ساخته به کاربر: پیام تأیید (اختیاری) + یوزر/پسورد جدا + فایل کانفیگ.
+
+    ترتیب ارسال: ۱) پیام تأیید (در صورت وجود intro_text) ۲) یوزر/پسورد در پیام جدا و
+    قابل کپی ۳) فایل .ovpn. هر ارسال جدا انجام می‌شود تا خطای یکی مانع بقیه نشود و
+    «خطایی رخ داد» عمومی نمایش داده نشود؛ اگر ارسال فایل ممکن نشود، متن کانفیگ
+    ساخته‌شده به‌جای آن فرستاده می‌شود. خروجی، وضعیت هر ارسال را برمی‌گرداند.
+    """
+    sent = {"intro": False, "credentials": False, "document": False, "fallback_text": False}
+    kb = result_keyboard(tg_id, back)
+    if intro_text:
+        try:
+            await bot.send_message(chat_id=tg_id, text=intro_text, reply_markup=kb)
+            sent["intro"] = True
+        except Exception:  # noqa: BLE001
+            logger.exception("ارسال پیام تأیید اکانت ناموفق بود (tg=%s)", tg_id)
+    try:
+        await bot.send_message(chat_id=tg_id, text=credentials_text(result),
+                               parse_mode="HTML", reply_markup=kb)
+        sent["credentials"] = True
+    except Exception:  # noqa: BLE001
+        logger.exception("ارسال پیام یوزر/پسورد ناموفق بود (tg=%s)", tg_id)
+    try:
+        await bot.send_document(chat_id=tg_id, document=ovpn_document_bytes(result),
+                                filename=f"{result['username']}.ovpn",
+                                caption=caption, reply_markup=kb)
+        sent["document"] = True
+    except Exception:  # noqa: BLE001
+        logger.exception("ارسال فایل کانفیگ ناموفق بود (tg=%s)", tg_id)
+        try:
+            generated = build_ovpn_config(
+                result.get("host") or "", int(result.get("ovpn_port") or 1194),
+                result.get("ovpn_proto") or "tcp", int(result.get("server_id") or 0),
+                result.get("username") or "", result.get("password") or "")
+            await bot.send_message(
+                chat_id=tg_id,
+                text=f"📄 ارسال فایل کانفیگ ممکن نشد؛ متن کانفیگ شما:\n{generated}",
+                reply_markup=kb)
+            sent["fallback_text"] = True
+        except Exception:  # noqa: BLE001
+            logger.exception("ارسال متن جایگزین کانفیگ هم ناموفق بود (tg=%s)", tg_id)
+    return sent
 
 
 _DEFAULT_MAIN_BUTTONS = [

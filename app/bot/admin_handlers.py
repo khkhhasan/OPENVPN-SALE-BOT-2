@@ -26,7 +26,7 @@ from app.mikrotik.client import MikroTikClientError
 from app.scheduler.jobs import backup_job
 from app.bot import common
 from app.bot.common import (
-    clear_state, config_text, method_fa, ovpn_document_bytes, fmt_bytes, fmt_dt, has_perm, is_admin, rial,
+    clear_state, method_fa, fmt_bytes, fmt_dt, has_perm, is_admin, rial,
     safe_edit, set_state, status_fa,
 )
 from app.bot.i18n import NOT_AUTHORIZED, PAYMENT_APPROVED
@@ -233,18 +233,11 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
     await safe_edit(q, f"✅ رسید #{receipt_id} تأیید و سرویس فعال شد.\n"
                     f"نام کاربری: {result['username']}\n🔑 رمز عبور: {result['password']}\nانقضا: {expiry}",
                     reply_markup=back_only("admin"))
-    await context.bot.send_message(
-        chat_id=user_tg,
-        text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry),
-        reply_markup=common.result_keyboard(user_tg, "main"))
-    # یوزر/پسورد قابل کپی برای کاربر (قابل انتخاب/ضربه برای کپی در تلگرام)
-    await context.bot.send_message(
-        chat_id=user_tg, text=common.credentials_text(result), parse_mode="HTML",
-        reply_markup=common.result_keyboard(user_tg, "main"))
-    await context.bot.send_document(
-        chat_id=user_tg, document=ovpn_document_bytes(result),
-        filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما",
-        reply_markup=common.result_keyboard(user_tg, "main"))
+    # به‌محض تأیید مدیر: پیام «پرداخت تأیید شد» + یوزر/پسورد جدا (قابل کپی) + فایل کانفیگ
+    # برای کاربر فرستاده می‌شود؛ خطای ارسال هرکدام مانع بقیه نمی‌شود.
+    await common.deliver_account(
+        context.bot, user_tg, result,
+        intro_text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry))
 
 
 # ---------------------------------------------------------------------------

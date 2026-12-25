@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.10 است", APP_VERSION == "1.3.10")
+check("نسخه ربات 1.3.11 است", APP_VERSION == "1.3.11")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.10" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.11" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.10" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.11" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1528,5 +1528,79 @@ check("صفحه معرفی دوستان بدون callback_query.bot لینک د�
 admin_service.update_test_config("is_active", False)
 _usr_h.um.ensure_profile_and_limitation = _orig_d_ens  # type: ignore
 _usr_h.um.create_user = _orig_d_cu  # type: ignore
+
+print("== تحویل کانفیگ + یوزر/پسورد جدا به‌محض تأیید مدیر و در تست (نسخه 1.3.11) ==")
+with open(os.path.join(os.path.dirname(__file__), "..", "app", "bot", "admin_handlers.py"),
+          encoding="utf-8") as _f:
+    _ah_src = _f.read()
+check("هر دو هندلر (کاربر و مدیر) از تحویل مشترک deliver_account استفاده می‌کنند",
+      "deliver_account" in _uh_src and "deliver_account" in _ah_src)
+_da_res = {"username": "vpndeliver1", "password": "DelivPw9", "server_id": server_id,
+           "server_name": "DE-1", "host": "127.0.0.1", "ovpn_port": 1194,
+           "ovpn_proto": "tcp", "expires_at": _dt.now(_tz.utc)}
+_da_bot = _AMock()
+_da_sent = _asyncio.run(_common.deliver_account(_da_bot, 4242, _da_res, intro_text="INTRO-TEXT"))
+_da_doc = _da_bot.send_document.call_args
+check("deliver_account پیام تأیید + یوزر/پسورد جدا + فایل کانفیگ می‌فرستد",
+      _da_sent == {"intro": True, "credentials": True, "document": True, "fallback_text": False}
+      and _da_bot.send_message.await_count == 2
+      and _da_bot.send_document.await_count == 1
+      and _da_doc.kwargs.get("filename") == "vpndeliver1.ovpn"
+      and b"<auth-user-pass>" in (_da_doc.kwargs.get("document") or b"")
+      and b"vpndeliver1" in (_da_doc.kwargs.get("document") or b""))
+_da_bot2 = _AMock()
+_da_bot2.send_document = _AMock(side_effect=Exception("boom-doc"))
+_da_sent2 = _asyncio.run(_common.deliver_account(_da_bot2, 4242, _da_res, intro_text="INTRO-TEXT"))
+_da_msgs2 = [c.kwargs.get("text", "") for c in _da_bot2.send_message.call_args_list]
+check("با خطای فایل، deliver_account متن کانفیگ را جایگزین می‌فرستد و بقیه ارسال‌ها انجام می‌شود",
+      not _da_sent2["document"] and _da_sent2["credentials"] and _da_sent2["fallback_text"]
+      and any("<auth-user-pass>" in _m and "vpndeliver1" in _m for _m in _da_msgs2))
+# تأیید رسید کارت‌به‌کارت: به‌محض تأیید مدیر هر سه پیام برای کاربر می‌رود
+with SessionLocal() as db:
+    db.add(User(telegram_id=888015, first_name="BuyerApprove"))
+    db.commit()
+_da_uid = None
+with SessionLocal() as db:
+    _da_uid = db.query(User).filter_by(telegram_id=888015).first().id
+_da_order = orders.create_order(_da_uid, product_id, "card", idempotency_key="v1311-approve")
+with SessionLocal() as db:
+    _da_rcpt = _PR(order_id=_da_order.id, user_id=_da_uid, photo_file_id="PH111", status="pending")
+    db.add(_da_rcpt); db.commit(); _da_rcpt_id = _da_rcpt.id
+_orig_da_prov = _adm_h.provision_order
+_adm_h.provision_order = lambda oid: {  # type: ignore
+    "username": "vpnapprove1", "password": "ApprPw123", "server_id": server_id,
+    "server_name": "DE-1", "host": "127.0.0.1", "ovpn_port": 1194, "ovpn_proto": "tcp",
+    "expires_at": _dt.now(_tz.utc), "volume_limit_bytes": 0, "concurrent_limit": 3}
+_upd, _q = _fake_cb("receipt:0:a", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h._review_receipt(_upd, _ctx, _da_rcpt_id, "a", 111))
+_da_texts = [(c.kwargs.get("text") or "", c.kwargs.get("parse_mode"))
+             for c in _ctx.bot.send_message.call_args_list]
+_da_doc2 = _ctx.bot.send_document.call_args
+check("به‌محض تأیید مدیر، پیام تأیید + یوزر/پسورد جدا + کانفیگ برای کاربر ارسال می‌شود",
+      any("پرداخت شما تایید شد" in t for t, _pm in _da_texts)
+      and any(pm == "HTML" and "<code>vpnapprove1</code>" in t and "<code>ApprPw123</code>" in t
+              for t, pm in _da_texts)
+      and _ctx.bot.send_document.await_count == 1
+      and _da_doc2.kwargs.get("filename") == "vpnapprove1.ovpn"
+      and b"vpnapprove1" in (_da_doc2.kwargs.get("document") or b""))
+# با خطای ارسال فایل در لحظه تأیید: رسید تأیید می‌شود و یوزر/پسورد + متن کانفیگ می‌رسد
+_da_order2 = orders.create_order(_da_uid, product_id, "card", idempotency_key="v1311-approve2")
+with SessionLocal() as db:
+    _da_rcpt2 = _PR(order_id=_da_order2.id, user_id=_da_uid, photo_file_id="PH112", status="pending")
+    db.add(_da_rcpt2); db.commit(); _da_rcpt2_id = _da_rcpt2.id
+_upd, _q = _fake_cb("receipt:0:a", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_ctx.bot.send_document = _AMock(side_effect=Exception("boom-doc2"))
+_asyncio.run(_adm_h._review_receipt(_upd, _ctx, _da_rcpt2_id, "a", 111))
+_adm_h.provision_order = _orig_da_prov  # type: ignore
+_da_texts2 = [(c.kwargs.get("text") or "", c.kwargs.get("parse_mode"))
+              for c in _ctx.bot.send_message.call_args_list]
+with SessionLocal() as db:
+    _da_status = db.get(_PR, _da_rcpt2_id).status
+check("خطای فایل هنگام تأیید، تأیید رسید و ارسال یوزر/پسورد را خراب نمی‌کند (متن کانفیگ جایگزین می‌رسد)",
+      _da_status == "approved"
+      and any(pm == "HTML" and "<code>vpnapprove1</code>" in t for t, pm in _da_texts2)
+      and any("<auth-user-pass>" in t and "متن کانفیگ شما" in t for t, _pm in _da_texts2))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
