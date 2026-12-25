@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.4 است", APP_VERSION == "1.3.4")
+check("نسخه ربات 1.3.5 است", APP_VERSION == "1.3.5")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.4" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.5" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.4" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.5" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1164,5 +1164,24 @@ with SessionLocal() as db:
     _row = db.query(_BB).filter_by(action="test").first()
     check("دکمه تست در دیتابیس بازسازی شد",
           _row is not None and _row.is_active and _row.role_scope == "all")
+
+
+print("== نمایش قطعی دکمه تست برای کاربر خریدار (نسخه 1.3.5) ==")
+admin_service.update_test_config("is_active", True)
+with SessionLocal() as db:
+    _trow = db.query(_BB).filter_by(action="test").first()
+    _trow.is_active = False  # حتی با غیرفعال بودن ردیف دکمه در دیتابیس
+    db.commit()
+_kb_buy = _common.build_main_keyboard(1002)  # کاربر خریدار قدیمی
+check("کاربر خریدار وقتی تست فعال است دکمه تست را می‌بیند",
+      "test" in _markup_cbs(_kb_buy))
+admin_service.update_test_config("is_active", False)
+_kb_off = _common.build_main_keyboard(1002)
+check("وقتی تست از پنل غیرفعال است دکمه اجباری اضافه نمی‌شود",
+      "test" not in _markup_cbs(_kb_off))
+with SessionLocal() as db:
+    _trow = db.query(_BB).filter_by(action="test").first()
+    _trow.is_active = True
+    db.commit()
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

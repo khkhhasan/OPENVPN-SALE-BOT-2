@@ -11,12 +11,13 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import select
-from telegram import Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest
 
 from app.config import settings
 from app.database import SessionLocal
-from app.models import Admin, BotButton, BotMessage, MikroTikServer, Seller, SystemSetting, User
+from app.models import (Admin, BotButton, BotMessage, MikroTikServer, Seller,
+                          SystemSetting, TestAccountConfig, User)
 from app.bot import i18n as texts
 from app.bot.keyboards import dynamic_menu, main_menu, result_nav
 
@@ -407,10 +408,21 @@ def build_main_keyboard(tg_id: int):
             BotButton.parent == "main", BotButton.is_active.is_(True))
             .order_by(BotButton.sort)).all()
         has_seller = db.scalar(stmt_seller(tg_id)) is not None
+        _test_active = db.scalar(select(TestAccountConfig).where(
+            TestAccountConfig.is_active.is_(True))) is not None
         db.expunge_all()
     if buttons:
-        return dynamic_menu(buttons, is_admin=is_admin(tg_id), is_seller=has_seller)
-    return main_menu(is_admin=is_admin(tg_id), is_seller=has_seller)
+        kb = dynamic_menu(buttons, is_admin=is_admin(tg_id), is_seller=has_seller)
+    else:
+        kb = main_menu(is_admin=is_admin(tg_id), is_seller=has_seller)
+    # وقتی تست رایگان از پنل مدیریت فعال است، دکمه‌اش باید حتماً در منوی کاربر باشد
+    # (حتی اگر ردیف دکمه در دیتابیس غیرفعال/حذف شده باشد)
+    if _test_active and not any(
+            b.callback_data == "test" for row in kb.inline_keyboard for b in row):
+        rows = [list(row) for row in kb.inline_keyboard]
+        rows.append([InlineKeyboardButton("🎁 اکانت تست", callback_data="test")])
+        kb = InlineKeyboardMarkup(rows)
+    return kb
 
 
 async def safe_edit(query, text: str, reply_markup=None) -> None:
