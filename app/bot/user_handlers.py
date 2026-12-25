@@ -1,0 +1,764 @@
+"""هندلرهای سمت کاربر ربات: خرید، تمدید، کیف پول، اکانت‌ها، تست، آموزش، تیکت، Claim."""
+from __future__ import annotations
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import func, select
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import ContextTypes
+
+from app.config import settings
+from app.database import SessionLocal
+from app.models import (
+    Commission, MikroTikServer, Order, Product, ServerLocation, TestAccountConfig,
+    User, UserAccount, Admin,
+)
+from app.services import wallet as wallet_svc
+from app.services import admin_service
+from app.services.orders import create_order, create_wallet_charge_order, mark_paid
+from app.services.provisioning import (
+    account_config_result, add_extra_account, delete_extra_account, provision_order,
+    resume_account, suspend_account, transfer_account, claim_account,
+)
+from app.mikrotik import user_manager as um
+from app.mikrotik.client import MikroTikClientError
+from app.security.crypto import encrypt
+from app.bot import common
+from app.bot.common import (
+    card_payment_lines, clear_state, config_text, fmt_bytes, fmt_dt, gen_password,
+    gen_username, get_seller_row, get_setting_value, is_admin, is_maintenance,
+    maintenance_text, rial, safe_edit, set_state, stmt_user, status_fa, user_id_by_tg,
+)
+from app.bot.i18n import (
+    ACCOUNT_READY, BUY_TITLE, CURRENCY, INSUFFICIENT_BALANCE, MY_ACCOUNTS_TITLE,
+    PAYMENT_RECEIPT_SENT, REFERRAL_TITLE, WALLET_TITLE,
+)
+from app.bot.keyboards import back_only, list_keyboard, menu, product_list, two_col
+
+TX_FA = {"credit": "واریز", "debit": "برداشت", "adjust": "اصلاح موجودی"}
+
+
+# ---------------------------------------------------------------------------
+# نمایش‌های پایه
+# ---------------------------------------------------------------------------
+async def show_main(update: Update, tg_id: int):
+    kb = common.build_main_keyboard(tg_id)
+    if is_maintenance() and not is_admin(tg_id):
+        text = maintenance_text()
+    else:
+        with SessionLocal() as db:
+            first = db.scalar(select(User.first_name).where(User.telegram_id == tg_id))
+        text = common.welcome_text(first)
+    if update.callback_query:
+        await safe_edit(update.callback_query, text, reply_markup=kb)
+    elif update.message:
+        await update.message.reply_text(text, reply_markup=kb)
+
+
+def _maint_blocked(update: Update, tg_id: int) -> bool:
+    return is_maintenance() and not is_admin(tg_id)
+
+
+async def _show_maintenance(update: Update):
+    await safe_edit(update.callback_query, maintenance_text(), reply_markup=back_only("main"))
+
+
+async def _notify_admins(context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
+    with SessionLocal() as db:
+        ids = list(settings.super_admin_ids)
+        ids += list(db.scalars(select(Admin.telegram_id).where(
+            Admin.is_active.is_(True))).all())
+    for tg in dict.fromkeys(ids):
+        try:
+            await context.bot.send_message(chat_id=tg, text=text)
+        except Exception:  # noqa: BLE001
+            continue
+
+
+# ---------------------------------------------------------------------------
+# خرید سرویس
+# ---------------------------------------------------------------------------
+async def _show_products(update: Update):
+    with SessionLocal() as db:
+        products = db.query(Product).filter(
+            Product.is_active.is_(True), Product.is_hidden.is_(False)
+        ).order_by(Product.sort).all()
+        db.expunge_all()
+    if not products:
+        await safe_edit(update.callback_query, "⚠️ در حال حاضر بسته‌ای برای فروش فعال نیست.",
+                        reply_markup=back_only("main"))
+        return
+    await safe_edit(update.callback_query, BUY_TITLE, reply_markup=product_list(products))
+
+
+async def _show_servers(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    pid = context.user_data.get("buy_pid")
+    with SessionLocal() as db:
+        loc_names = dict(db.execute(select(ServerLocation.id, ServerLocation.name)).all())
+        product = db.get(Product, pid) if pid else None
+        q = select(MikroTikServer).where(MikroTikServer.is_active.is_(True))
+        allowed = getattr(product, "server_ids", None) if product else None
+        if allowed:
+            q = q.where(MikroTikServer.id.in_([int(x) for x in allowed]))
+        servers = db.scalars(q).all()
+        rows = [[(f"{s.name} ({loc_names.get(s.location_id, '—')})", f"server:{s.id}")]
+                for s in servers]
+    if not rows:
+        await safe_edit(update.callback_query,
+                        "⚠️ در حال حاضر سرور فعالی برای فروش تنظیم نشده است.",
+                        reply_markup=back_only("main"))
+        return
+    await safe_edit(update.callback_query, "📡 لوکیشن / سرور مورد نظر را انتخاب کنید:",
+                    reply_markup=menu(rows, "buy"))
+
+
+async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    pid = context.user_data.get("buy_pid")
+    coupon = context.user_data.get("coupon_code")
+    lines = "💳 روش پرداخت را انتخاب کنید:"
+    with SessionLocal() as db:
+        p = db.get(Product, pid) if pid else None
+        if p:
+            lines = (f"📦 {p.name}\n💰 مبلغ: {rial(p.price)}\n"
+                     f"⏱ مدت: {p.duration_days} روز | حجم: {fmt_bytes(p.volume_bytes)} | "
+                     f"اتصال همزمان: {p.concurrent_connections}\n")
+            if coupon:
+                lines += f"🎟 کد تخفیف {coupon} در پرداخت نهایی اعمال می‌شود.\n"
+            lines += "\n💳 روش پرداخت را انتخاب کنید:"
+    kb = menu([
+        [("💳 پرداخت از کیف پول", "pay_wallet"), ("🏦 کارت به کارت", "pay_card")],
+        [("🎟 وارد کردن کد تخفیف", "coupon")],
+    ], "main")
+    await safe_edit(update.callback_query, lines, reply_markup=kb)
+
+
+async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE, method: str):
+    q = update.callback_query
+    tg_id = q.from_user.id
+    if _maint_blocked(update, tg_id):
+        await _show_maintenance(update)
+        return
+    mode = context.user_data.get("mode", "buy")
+    pid = context.user_data.get("buy_pid")
+    sid = context.user_data.get("buy_sid")
+    renew_acc_id = context.user_data.get("renew_acc_id")
+
+    with SessionLocal() as db:
+        user = db.scalar(stmt_user(tg_id))
+        product = db.get(Product, pid) if pid else None
+        if not user or not product:
+            await safe_edit(q, "⚠️ خطا در انتخاب. دوباره تلاش کنید.",
+                            reply_markup=back_only("main"))
+            return
+        user_id = user.id
+        account_id = None
+        if mode == "renew":
+            acc = db.get(UserAccount, renew_acc_id) if renew_acc_id else None
+            if not acc or acc.user_id != user_id:
+                await safe_edit(q, "⛔ این اکانت متعلق به شما نیست.",
+                                reply_markup=back_only("main"))
+                return
+            account_id, sid = acc.id, acc.server_id
+
+    coupon_code = context.user_data.get("coupon_code")
+    fingerprint = f"{mode}:{account_id or sid}:{tg_id}"
+    try:
+        order = create_order(user_id, product.id, method, fingerprint=fingerprint,
+                             server_id=sid, account_id=account_id,
+                             coupon_code=coupon_code)
+    except ValueError as e:
+        await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("main"))
+        return
+    order_id, order_amount = order.id, order.amount
+
+    if order.status == "paid":
+        await safe_edit(q, "✅ این سفارش قبلاً پرداخت و فعال شده است.",
+                        reply_markup=back_only("main"))
+        return
+
+    if method == "card":
+        context.user_data.pop("coupon_code", None)
+        await safe_edit(q, card_payment_lines(order_amount) + f"\n\nشماره سفارش: {order_id}",
+                        reply_markup=back_only("main"))
+        return
+
+    if wallet_svc.get_balance(user_id) < order_amount:
+        await safe_edit(q, INSUFFICIENT_BALANCE, reply_markup=back_only("wallet"))
+        return
+    # ابتدا پروویژنینگ روی MikroTik؛ برداشت وجه و پورسانت فقط پس از موفقیت سرور
+    try:
+        result = await asyncio.to_thread(provision_order, order_id)
+    except MikroTikClientError as e:
+        with SessionLocal() as db:
+            o = db.get(Order, order_id)
+            if o:
+                o.status = "canceled"
+                db.commit()
+        await safe_edit(q, f"⚠️ خطا در ایجاد اکانت روی سرور: {e}\nمبلغی از کیف پول شما برداشت نشد.",
+                        reply_markup=back_only("main"))
+        return
+    try:
+        wallet_svc.debit(user_id, order_amount, "order", order_id)
+    except ValueError:
+        await safe_edit(q, INSUFFICIENT_BALANCE +
+                        "\n(سفارش در انتظار پرداخت باقی ماند؛ پس از شارژ دوباره تلاش کنید.)",
+                        reply_markup=back_only("wallet"))
+        return
+    context.user_data.pop("coupon_code", None)
+    mark_paid(order_id)
+
+    expiry = fmt_dt(result["expires_at"])
+    await safe_edit(q, ACCOUNT_READY.format(username=result["username"],
+                                            server=result["server_name"], expiry=expiry),
+                    reply_markup=back_only("main"))
+    await context.bot.send_document(
+        chat_id=tg_id, document=config_text(result).encode(),
+        filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما")
+
+
+# ---------------------------------------------------------------------------
+# تمدید
+# ---------------------------------------------------------------------------
+async def _show_renew_accounts(update: Update, tg_id: int):
+    with SessionLocal() as db:
+        uid = db.scalar(select(User.id).where(User.telegram_id == tg_id))
+        accounts = db.query(UserAccount).filter(UserAccount.user_id == uid).all()
+        rows = [[(f"🔄 {a.username} — {status_fa(a.status)}", f"renewacc:{a.id}")]
+                for a in accounts]
+    if not rows:
+        await safe_edit(update.callback_query,
+                        "شما هنوز اکانتی ندارید. ابتدا سرویس خریداری کنید.",
+                        reply_markup=back_only("main"))
+        return
+    await safe_edit(update.callback_query,
+                    "🔄 اکانتی که می‌خواهید تمدید کنید را انتخاب کنید:",
+                    reply_markup=menu(rows, "main"))
+
+
+async def _show_renew_products(update: Update, context, acc_id: int, tg_id: int):
+    with SessionLocal() as db:
+        uid = db.scalar(select(User.id).where(User.telegram_id == tg_id))
+        acc = db.get(UserAccount, acc_id)
+        if not acc or acc.user_id != uid:
+            await safe_edit(update.callback_query, "⛔ این اکانت متعلق به شما نیست.",
+                            reply_markup=back_only("main"))
+            return
+        products = db.query(Product).filter(
+            Product.is_active.is_(True), Product.is_hidden.is_(False)
+        ).order_by(Product.sort).all()
+        db.expunge_all()
+    context.user_data["mode"] = "renew"
+    context.user_data["renew_acc_id"] = acc_id
+    rows = [[(f"{p.name} — {rial(p.price)}", f"renewprod:{p.id}")] for p in products]
+    await safe_edit(update.callback_query, "بسته تمدید را انتخاب کنید:",
+                    reply_markup=menu(rows, "renew"))
+
+
+# ---------------------------------------------------------------------------
+# کیف پول
+# ---------------------------------------------------------------------------
+async def _show_wallet(update: Update, tg_id: int):
+    with SessionLocal() as db:
+        u = db.scalar(stmt_user(tg_id))
+        bal = wallet_svc.get_balance(u.id)
+        total, auto = u.total_purchases, bool(u.auto_renew)
+    text = (f"{WALLET_TITLE}\n\n💰 موجودی: {bal:,} {CURRENCY}\n"
+            f"📈 مجموع خرید: {total:,} {CURRENCY}\n"
+            f"🔄 تمدید خودکار: {'روشن' if auto else 'خاموش'}")
+    kb = menu([
+        [("💳 شارژ کیف پول (کارت‌به‌کارت)", "charge_card")],
+        [("🧾 تاریخچه تراکنش‌ها", "wallet_tx")],
+        [("🔄 تمدید خودکار: " + ("روشن ✅" if auto else "خاموش"), "autorenew_toggle")],
+    ], "main")
+    await safe_edit(update.callback_query, text, reply_markup=kb)
+
+
+async def _show_wallet_tx(update: Update, tg_id: int):
+    uid = user_id_by_tg(tg_id)
+    txs = wallet_svc.list_transactions(uid, 15)
+    if not txs:
+        await safe_edit(update.callback_query, "🧾 هنوز تراکنشی ثبت نشده است.",
+                        reply_markup=back_only("wallet"))
+        return
+    lines = []
+    for tx in txs:
+        sign = "+" if tx["type"] in ("credit",) else ("-" if tx["type"] == "debit" else "±")
+        lines.append(f"• {TX_FA.get(tx['type'], tx['type'])} {sign}{tx['amount']:,} | "
+                     f"موجودی: {tx['balance_after']:,} | {fmt_dt(tx['created_at'], False)}"
+                     + (f"\n  {tx['note']}" if tx["note"] else ""))
+    await safe_edit(update.callback_query,
+                    "🧾 آخرین تراکنش‌های کیف پول:\n\n" + "\n".join(lines),
+                    reply_markup=back_only("wallet"))
+
+
+# ---------------------------------------------------------------------------
+# اکانت‌های من و جزئیات اکانت
+# ---------------------------------------------------------------------------
+async def _show_accounts(update: Update, tg_id: int):
+    with SessionLocal() as db:
+        uid = db.scalar(select(User.id).where(User.telegram_id == tg_id))
+        accounts = db.query(UserAccount).filter(UserAccount.user_id == uid).all()
+        items = [(f"👤 {a.username} — {status_fa(a.status)}", f"acc:{a.id}")
+                 for a in accounts]
+    if not items:
+        await safe_edit(update.callback_query, "شما هنوز اکانتی ندارید.",
+                        reply_markup=back_only("main"))
+        return
+    await safe_edit(update.callback_query, MY_ACCOUNTS_TITLE + "\n\nیک اکانت را انتخاب کنید:",
+                    reply_markup=list_keyboard(items, "main", cols=1))
+
+
+async def _show_account_detail(update: Update, tg_id: int, acc_id: int):
+    uid = user_id_by_tg(tg_id)
+    card = admin_service.get_account_card(acc_id)
+    if not card or card["user_id"] != uid:
+        await safe_edit(update.callback_query, "⛔ این اکانت متعلق به شما نیست.",
+                        reply_markup=back_only("accounts"))
+        return
+    text = (f"👤 اکانت: {card['username']}\n"
+            f"وضعیت: {status_fa(card['status'])}\n"
+            f"سرور: {card['server_name']}\n"
+            f"انقضا: {fmt_dt(card['expires_at'])}\n"
+            f"مصرف: {fmt_bytes(card['volume_used_bytes'])} از {fmt_bytes(card['volume_limit_bytes'])}\n"
+            f"اتصال همزمان مجاز: {card['concurrent_limit']}\n"
+            + ("نوع: اکانت اضافی\n" if card["is_extra"] else "")
+            + ("نوع: اکانت تست\n" if card["is_test"] else ""))
+    rows: list[list[tuple[str, str]]] = []
+    if card["has_password"]:
+        rows.append([("📄 دریافت کانفیگ", f"accfg:{acc_id}")])
+    rows.append([("🔄 تمدید", f"renewacc:{acc_id}")])
+    if card["status"] == "active":
+        rows.append([("⏸ تعلیق موقت", f"accsusp:{acc_id}")])
+    elif card["status"] == "suspended":
+        rows.append([("▶️ فعال‌سازی", f"accres:{acc_id}")])
+    if card["is_extra"]:
+        rows.append([("🗑 حذف اکانت اضافی", f"accextradel:{acc_id}")])
+    elif not card["is_test"]:
+        rows.append([("➕ افزودن اکانت اضافی", f"accextra:{acc_id}")])
+    rows.append([("🌐 تغییر لوکیشن/سرور", f"accloc:{acc_id}")])
+    await safe_edit(update.callback_query, text, reply_markup=menu(rows, "accounts"))
+
+
+async def _account_action_done(update, context, tg_id, acc_id, ok_text, doc_result=None):
+    if doc_result:
+        await safe_edit(update.callback_query, ok_text, reply_markup=back_only("accounts"))
+        await context.bot.send_document(
+            chat_id=tg_id, document=config_text(doc_result).encode(),
+            filename=f"{doc_result['username']}.ovpn", caption="📄 فایل کانفیگ به‌روزشده")
+    else:
+        await _show_account_detail(update, tg_id, acc_id)
+
+
+# ---------------------------------------------------------------------------
+# تست رایگان
+# ---------------------------------------------------------------------------
+def _create_test_account_sync(user_id: int) -> dict:
+    with SessionLocal() as db:
+        cfg = db.query(TestAccountConfig).filter(
+            TestAccountConfig.is_active.is_(True)).first()
+        if not cfg:
+            raise ValueError("اکانت تست در حال حاضر غیرفعال است.")
+        already = db.query(UserAccount).filter(
+            UserAccount.user_id == user_id, UserAccount.is_test.is_(True)).count()
+        if already >= cfg.max_per_user:
+            raise ValueError("قبلاً از اکانت تست استفاده کرده‌اید.")
+        server = db.get(MikroTikServer, cfg.server_id) if cfg.server_id else None
+        if not server:
+            raise ValueError("سرور تست تنظیم نشده است.")
+        username, password = gen_username(), gen_password()
+        profile = um.ensure_profile_and_limitation(
+            server.id, "test", cfg.volume_bytes, f"{cfg.duration_hours}h")
+        um.create_user(server.id, username, password, profile, 1)
+        expiry = datetime.now(timezone.utc) + timedelta(hours=cfg.duration_hours)
+        acc = UserAccount(
+            user_id=user_id, username=username,
+            password_encrypted=encrypt(password), server_id=server.id,
+            status="active", expires_at=expiry,
+            volume_limit_bytes=cfg.volume_bytes, concurrent_limit=1, is_test=True)
+        db.add(acc)
+        db.commit()
+        return {"username": username, "password": password, "host": server.host,
+                "ovpn_port": server.ovpn_port, "ovpn_proto": server.ovpn_proto,
+                "server_id": server.id, "expires_at": expiry}
+
+
+async def _give_test(update: Update, tg_id: int):
+    if _maint_blocked(update, tg_id):
+        await _show_maintenance(update)
+        return
+    uid = user_id_by_tg(tg_id)
+    try:
+        result = await asyncio.to_thread(_create_test_account_sync, uid)
+    except (ValueError, MikroTikClientError) as e:
+        await safe_edit(update.callback_query, f"🚫 {e}", reply_markup=back_only("main"))
+        return
+    await safe_edit(update.callback_query,
+                    f"✅ اکانت تست فعال شد!\nنام کاربری: {result['username']}\n"
+                    f"انقضا: {fmt_dt(result['expires_at'], False)}",
+                    reply_markup=back_only("main"))
+    await update.callback_query.bot.send_document(
+        chat_id=tg_id, document=config_text(result).encode(),
+        filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ تست")
+
+
+# ---------------------------------------------------------------------------
+# معرفی دوستان / آموزش‌ها / تیکت‌ها / Claim / نماینده
+# ---------------------------------------------------------------------------
+async def _show_referral(update: Update, tg_id: int):
+    if not common.referral_enabled():
+        await safe_edit(update.callback_query, "🎁 سیستم معرفی دوستان در حال حاضر غیرفعال است.",
+                        reply_markup=back_only("main"))
+        return
+    uid = user_id_by_tg(tg_id)
+    with SessionLocal() as db:
+        invited = db.scalar(select(func.count(User.id)).where(
+            User.referrer_id == uid)) or 0
+        earned = db.scalar(select(func.coalesce(func.sum(Commission.amount), 0)).where(
+            Commission.beneficiary_user_id == uid, Commission.status == "paid")) or 0
+    me = await update.callback_query.bot.get_me()
+    link = f"https://t.me/{me.username}?start=ref={tg_id}"
+    await safe_edit(update.callback_query,
+                    REFERRAL_TITLE + f"\n\n👥 دعوت‌شده‌ها: {invited}\n"
+                    f"🎁 پورسانت دریافتی: {rial(earned)}\n\nلینک دعوت شما:\n{link}",
+                    reply_markup=back_only("main"))
+
+
+async def _show_tutorials_os(update: Update):
+    oss = admin_service.os_types_with_tutorials()
+    if not oss:
+        await safe_edit(update.callback_query, "📘 در حال حاضر آموزشی ثبت نشده است.",
+                        reply_markup=back_only("main"))
+        return
+    items = [(f"📱 {admin_service.TUTORIAL_OS_FA.get(o, o)}", f"tut:{o}") for o in oss]
+    await safe_edit(update.callback_query, "📘 آموزش اتصال بر اساس سیستم‌عامل:",
+                    reply_markup=list_keyboard(items, "main"))
+
+
+async def _show_tutorials_list(update: Update, os_type: str):
+    tuts = [t for t in admin_service.list_tutorials(os_type)]
+    if not tuts:
+        await safe_edit(update.callback_query, "📘 آموزشی برای این سیستم‌عامل ثبت نشده است.",
+                        reply_markup=back_only("tutorials"))
+        return
+    items = [(f"• {t['title']}", f"tutshow:{t['id']}") for t in tuts]
+    await safe_edit(update.callback_query,
+                    f"📘 آموزش‌های {admin_service.TUTORIAL_OS_FA.get(os_type, os_type)}:",
+                    reply_markup=list_keyboard(items, "tutorials"))
+
+
+async def _show_tutorial(update: Update, tut_id: int):
+    tut = next((t for t in admin_service.list_tutorials() if t["id"] == tut_id), None)
+    if not tut:
+        await safe_edit(update.callback_query, "⚠️ آموزش یافت نشد.",
+                        reply_markup=back_only("tutorials"))
+        return
+    text = f"📘 {tut['title']}\n\n{tut['text']}"
+    kb_rows = []
+    if tut.get("download_url"):
+        kb_rows.append([InlineKeyboardButton("⬇️ لینک دانلود نرم‌افزار",
+                                             url=tut["download_url"])])
+    kb_rows.append([InlineKeyboardButton("🔙 بازگشت",
+                                         callback_data=f"tut:{tut['os_type']}")])
+    await safe_edit(update.callback_query, text,
+                    reply_markup=InlineKeyboardMarkup(kb_rows))
+
+
+async def _show_my_tickets(update: Update, tg_id: int):
+    uid = user_id_by_tg(tg_id)
+    tickets = admin_service.list_user_tickets(uid)
+    items = [(f"🎫 {t['tracking_no']} — {t['subject'][:30]} ({status_fa(t['status'])})",
+              f"myticket:{t['id']}") for t in tickets]
+    items.append(("➕ تیکت جدید", "ticket_new"))
+    await safe_edit(update.callback_query, "🎫 تیکت‌های پشتیبانی من:",
+                    reply_markup=list_keyboard(items, "main", cols=1))
+
+
+async def _show_ticket(update: Update, tg_id: int, ticket_id: int):
+    t = admin_service.get_ticket(ticket_id)
+    uid = user_id_by_tg(tg_id)
+    if not t or (t["user_id"] != uid and not is_admin(tg_id)):
+        await safe_edit(update.callback_query, "⛔ تیکت یافت نشد.",
+                        reply_markup=back_only("tickets"))
+        return
+    lines = [f"🎫 {t['tracking_no']} — {t['subject']}", f"وضعیت: {status_fa(t['status'])}", ""]
+    for m in t["messages"]:
+        who = "شما" if m["sender"] == "user" else "پشتیبانی"
+        lines.append(f"{who}: {m['text']}")
+    kb = menu([[("✉️ پاسخ به تیکت", f"ticket_reply:{ticket_id}")]], "tickets")
+    await safe_edit(update.callback_query, "\n".join(lines), reply_markup=kb)
+
+
+async def _show_seller_panel(update: Update, tg_id: int):
+    seller = get_seller_row(tg_id)
+    if not seller:
+        await safe_edit(update.callback_query, "⛔ شما نماینده فروش نیستید.",
+                        reply_markup=back_only("main"))
+        return
+    st = admin_service.seller_stats(seller.id) or {}
+    lines = [f"🏪 پنل نماینده — {st.get('full_name') or ''}", "",
+             f"👥 تعداد مشتری: {st.get('customer_count', 0)}",
+             f"💰 مجموع فروش: {rial(st.get('total_sales', 0))}",
+             f"🎁 موجودی پورسانت: {rial(st.get('wallet_balance', 0))}",
+             f"📊 نرخ پورسانت: {st.get('commission_rate', 0)}٪", "",
+             "🧾 آخرین سفارش‌های فروش شما:"]
+    for o in st.get("recent_orders", []):
+        lines.append(f"• سفارش #{o['id']} — {rial(o['amount'])} — {status_fa(o['status'])}")
+    await safe_edit(update.callback_query, "\n".join(lines), reply_markup=back_only("main"))
+
+
+# ---------------------------------------------------------------------------
+# روتر Callback سمت کاربر
+# ---------------------------------------------------------------------------
+async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                          data: str, tg_id: int) -> bool:
+    q = update.callback_query
+    if data == "main":
+        await show_main(update, tg_id)
+    elif data == "buy":
+        if _maint_blocked(update, tg_id):
+            await _show_maintenance(update)
+            return True
+        context.user_data["mode"] = "buy"
+        context.user_data.pop("renew_acc_id", None)
+        await _show_products(update)
+    elif data.startswith("buy:"):
+        if _maint_blocked(update, tg_id):
+            await _show_maintenance(update)
+            return True
+        context.user_data["mode"] = "buy"
+        context.user_data["buy_pid"] = int(data.split(":")[1])
+        await _show_servers(update, context)
+    elif data.startswith("renewprod:"):
+        context.user_data["buy_pid"] = int(data.split(":")[1])
+        await _show_confirm(update, context)
+    elif data.startswith("server:"):
+        context.user_data["buy_sid"] = int(data.split(":")[1])
+        await _show_confirm(update, context)
+    elif data == "coupon":
+        set_state(context, "coupon_code")
+        await safe_edit(q, "🎟 کد تخفیف را ارسال کنید:", reply_markup=back_only("main"))
+    elif data in ("pay_wallet", "pay_card"):
+        await _finalize_purchase(
+            update, context, method="wallet" if data == "pay_wallet" else "card")
+    elif data == "renew":
+        if _maint_blocked(update, tg_id):
+            await _show_maintenance(update)
+            return True
+        await _show_renew_accounts(update, tg_id)
+    elif data.startswith("renewacc:"):
+        await _show_renew_products(update, context, int(data.split(":")[1]), tg_id)
+    elif data == "wallet":
+        await _show_wallet(update, tg_id)
+    elif data == "wallet_tx":
+        await _show_wallet_tx(update, tg_id)
+    elif data == "autorenew_toggle":
+        uid = user_id_by_tg(tg_id)
+        with SessionLocal() as db:
+            u = db.get(User, uid)
+            if u:
+                u.auto_renew = not bool(u.auto_renew)
+                db.commit()
+        await _show_wallet(update, tg_id)
+    elif data == "charge_card":
+        set_state(context, "charge_amount")
+        await safe_edit(q,
+                        "💳 مبلغ شارژ کیف پول (به ریال) را ارسال کنید:\n"
+                        f"حداقل: {settings.wallet_min_charge:,} — حداکثر: {settings.wallet_max_charge:,}",
+                        reply_markup=back_only("wallet"))
+    elif data == "accounts":
+        await _show_accounts(update, tg_id)
+    elif data.startswith("accfg:"):
+        acc_id = int(data.split(":")[1])
+        try:
+            result = await asyncio.to_thread(account_config_result, acc_id, user_id_by_tg(tg_id))
+        except ValueError as e:
+            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"acc:{acc_id}"))
+            return True
+        await q.answer("📄 کانفیگ ارسال شد")
+        await context.bot.send_document(
+            chat_id=tg_id, document=config_text(result).encode(),
+            filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما")
+    elif data.startswith("accextra:"):
+        acc_id = int(data.split(":")[1])
+        try:
+            result = await asyncio.to_thread(
+                add_extra_account, acc_id, user_id_by_tg(tg_id))
+        except (ValueError, MikroTikClientError) as e:
+            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"acc:{acc_id}"))
+            return True
+        await _account_action_done(update, context, tg_id, acc_id,
+                                   f"✅ اکانت اضافی ساخته شد!\nنام کاربری: {result['username']}",
+                                   doc_result=result)
+    elif data.startswith("accextradel:"):
+        acc_id = int(data.split(":")[1])
+        try:
+            await asyncio.to_thread(delete_extra_account, acc_id, user_id_by_tg(tg_id))
+        except (ValueError, MikroTikClientError) as e:
+            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"acc:{acc_id}"))
+            return True
+        await safe_edit(q, "✅ اکانت اضافی حذف شد.", reply_markup=back_only("accounts"))
+    elif data.startswith("accloc:"):
+        acc_id = int(data.split(":")[1])
+        context.user_data["transfer_acc_id"] = acc_id
+        card = admin_service.get_account_card(acc_id)
+        with SessionLocal() as db:
+            servers = db.scalars(select(MikroTikServer).where(
+                MikroTikServer.is_active.is_(True))).all()
+            items = [(f"🌐 {s.name}", f"acclo2:{s.id}") for s in servers
+                     if card and s.id != card["server_id"]]
+        if not items:
+            await safe_edit(q, "⚠️ سرور دیگری برای انتقال وجود ندارد.",
+                            reply_markup=back_only(f"acc:{acc_id}"))
+            return True
+        await safe_edit(q, "🌐 سرور مقصد را انتخاب کنید:",
+                        reply_markup=list_keyboard(items, f"acc:{acc_id}"))
+    elif data.startswith("acclo2:"):
+        acc_id = context.user_data.get("transfer_acc_id")
+        new_sid = int(data.split(":")[1])
+        if not acc_id:
+            await safe_edit(q, "⚠️ ابتدا اکانت را انتخاب کنید.", reply_markup=back_only("accounts"))
+            return True
+        try:
+            result = await asyncio.to_thread(
+                transfer_account, acc_id, new_sid, user_id_by_tg(tg_id))
+        except (ValueError, MikroTikClientError) as e:
+            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"acc:{acc_id}"))
+            return True
+        await _account_action_done(update, context, tg_id, acc_id,
+                                   "✅ اکانت به سرور جدید منتقل شد و کانفیگ جدید ارسال می‌شود.",
+                                   doc_result=result)
+    elif data.startswith("accsusp:"):
+        acc_id = int(data.split(":")[1])
+        try:
+            await asyncio.to_thread(suspend_account, acc_id, user_id_by_tg(tg_id))
+            await _show_account_detail(update, tg_id, acc_id)
+        except (ValueError, MikroTikClientError) as e:
+            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"acc:{acc_id}"))
+    elif data.startswith("accres:"):
+        acc_id = int(data.split(":")[1])
+        try:
+            await asyncio.to_thread(resume_account, acc_id, user_id_by_tg(tg_id))
+            await _show_account_detail(update, tg_id, acc_id)
+        except (ValueError, MikroTikClientError) as e:
+            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"acc:{acc_id}"))
+    elif data.startswith("acc:"):
+        await _show_account_detail(update, tg_id, int(data.split(":")[1]))
+    elif data == "referral":
+        await _show_referral(update, tg_id)
+    elif data == "test":
+        await _give_test(update, tg_id)
+    elif data == "tutorials":
+        await _show_tutorials_os(update)
+    elif data.startswith("tutshow:"):
+        await _show_tutorial(update, int(data.split(":")[1]))
+    elif data.startswith("tut:"):
+        await _show_tutorials_list(update, data.split(":", 1)[1])
+    elif data in ("support", "tickets"):
+        await _show_my_tickets(update, tg_id)
+    elif data == "ticket_new":
+        set_state(context, "ticket_subject")
+        await safe_edit(q, "🎫 موضوع تیکت را ارسال کنید:", reply_markup=back_only("tickets"))
+    elif data.startswith("ticket_reply:"):
+        set_state(context, "ticket_reply", ticket_id=int(data.split(":")[1]))
+        await safe_edit(q, "✉️ متن پاسخ خود را ارسال کنید:", reply_markup=back_only("tickets"))
+    elif data.startswith("myticket:"):
+        await _show_ticket(update, tg_id, int(data.split(":")[1]))
+    elif data == "claim":
+        set_state(context, "claim_username")
+        await safe_edit(q,
+                        "🔑 ثبت اکانت قبلی\n\nنام کاربری OpenVPN قبلی خود را ارسال کنید:",
+                        reply_markup=back_only("main"))
+    elif data == "help":
+        await safe_edit(q, common.help_text(), reply_markup=back_only("main"))
+    elif data == "seller":
+        await _show_seller_panel(update, tg_id)
+    else:
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# روتر پیام متنی سمت کاربر
+# ---------------------------------------------------------------------------
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                      state: dict, text: str) -> bool:
+    kind = state.get("kind")
+    tg_id = update.effective_user.id
+    uid = user_id_by_tg(tg_id)
+
+    if kind == "charge_amount":
+        clear_state(context)
+        raw = text.replace(",", "").replace("٬", "").strip()
+        try:
+            amount = int(raw)
+        except ValueError:
+            await update.message.reply_text("⚠️ مبلغ باید عدد باشد.")
+            return True
+        if not (settings.wallet_min_charge <= amount <= settings.wallet_max_charge):
+            await update.message.reply_text(
+                f"⚠️ مبلغ باید بین {settings.wallet_min_charge:,} و "
+                f"{settings.wallet_max_charge:,} ریال باشد.")
+            return True
+        order = create_wallet_charge_order(uid, amount)
+        await update.message.reply_text(
+            card_payment_lines(amount) + f"\n\nشماره سفارش: {order.id}\n"
+            "پس از تأیید مدیر، کیف پول شارژ می‌شود.")
+        return True
+
+    if kind == "coupon_code":
+        clear_state(context)
+        context.user_data["coupon_code"] = text.strip().upper()
+        await update.message.reply_text(
+            "🎟 کد تخفیف ثبت شد. برای تکمیل خرید، روش پرداخت را انتخاب کنید:",
+            reply_markup=menu([
+                [("💳 پرداخت از کیف پول", "pay_wallet"), ("🏦 کارت به کارت", "pay_card")],
+            ], "main"))
+        return True
+
+    if kind == "ticket_subject":
+        set_state(context, "ticket_text", subject=text.strip()[:200])
+        await update.message.reply_text("🎫 متن پیام تیکت را ارسال کنید:")
+        return True
+
+    if kind == "ticket_text":
+        subject = state.get("subject", "تیکت پشتیبانی")
+        clear_state(context)
+        t = admin_service.create_ticket(uid, subject, text)
+        await _notify_admins(context, f"🎫 تیکت جدید {t['tracking_no']}\nموضوع: {subject}")
+        await update.message.reply_text(
+            f"✅ تیکت شما ثبت شد.\nشماره پیگیری: {t['tracking_no']}")
+        return True
+
+    if kind == "ticket_reply":
+        ticket_id = int(state.get("ticket_id") or 0)
+        clear_state(context)
+        tk = admin_service.get_ticket(ticket_id)
+        if tk and tk["user_id"] == uid:
+            admin_service.add_ticket_message(ticket_id, "user", text)
+            await _notify_admins(context, f"🎫 پاسخ جدید روی تیکت {tk['tracking_no']}")
+            await update.message.reply_text("✅ پاسخ شما ارسال شد.")
+        else:
+            await update.message.reply_text("⚠️ تیکت یافت نشد.")
+        return True
+
+    if kind == "claim_username":
+        set_state(context, "claim_code", username=text.strip())
+        await update.message.reply_text(
+            "🔑 کد ثبت مالکیت را از مدیر دریافت و ارسال کنید "
+            "(مدیر آن را در پنل مدیریت برای اکانت شما تولید می‌کند):")
+        return True
+
+    if kind == "claim_code":
+        username = state.get("username", "")
+        clear_state(context)
+        try:
+            r = claim_account(uid, username, text.strip())
+        except ValueError as e:
+            await update.message.reply_text(f"⚠️ {e}")
+            return True
+        await update.message.reply_text(
+            f"✅ اکانت {r['username']} با موفقیت به حساب شما ثبت شد.\n"
+            "از بخش «اکانت‌های من» قابل مشاهده است.")
+        return True
+
+    return False

@@ -1,0 +1,430 @@
+"""پروویژنینگ اکانت روی MikroTik: ایجاد کاربر جدید یا تمدید کاربر موجود.
+
+هر دو عملیات Idempotent هستند:
+- اگر برای سفارش قبلاً اکانت ساخته شده باشد، همان اکانت برگردانده می‌شود (فروش مضاعف ممنوع).
+- تمدید روی همان نام کاربری انجام می‌شود و مالکیت حفظ می‌گردد.
+"""
+from __future__ import annotations
+import math
+import random
+import secrets
+import string
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+from sqlalchemy import func, select
+
+from app.database import SessionLocal
+from app.models import Order, Product, MikroTikServer, UserAccount, AuditLog
+from app.mikrotik import user_manager as um
+from app.mikrotik.client import MikroTikClientError
+from app.security.crypto import encrypt, decrypt
+
+
+def _gen_username() -> str:
+    # محدودیت نام کاربری OpenVPN در میکروتیک: حداکثر ۲۷ کاراکتر
+    return "vpn" + "".join(random.choices(string.ascii_lowercase + string.digits, k=10))
+
+
+def _gen_password() -> str:
+    return "".join(random.choices(string.ascii_letters + string.digits, k=16))
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(dt: Optional[datetime]) -> Optional[datetime]:
+    """SQLite دیتایم را naive برمی‌گرداند؛ برای مقایسه با now باید aware شود.**
+    مقادیر ذخیره‌شده همیشه UTC هستند."""
+    if dt is not None and dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _result(acc: UserAccount, server: MikroTikServer, password: str) -> dict:
+    return {
+        "account_id": acc.id,
+        "username": acc.username,
+        "password": password,
+        "server_id": server.id,
+        "server_name": server.name,
+        "host": server.host,
+        "ovpn_port": server.ovpn_port,
+        "ovpn_proto": server.ovpn_proto,
+        "expires_at": acc.expires_at,
+        "volume_limit_bytes": acc.volume_limit_bytes,
+        "concurrent_limit": acc.concurrent_limit,
+    }
+
+
+def provision_order(order_id: int) -> dict:
+    """سفارش پرداخت‌شده را روی میکروتیک فعال می‌کند.
+
+    اگر سفارش تمدید باشد (account_id دارد) همان اکانت تمدید می‌شود؛
+    در غیر این صورت اکانت جدید ساخته می‌شود. فراخوانی مجدد = بدون اثر تکراری.
+    MikroTikClientError در صورت خطای سرور پرتاب می‌شود (پول باید برگردانده شود).
+    """
+    with SessionLocal() as db:
+        order = db.get(Order, order_id)
+        if not order:
+            raise ValueError("سفارش یافت نشد")
+        product = db.get(Product, order.product_id)
+        if not product:
+            raise ValueError("محصول سفارش یافت نشد")
+
+        if order.account_id:
+            acc = db.get(UserAccount, order.account_id)
+            if not acc:
+                raise MikroTikClientError("اکانت موردنظر برای تمدید یافت نشد")
+            # Idempotency تمدید: اگر این سفارش قبلاً همین اکانت را تمدید کرده، تکرار نکن
+            done = db.scalar(
+                select(AuditLog.id).where(
+                    AuditLog.action == "account_renewed",
+                    AuditLog.entity_id == acc.id,
+                    AuditLog.detail["order_id"].as_integer() == order.id,
+                )
+            )
+            if done:
+                server = db.get(MikroTikServer, acc.server_id)
+                return _result(acc, server, decrypt(acc.password_encrypted))
+            return _renew_account_db(db, order, acc, product)
+
+        # --- خرید جدید ---
+        # Idempotency: اگر برای این سفارش اکانت قبلاً ساخته شده، همان را برگردان
+        existing = db.scalar(select(UserAccount).where(UserAccount.order_id == order.id))
+        if existing:
+            server = db.get(MikroTikServer, existing.server_id)
+            return _result(existing, server, decrypt(existing.password_encrypted))
+
+        server_id = order.server_id or (product.server_ids or [None])[0]
+        if not server_id:
+            raise MikroTikClientError("سروری برای این سفارش انتخاب نشده است")
+        server = db.get(MikroTikServer, server_id)
+        if not server:
+            raise MikroTikClientError("سرور انتخاب‌شده یافت نشد")
+
+        username = _gen_username()
+        password = _gen_password()
+        profile = um.ensure_profile_and_limitation(
+            server.id, product.name, product.volume_bytes, f"{product.duration_days}d")
+        um.create_user(server.id, username, password, profile,
+                       product.concurrent_connections)
+
+        expiry = _now() + timedelta(days=product.duration_days)
+        acc = UserAccount(
+            user_id=order.user_id, username=username,
+            password_encrypted=encrypt(password),
+            server_id=server.id, product_id=product.id,
+            status="active", expires_at=expiry,
+            volume_limit_bytes=product.volume_bytes,
+            concurrent_limit=product.concurrent_connections,
+            seller_id=order.seller_id, referrer_id=order.referrer_id,
+            order_id=order.id,
+        )
+        db.add(acc)
+        db.flush()
+        db.add(AuditLog(
+            actor_type="system", action="account_created",
+            entity="user_account", entity_id=acc.id,
+            detail={"order_id": order.id, "username": username, "server_id": server.id},
+        ))
+        db.commit()
+        db.refresh(acc)
+        return _result(acc, server, password)
+
+
+def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> dict:
+    """تمدید اکانت موجود (داخل یک Session)."""
+    server = db.get(MikroTikServer, acc.server_id)
+    if not server or not acc:
+        raise MikroTikClientError("اکانت یا سرور یافت نشد")
+
+    profile = um.ensure_profile_and_limitation(
+        server.id, product.name, product.volume_bytes, f"{product.duration_days}d")
+    um.renew_user(server.id, acc.username, profile, product.concurrent_connections)
+
+    now = _now()
+    exp = _aware(acc.expires_at)
+    base = exp if (exp and exp > now) else now
+    acc.expires_at = base + timedelta(days=product.duration_days)
+    acc.product_id = product.id
+    acc.status = "active"
+    acc.volume_limit_bytes = product.volume_bytes
+    acc.volume_used_bytes = 0
+    acc.concurrent_limit = product.concurrent_connections
+    if order.seller_id:
+        acc.seller_id = order.seller_id
+    db.add(AuditLog(
+        actor_type="system", action="account_renewed",
+        entity="user_account", entity_id=acc.id,
+        detail={"order_id": order.id, "username": acc.username,
+                "product": product.name, "new_expiry": acc.expires_at.isoformat()},
+    ))
+    db.commit()
+    db.refresh(acc)
+    return _result(acc, server, decrypt(acc.password_encrypted))
+
+
+def renew_account(account_id: int, product_id: int, order_id: int) -> dict:
+    """تمدید مستقیم یک اکانت با یک محصول (وقتی سفارش از قبل در جای دیگری ثبت شده)."""
+    with SessionLocal() as db:
+        acc = db.get(UserAccount, account_id)
+        product = db.get(Product, product_id)
+        if not acc or not product:
+            raise ValueError("اکانت یا محصول یافت نشد")
+        order = db.get(Order, order_id)
+        return _renew_account_db(db, order, acc, product)
+
+
+# ---------------------------------------------------------------------------
+# عملیات تکمیلی اکانت (فاز ۲)
+# ---------------------------------------------------------------------------
+def _owned_account(db, account_id: int, user_id: Optional[int] = None) -> UserAccount:
+    acc = db.get(UserAccount, account_id)
+    if not acc:
+        raise ValueError("اکانت یافت نشد")
+    if user_id is not None and acc.user_id != user_id:
+        raise ValueError("این اکانت متعلق به شما نیست")
+    return acc
+
+
+def _remaining_validity(acc: UserAccount) -> str:
+    """باقی‌مانده اعتبار اکانت به فرمت RouterOS برای پروفایل UM جدید."""
+    exp = _aware(acc.expires_at)
+    if not exp:
+        return "30d"
+    days = math.ceil((exp - _now()).total_seconds() / 86400)
+    return f"{max(1, days)}d"
+
+
+def set_account_concurrent(account_id: int, concurrent: int,
+                           actor_id: Optional[int] = None) -> dict:
+    """تعیین تعداد اتصال همزمان یک اکانت توسط مدیر (همگام با MikroTik/UM)."""
+    concurrent = int(concurrent)
+    if concurrent < 1 or concurrent > 20:
+        raise ValueError("تعداد اتصال همزمان باید بین ۱ تا ۲۰ باشد")
+    with SessionLocal() as db:
+        acc = _owned_account(db, account_id)
+        server = db.get(MikroTikServer, acc.server_id)
+        old = acc.concurrent_limit
+        um.set_concurrent_limit(server.id, acc.username, concurrent)
+        acc.concurrent_limit = concurrent
+        db.add(AuditLog(
+            actor_type="admin" if actor_id else "system", actor_id=actor_id,
+            action="account_concurrent_set", entity="user_account", entity_id=acc.id,
+            detail={"username": acc.username, "from": old, "to": concurrent}))
+        db.commit()
+        return {"account_id": acc.id, "username": acc.username,
+                "concurrent_limit": concurrent, "server_id": server.id}
+
+
+def suspend_account(account_id: int, user_id: Optional[int] = None,
+                    actor_id: Optional[int] = None) -> dict:
+    """تعلیق موقت اکانت (قطع دسترسی روی میکروتیک بدون حذف)."""
+    with SessionLocal() as db:
+        acc = _owned_account(db, account_id, user_id)
+        um.disable_user(acc.server_id, acc.username)
+        acc.status = "suspended"
+        db.add(AuditLog(
+            actor_type="admin" if actor_id else "user", actor_id=actor_id or user_id,
+            action="account_suspended", entity="user_account", entity_id=acc.id,
+            detail={"username": acc.username}))
+        db.commit()
+        return {"account_id": acc.id, "username": acc.username, "status": acc.status}
+
+
+def resume_account(account_id: int, user_id: Optional[int] = None,
+                   actor_id: Optional[int] = None) -> dict:
+    """فعال‌سازی مجدد اکانت معلق (اگر منقضی نشده باشد)."""
+    with SessionLocal() as db:
+        acc = _owned_account(db, account_id, user_id)
+        exp = _aware(acc.expires_at)
+        if exp and exp <= _now():
+            raise ValueError("این سرویس منقضی شده است؛ ابتدا تمدید کنید")
+        um.enable_user(acc.server_id, acc.username)
+        acc.status = "active"
+        db.add(AuditLog(
+            actor_type="admin" if actor_id else "user", actor_id=actor_id or user_id,
+            action="account_resumed", entity="user_account", entity_id=acc.id,
+            detail={"username": acc.username}))
+        db.commit()
+        return {"account_id": acc.id, "username": acc.username, "status": acc.status}
+
+
+def add_extra_account(parent_id: int, user_id: int) -> dict:
+    """افزودن اکانت اضافی برای همان محصول (تا سقف allowed_accounts)."""
+    with SessionLocal() as db:
+        parent = _owned_account(db, parent_id, user_id)
+        product = db.get(Product, parent.product_id) if parent.product_id else None
+        allowed = product.allowed_accounts if product else 1
+        count = db.scalar(select(func.count(UserAccount.id)).where(
+            UserAccount.user_id == user_id,
+            UserAccount.product_id == parent.product_id,
+            UserAccount.is_test.is_(False),
+            UserAccount.status != "disabled")) or 0
+        if count >= allowed:
+            raise ValueError(
+                f"سقف تعداد اکانت این بسته {allowed} است و نمی‌توانید اکانت اضافی بسازید")
+        server = db.get(MikroTikServer, parent.server_id)
+        if not product:
+            raise MikroTikClientError("محصول این اکانت یافت نشد")
+        username, password = _gen_username(), _gen_password()
+        profile = um.ensure_profile_and_limitation(
+            server.id, product.name, parent.volume_limit_bytes, _remaining_validity(parent))
+        um.create_user(server.id, username, password, profile, parent.concurrent_limit)
+        acc = UserAccount(
+            user_id=user_id, username=username,
+            password_encrypted=encrypt(password), server_id=server.id,
+            product_id=parent.product_id, status="active",
+            expires_at=parent.expires_at,
+            volume_limit_bytes=parent.volume_limit_bytes,
+            concurrent_limit=parent.concurrent_limit,
+            seller_id=parent.seller_id, referrer_id=parent.referrer_id,
+            order_id=parent.order_id, is_extra=True)
+        db.add(acc)
+        db.flush()
+        db.add(AuditLog(
+            actor_type="user", actor_id=user_id, action="account_extra_created",
+            entity="user_account", entity_id=acc.id,
+            detail={"parent_id": parent_id, "username": username}))
+        db.commit()
+        db.refresh(acc)
+        return _result(acc, server, password)
+
+
+def delete_extra_account(account_id: int, user_id: int) -> dict:
+    """حذف اکانت اضافی از میکروتیک (رکورد در DB برای حسابرسی disabled می‌شود)."""
+    with SessionLocal() as db:
+        acc = _owned_account(db, account_id, user_id)
+        if not acc.is_extra:
+            raise ValueError("فقط اکانت اضافی قابل حذف است؛ اکانت اصلی را نمی‌توان حذف کرد")
+        um.delete_user(acc.server_id, acc.username)
+        acc.status = "disabled"
+        db.add(AuditLog(
+            actor_type="user", actor_id=user_id, action="account_extra_deleted",
+            entity="user_account", entity_id=acc.id,
+            detail={"username": acc.username}))
+        db.commit()
+        return {"account_id": acc.id, "username": acc.username, "status": acc.status}
+
+
+def transfer_account(account_id: int, new_server_id: int,
+                     user_id: Optional[int] = None,
+                     actor_id: Optional[int] = None) -> dict:
+    """انتقال managed اکانت به سرور دیگر با همان نام کاربری و رمز.
+
+    ابتدا روی سرور مقصد ساخته می‌شود؛ اگر ساخت ناموفق باشد اکانت قبلی دست‌نخورده می‌ماند.
+    """
+    with SessionLocal() as db:
+        acc = _owned_account(db, account_id, user_id)
+        old_server_id = acc.server_id
+        if int(new_server_id) == old_server_id:
+            raise ValueError("اکانت همین حالا روی این سرور است")
+        new_server = db.get(MikroTikServer, int(new_server_id))
+        if not new_server:
+            raise MikroTikClientError("سرور مقصد یافت نشد")
+        product = db.get(Product, acc.product_id) if acc.product_id else None
+        password = decrypt(acc.password_encrypted) or _gen_password()
+        prod_name = product.name if product else "vpn"
+        profile = um.ensure_profile_and_limitation(
+            new_server.id, prod_name, acc.volume_limit_bytes, _remaining_validity(acc))
+        um.create_user(new_server.id, acc.username, password, profile,
+                       acc.concurrent_limit)
+        try:
+            um.delete_user(old_server_id, acc.username)
+        except MikroTikClientError:
+            pass
+        acc.server_id = new_server.id
+        acc.password_encrypted = encrypt(password)
+        db.add(AuditLog(
+            actor_type="admin" if actor_id else "user", actor_id=actor_id or user_id,
+            action="account_transferred", entity="user_account", entity_id=acc.id,
+            detail={"username": acc.username, "from_server": old_server_id,
+                    "to_server": new_server.id}))
+        db.commit()
+        db.refresh(acc)
+        return _result(acc, new_server, password)
+
+
+def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
+    """وارد کردن کاربران موجود MikroTik به DB به‌صورت بدون مالک (Claim بعدی)."""
+    raw = um.import_existing_users(server_id)
+    with SessionLocal() as db:
+        existing = {u for (u,) in db.execute(
+            select(UserAccount.username).where(UserAccount.server_id == server_id)).all()}
+        seen: set[str] = set()
+        imported = skipped = 0
+        for item in raw:
+            name = (item.get("username") or "").strip()
+            if not name or name in seen or name in existing:
+                skipped += 1
+                continue
+            seen.add(name)
+            try:
+                shared = int(item.get("shared_users") or 1)
+            except (TypeError, ValueError):
+                shared = 1
+            db.add(UserAccount(
+                user_id=None, username=name[:64], password_encrypted="",
+                server_id=server_id, product_id=None,
+                status="disabled" if item.get("disabled") else "active",
+                concurrent_limit=max(1, shared),
+                volume_limit_bytes=0, volume_used_bytes=0, is_extra=False))
+            imported += 1
+        db.add(AuditLog(
+            actor_type="admin" if actor_id else "system", actor_id=actor_id,
+            action="users_imported", entity="mikrotik_server", entity_id=server_id,
+            detail={"imported": imported, "skipped": skipped, "total": len(raw)}))
+        db.commit()
+        return {"imported": imported, "skipped": skipped, "total": len(raw)}
+
+
+def generate_claim_code(account_id: int, actor_id: Optional[int] = None) -> str:
+    """ساخت کد ثبت مالکیت برای یک اکانت واردشده (کد فقط به مدیر نمایش داده می‌شود)."""
+    code = "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(8))
+    with SessionLocal() as db:
+        acc = _owned_account(db, account_id)
+        acc.claim_code = code
+        db.add(AuditLog(
+            actor_type="admin" if actor_id else "system", actor_id=actor_id,
+            action="account_claim_code_generated", entity="user_account",
+            entity_id=acc.id, detail={"username": acc.username}))
+        db.commit()
+        return code
+
+
+def claim_account(user_id: int, username: str, code: str,
+                  server_id: Optional[int] = None) -> dict:
+    """ثبت مالکیت اکانت قدیمی با نام کاربری + کد یک‌بارمصرف مدیر."""
+    q = select(UserAccount).where(
+        UserAccount.user_id.is_(None),
+        UserAccount.username == username.strip(),
+        UserAccount.claim_code == code.strip().upper())
+    if server_id:
+        q = q.where(UserAccount.server_id == int(server_id))
+    with SessionLocal() as db:
+        acc = db.scalar(q)
+        if not acc:
+            raise ValueError("نام کاربری یا کد ثبت مالکیت نامعتبر است")
+        acc.user_id = user_id
+        acc.claim_code = None
+        db.add(AuditLog(
+            actor_type="user", actor_id=user_id, action="account_claimed",
+            entity="user_account", entity_id=acc.id,
+            detail={"username": acc.username, "server_id": acc.server_id}))
+        db.commit()
+        return {"account_id": acc.id, "username": acc.username,
+                "server_id": acc.server_id}
+
+
+def account_config_result(account_id: int, user_id: int) -> dict:
+    """نتیجه کانفیگ اکانت متعلق به کاربر (برای ارسال مجدد فایل .ovpn)."""
+    with SessionLocal() as db:
+        acc = _owned_account(db, account_id, user_id)
+        server = db.get(MikroTikServer, acc.server_id)
+        if not acc.password_encrypted:
+            raise ValueError(
+                "رمز این اکانت در سیستم موجود نیست (اکانت قدیمی واردشده است)؛ "
+                "با همان رمز قبلی خود وارد شوید یا از مدیر رمز جدید بخواهید")
+        return _result(acc, server, decrypt(acc.password_encrypted))

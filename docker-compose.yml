@@ -1,0 +1,51 @@
+version: "3.8"
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vpnuser
+      POSTGRES_PASSWORD: strongpass
+      POSTGRES_DB: vpn
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vpnuser"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  bot:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg2://vpnuser:strongpass@db:5432/vpn
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      SUPER_ADMIN_IDS: ${SUPER_ADMIN_IDS}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      MIKROTIK_DEFAULT_HOST: ${MIKROTIK_DEFAULT_HOST:-}
+      MIKROTIK_API_PORT: ${MIKROTIK_API_PORT:-8728}
+      MIKROTIK_API_SSL_PORT: ${MIKROTIK_API_SSL_PORT:-8729}
+      MIKROTIK_DEFAULT_PORT: ${MIKROTIK_DEFAULT_PORT:-8729}
+      MIKROTIK_DEFAULT_USER: ${MIKROTIK_DEFAULT_USER:-admin}
+      MIKROTIK_DEFAULT_PASS: ${MIKROTIK_DEFAULT_PASS:-}
+      MIKROTIK_DEFAULT_USE_SSL: ${MIKROTIK_DEFAULT_USE_SSL:-true}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      CARD_NUMBER: ${CARD_NUMBER:-}
+      CARD_HOLDER: ${CARD_HOLDER:-}
+      CARD_NOTE: ${CARD_NOTE:-}
+      WALLET_MIN_CHARGE: ${WALLET_MIN_CHARGE:-10000}
+      WALLET_MAX_CHARGE: ${WALLET_MAX_CHARGE:-50000000}
+      BACKUP_DIR: /app/data/backups
+      BACKUP_RETENTION: ${BACKUP_RETENTION:-7}
+      BACKUP_TIME: ${BACKUP_TIME:-03:00}
+    volumes:
+      - appdata:/app/data
+
+volumes:
+  pgdata:
+  appdata:

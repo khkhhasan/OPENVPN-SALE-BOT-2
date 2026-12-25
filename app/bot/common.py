@@ -1,0 +1,274 @@
+"""توابع مشترک هندلرهای ربات: کاربر جاری، دسترسی‌ها، حالت تعمیرات، متن‌های پویا، کانفیگ.
+
+این ماژول بین user_handlers و admin_handlers مشترک است تا import چرخه‌ای رخ ندهد.
+"""
+from __future__ import annotations
+import random
+import string
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import select
+from telegram import Update
+from telegram.error import BadRequest
+
+from app.config import settings
+from app.database import SessionLocal
+from app.models import Admin, BotButton, BotMessage, Seller, SystemSetting, User
+from app.bot import i18n as texts
+from app.bot.keyboards import dynamic_menu, main_menu
+
+DATA_DIR = settings.data_dir
+
+
+# ---------------------------------------------------------------------------
+# کوئری‌های کمکی
+# ---------------------------------------------------------------------------
+def stmt_user(tg_id: int):
+    return select(User).where(User.telegram_id == tg_id)
+
+
+def stmt_admin(tg_id: int):
+    return select(Admin).where(Admin.telegram_id == tg_id,
+                               Admin.is_active.is_(True))
+
+
+def stmt_seller(tg_id: int):
+    return select(Seller).where(Seller.telegram_id == tg_id,
+                                Seller.status == "active")
+
+
+def get_or_create_user(update: Update) -> User:
+    tg = update.effective_user
+    with SessionLocal() as db:
+        user = db.scalar(stmt_user(tg.id))
+        if not user:
+            referrer_id = None
+            args = update.message and update.message.text.split()
+            if args and len(args) > 1 and args[1].startswith("ref="):
+                try:
+                    ref_tg = int(args[1][4:])
+                    ref = db.scalar(stmt_user(ref_tg))
+                    if ref and ref.telegram_id != tg.id:
+                        referrer_id = ref.id
+                except ValueError:
+                    pass
+            user = User(
+                telegram_id=tg.id, first_name=tg.first_name,
+                last_name=tg.last_name, username=tg.username,
+                referrer_id=referrer_id)
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+        db.expunge(user)
+        return user
+
+
+def user_id_by_tg(tg_id: int) -> Optional[int]:
+    with SessionLocal() as db:
+        return db.scalar(select(User.id).where(User.telegram_id == tg_id))
+
+
+def get_admin_row(tg_id: int) -> Optional[Admin]:
+    with SessionLocal() as db:
+        a = db.scalar(stmt_admin(tg_id))
+        if a:
+            db.expunge(a)
+        return a
+
+
+def is_admin(tg_id: int) -> bool:
+    return get_admin_row(tg_id) is not None
+
+
+def get_seller_row(tg_id: int) -> Optional[Seller]:
+    with SessionLocal() as db:
+        s = db.scalar(stmt_seller(tg_id))
+        if s:
+            db.expunge(s)
+        return s
+
+
+def has_perm(tg_id: int, perm: str) -> bool:
+    """مدیر اصلی همه دسترسی‌ها را دارد؛ مدیر واسط فقط دسترسی‌های ثبت‌شده‌اش."""
+    a = get_admin_row(tg_id)
+    if not a:
+        return False
+    if a.is_super:
+        return True
+    perms = a.permissions or []
+    return "*" in perms or perm in perms
+
+
+def gen_username() -> str:
+    return "vpn" + "".join(random.choices(string.ascii_lowercase + string.digits, k=10))
+
+
+def gen_password() -> str:
+    return "".join(random.choices(string.ascii_letters + string.digits, k=16))
+
+
+# ---------------------------------------------------------------------------
+# قالب‌بندی
+# ---------------------------------------------------------------------------
+def aware(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is not None and dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def fmt_dt(dt, date_only: bool = True) -> str:
+    dt = aware(dt) if dt else None
+    if not dt:
+        return "—"
+    return dt.strftime("%Y-%m-%d") if date_only else dt.strftime("%Y-%m-%d %H:%M")
+
+
+def rial(n) -> str:
+    return f"{int(n or 0):,} ریال"
+
+
+def fmt_bytes(n) -> str:
+    n = int(n or 0)
+    if n == 0:
+        return "نامحدود"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024:
+            return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
+        n = n / 1024
+    return f"{n:.1f} PB"
+
+
+STATUS_FA = {
+    "active": "فعال", "expired": "منقضی‌شده", "disabled": "غیرفعال",
+    "suspended": "تعلیق موقت", "blocked": "مسدود",
+}
+
+
+def status_fa(s: str) -> str:
+    return STATUS_FA.get(s, s or "—")
+
+
+# ---------------------------------------------------------------------------
+# تنظیمات / متن‌های پویا / حالت تعمیرات
+# ---------------------------------------------------------------------------
+def get_setting_value(key: str, default: str = "") -> str:
+    with SessionLocal() as db:
+        v = db.scalar(select(SystemSetting.value).where(SystemSetting.key == key))
+        return v if v else default
+
+
+def get_text(key: str, fallback: str) -> str:
+    with SessionLocal() as db:
+        v = db.scalar(select(BotMessage.text).where(BotMessage.key == key))
+        return v if v else fallback
+
+
+def is_maintenance() -> bool:
+    return get_setting_value("maintenance_mode", "false") == "true"
+
+
+def maintenance_text() -> str:
+    return get_text(
+        "maintenance",
+        "🔧 سامانه در حال تعمیرات است و خرید/تمدید موقتاً غیرفعال می‌باشد.\n"
+        "لطفاً کمی بعد دوباره تلاش کنید.")
+
+
+def welcome_text(first_name: Optional[str] = None) -> str:
+    t = get_text("welcome", texts.WELCOME)
+    if first_name and "{name}" in t:
+        t = t.replace("{name}", first_name)
+    return t
+
+
+def help_text() -> str:
+    return get_text("help", texts.HELP_TITLE + "\n\n" + texts.HELP_TEXT)
+
+
+def referral_enabled() -> bool:
+    return get_setting_value("referral_enabled", "true") != "false"
+
+
+def card_payment_lines(amount: int) -> str:
+    number = get_setting_value("card_number", settings.card_number)
+    holder = get_setting_value("card_holder", settings.card_holder)
+    note = get_setting_value("card_note", settings.card_note)
+    return (f"🏦 مبلغ {amount:,} ریال را به کارت زیر واریز و سپس تصویر رسید را ارسال کنید:\n\n"
+            f"شماره کارت: {number}\nصاحب حساب: {holder}\n{note}")
+
+
+# ---------------------------------------------------------------------------
+# حالت ورودی متنی (Conversation State ساده)
+# ---------------------------------------------------------------------------
+def set_state(context, kind: str, **data) -> None:
+    state = {"kind": kind}
+    state.update(data)
+    context.user_data["state"] = state
+
+
+def get_state(context) -> Optional[dict]:
+    return context.user_data.get("state")
+
+
+def clear_state(context) -> None:
+    context.user_data.pop("state", None)
+    context.user_data.pop("awaiting", None)
+
+
+# ---------------------------------------------------------------------------
+# کانفیگ OVPN
+# ---------------------------------------------------------------------------
+def build_ovpn_config(host: str, port: int, proto: str, server_id: int,
+                      username: str, password: str) -> str:
+    """ساخت فایل .ovpn اختصاصی کاربر (با بلوک CA در صورت وجود فایل ca_<id>.pem)."""
+    ca_path = DATA_DIR / f"ca_{server_id}.pem"
+    ca_block = ""
+    if ca_path.exists():
+        ca_block = "\n<ca>\n" + ca_path.read_text().strip() + "\n</ca>\n"
+    return f"""client
+dev tun
+proto {proto}
+remote {host} {port}
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+auth SHA256
+cipher AES-256-CBC
+verb 3
+{ca_block}<auth-user-pass>
+{username}
+{password}
+</auth-user-pass>
+"""
+
+
+def config_text(result: dict) -> str:
+    return build_ovpn_config(
+        result["host"], result["ovpn_port"], result["ovpn_proto"],
+        result["server_id"], result["username"], result["password"])
+
+
+# ---------------------------------------------------------------------------
+# منوی اصلی و ویرایش امن پیام
+# ---------------------------------------------------------------------------
+def build_main_keyboard(tg_id: int):
+    with SessionLocal() as db:
+        buttons = db.scalars(select(BotButton).where(
+            BotButton.parent == "main", BotButton.is_active.is_(True))
+            .order_by(BotButton.sort)).all()
+        has_seller = db.scalar(stmt_seller(tg_id)) is not None
+        db.expunge_all()
+    if buttons:
+        return dynamic_menu(buttons, is_admin=is_admin(tg_id), is_seller=has_seller)
+    return main_menu(is_admin=is_admin(tg_id), is_seller=has_seller)
+
+
+async def safe_edit(query, text: str, reply_markup=None) -> None:
+    try:
+        await query.edit_message_text(text, reply_markup=reply_markup)
+    except BadRequest as e:
+        if "not modified" not in str(e).lower():
+            raise

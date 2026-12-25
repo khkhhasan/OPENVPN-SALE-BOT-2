@@ -1,0 +1,1288 @@
+"""پنل مدیریت داخل ربات (callbackهای adm: و رسیدها) با کنترل سطح دسترسی مدیران واسط."""
+from __future__ import annotations
+import asyncio
+from pathlib import Path
+
+from sqlalchemy import select
+from telegram import Update
+from telegram.ext import ContextTypes
+
+from app.config import settings
+from app.database import SessionLocal
+from app.models import Admin, Order, PaymentReceipt, User, WalletTransaction
+from app.services import admin_service, wallet as wallet_svc
+from app.services import export as export_svc
+from app.services.orders import archive_old_orders, mark_paid
+from app.services.provisioning import (
+    generate_claim_code, import_server_users, provision_order, resume_account,
+    set_account_concurrent, suspend_account,
+)
+from app.mikrotik import client as mt_client
+from app.mikrotik.client import MikroTikClientError
+from app.scheduler.jobs import backup_job
+from app.bot import common
+from app.bot.common import (
+    clear_state, config_text, fmt_bytes, fmt_dt, has_perm, is_admin, rial,
+    safe_edit, set_state, status_fa,
+)
+from app.bot.i18n import NOT_AUTHORIZED, PAYMENT_APPROVED
+from app.bot.keyboards import back_only, list_keyboard, menu, two_col
+
+SECTIONS = [
+    ("📦 محصولات", "adm:products", "products"),
+    ("🖥 سرورها", "adm:servers", "servers"),
+    ("👥 کاربران", "adm:users", "users"),
+    ("🧾 سفارش‌ها", "adm:orders", "orders"),
+    ("🏪 نمایندگان", "adm:sellers", "sellers"),
+    ("🎟 کدهای تخفیف", "adm:coupons", "coupons"),
+    ("🎫 تیکت‌ها", "adm:tickets", "tickets"),
+    ("📘 آموزش‌ها", "adm:tutorials", "tutorials"),
+    ("🔘 دکمه‌های منو", "adm:buttons", "buttons"),
+    ("📝 متن‌های ربات", "adm:texts", "texts"),
+    ("📣 پیام همگانی", "adm:broadcast", "broadcast"),
+    ("📊 گزارش‌ها", "adm:reports", "reports"),
+    ("🖥 مانیتورینگ", "adm:monitor", "monitoring"),
+    ("⚙️ تنظیمات", "adm:settings", "settings"),
+    ("💾 بکاپ", "adm:backup", "backup"),
+    ("📤 خروجی Excel", "adm:exports", "reports"),
+]
+
+
+async def _deny(update: Update, tg_id: int, perm: str | None = None) -> bool:
+    """True یعنی دسترسی رد شد و پیام خطا نمایش داده شده است."""
+    if not is_admin(tg_id):
+        await safe_edit(update.callback_query, NOT_AUTHORIZED,
+                        reply_markup=back_only("main"))
+        return True
+    if perm and not has_perm(tg_id, perm):
+        await safe_edit(update.callback_query,
+                        f"⛔ دسترسی لازم دریافت نشد (perm: {perm})",
+                        reply_markup=back_only("admin"))
+        return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# صفحه اصلی پنل و رسیدها
+# ---------------------------------------------------------------------------
+async def _show_admin_home(update: Update, tg_id: int):
+    if await _deny(update, tg_id):
+        return
+    c = admin_service.dashboard_counts()
+    text = ("🛠 پنل مدیریت\n\n"
+            f"👥 کاربران: {c['users']}\n✅ اکانت فعال: {c['active_accounts']}\n"
+            f"🧾 سفارش امروز: {c['orders_today']}\n"
+            f"⏳ رسیدهای در انتظار: {c['pending_receipts']}\n"
+            f"🎫 تیکت‌های باز: {c['open_tickets']}")
+    items = [(label, cb) for label, cb, perm in SECTIONS if has_perm(tg_id, perm)]
+    items.append(("🧾 رسیدهای در انتظار بررسی", "adm_receipts"))
+    await safe_edit(update.callback_query, text,
+                    reply_markup=list_keyboard(items, "main", cols=2))
+
+
+async def _show_pending_receipts(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "receipts"):
+        return
+    with SessionLocal() as db:
+        receipts = db.query(PaymentReceipt).filter(
+            PaymentReceipt.status == "pending").order_by(
+            PaymentReceipt.id.desc()).limit(20).all()
+        rows, lines = [], []
+        for r in receipts:
+            o = db.get(Order, r.order_id)
+            u = db.get(User, r.user_id)
+            lines.append(f"رسید #{r.id} — سفارش #{r.order_id} — "
+                         f"{rial(o.amount if o else 0)} — "
+                         f"{(u.username if u else '') or (u.first_name if u else '') or ''}")
+            rows.append([(f"✅ تأیید #{r.id}", f"receipt:{r.id}:a"),
+                         (f"❌ رد #{r.id}", f"receipt:{r.id}:r")])
+    if not rows:
+        await safe_edit(update.callback_query, "✅ رسید در انتظار بررسی وجود ندارد.",
+                        reply_markup=back_only("admin"))
+        return
+    await safe_edit(update.callback_query,
+                    "🧾 رسیدهای در انتظار:\n\n" + "\n".join(lines),
+                    reply_markup=menu(rows, "admin"))
+
+
+async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                          receipt_id: int, act: str, tg_id: int):
+    q = update.callback_query
+    if await _deny(update, tg_id, "receipts"):
+        return
+    with SessionLocal() as db:
+        pr = db.get(PaymentReceipt, receipt_id)
+        if not pr or pr.status != "pending":
+            await safe_edit(q, "این رسید قبلاً بررسی شده است.",
+                            reply_markup=back_only("admin"))
+            return
+        order = db.get(Order, pr.order_id)
+        user = db.get(User, pr.user_id)
+        admin_row = db.scalar(common.stmt_admin(tg_id))
+        reviewer_id = admin_row.id if admin_row else None
+        user_tg, user_id, order_id, amount = (
+            user.telegram_id, user.id, order.id, order.amount)
+        is_charge = order.product_id is None
+        already_credited = db.scalar(select(WalletTransaction.id).where(
+            WalletTransaction.ref_type == "receipt",
+            WalletTransaction.ref_id == receipt_id,
+            WalletTransaction.user_id == user_id)) is not None
+
+        if act == "r":
+            pr.status, pr.reviewed_by = "rejected", reviewer_id
+            pr.note = "رسید نامعتبر تشخیص داده شد."
+            order.status = "rejected"
+            db.commit()
+            await safe_edit(q, f"❌ رسید #{receipt_id} رد شد.",
+                            reply_markup=back_only("admin"))
+            await context.bot.send_message(
+                chat_id=user_tg,
+                text="❌ رسید شما تأیید نشد. در صورت واریز، با پشتیبانی در تماس باشید.")
+            return
+
+    if is_charge:
+        if not already_credited:
+            wallet_svc.credit(user_id, amount, "receipt", receipt_id)
+        mark_paid(order_id)
+        with SessionLocal() as db:
+            pr = db.get(PaymentReceipt, receipt_id)
+            if pr:
+                pr.status = "approved"
+                pr.reviewed_by = reviewer_id
+                db.commit()
+        await safe_edit(q, f"✅ رسید #{receipt_id} تأیید شد و کیف پول شارژ شد.",
+                        reply_markup=back_only("admin"))
+        await context.bot.send_message(
+            chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.")
+        return
+
+    # سفارش محصول: ابتدا پروویژنینگ (بدون پرداخت پورسانت/شارژ در صورت خطای سرور)
+    try:
+        result = await asyncio.to_thread(provision_order, order_id)
+    except MikroTikClientError as e:
+        await safe_edit(q, f"⚠️ پروویژنینگ روی MikroTik ناموفق بود، رسید همچنان در انتظار است:\n{e}",
+                        reply_markup=back_only("admin"))
+        return
+    if not already_credited:
+        wallet_svc.credit(user_id, amount, "receipt", receipt_id)
+    mark_paid(order_id)
+    with SessionLocal() as db:
+        pr = db.get(PaymentReceipt, receipt_id)
+        if pr:
+            pr.status = "approved"
+            pr.reviewed_by = reviewer_id
+            db.commit()
+    expiry = fmt_dt(result["expires_at"])
+    await safe_edit(q, f"✅ رسید #{receipt_id} تأیید و سرویس فعال شد.\n"
+                    f"نام کاربری: {result['username']} — انقضا: {expiry}",
+                    reply_markup=back_only("admin"))
+    await context.bot.send_message(
+        chat_id=user_tg,
+        text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry))
+    await context.bot.send_document(
+        chat_id=user_tg, document=config_text(result).encode(),
+        filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما")
+
+
+# ---------------------------------------------------------------------------
+# محصولات
+# ---------------------------------------------------------------------------
+PROD_FIELD_FA = {
+    "name": "نام محصول", "price": "قیمت (ریال)", "duration_days": "مدت (روز)",
+    "volume_gb": "حجم (گیگابایت، 0=نامحدود)", "concurrent_connections": "اتصال همزمان",
+    "allowed_accounts": "تعداد اکانت مجاز", "commission_rate": "پورسانت معرف (%)",
+    "description": "توضیحات", "sort": "ترتیب نمایش",
+}
+PROD_NEW_STEPS = [
+    ("name", "📦 نام محصول را ارسال کنید:"),
+    ("price", "💰 قیمت به ریال را ارسال کنید:"),
+    ("duration_days", "⏱ مدت اعتبار به روز را ارسال کنید:"),
+    ("volume_gb", "📶 حجم به گیگابایت را ارسال کنید (0 = نامحدود):"),
+    ("concurrent_connections", "🔗 تعداد اتصال همزمان را ارسال کنید (پیش‌فرض ۳):"),
+    ("allowed_accounts", "👤 تعداد اکانت مجاز (اصلی + اضافی) را ارسال کنید:"),
+    ("commission_rate", "🎁 درصد پورسانت معرف را ارسال کنید (مثلاً 5):"),
+]
+
+
+async def _show_products_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "products"):
+        return
+    products = admin_service.list_products()
+    items = [(f"{'✅' if p.is_active else '⏸'} {p.name} — {rial(p.price)}",
+              f"adm:prod:{p.id}") for p in products]
+    items.append(("➕ محصول جدید", "adm:prodnew"))
+    await safe_edit(update.callback_query, "📦 مدیریت محصولات:",
+                    reply_markup=list_keyboard(items, "admin", cols=1))
+
+
+async def _show_product_detail(update: Update, tg_id: int, pid: int):
+    if await _deny(update, tg_id, "products"):
+        return
+    p = admin_service.get_product(pid)
+    if not p:
+        await safe_edit(update.callback_query, "⚠️ محصول یافت نشد.",
+                        reply_markup=back_only("adm:products"))
+        return
+    text = (f"📦 {p.name}\n\n💰 قیمت: {rial(p.price)}\n⏱ مدت: {p.duration_days} روز\n"
+            f"📶 حجم: {fmt_bytes(p.volume_bytes)}\n🔗 اتصال همزمان: {p.concurrent_connections}\n"
+            f"👤 اکانت مجاز: {p.allowed_accounts}\n🎁 پورسانت معرف: {p.commission_rate}٪\n"
+            f"وضعیت: {'فعال' if p.is_active else 'غیرفعال'}\n📝 {p.description or '—'}")
+    rows = [[(f"✏️ {PROD_FIELD_FA[f]}", f"adm:prodedit:{p.id}:{f}")]
+            for f in PROD_FIELD_FA]
+    rows.append([("⏯ فعال/غیرفعال", f"adm:prodtoggle:{p.id}")])
+    await safe_edit(update.callback_query, text, reply_markup=menu(rows, "adm:products"))
+
+
+# ---------------------------------------------------------------------------
+# سرورها
+# ---------------------------------------------------------------------------
+SRV_FIELD_FA = {
+    "name": "نام سرور", "host": "IP/هاست میکروتیک", "api_port": "پورت API معمولی",
+    "api_ssl_port": "پورت API-SSL", "use_ssl": "اتصال امن SSL (بله/خیر)",
+    "username": "نام کاربری API", "password": "رمز عبور API",
+    "ovpn_port": "پورت OpenVPN", "ovpn_proto": "پروتکل OpenVPN (tcp/udp)",
+    "location_id": "شماره لوکیشن", "notes": "یادداشت",
+}
+SRV_NEW_STEPS = [
+    ("name", "🖥 نام سرور را ارسال کنید (مثلاً DE-1):"),
+    ("host", "🌐 IP یا هاست MikroTik را ارسال کنید:"),
+    ("api_port", "🔌 پورت API معمولی روی میکروتیک را ارسال کنید (پیش‌فرض 8728):"),
+    ("api_ssl_port", "🔒 پورت API-SSL روی میکروتیک را ارسال کنید (پیش‌فرض 8729):\n"
+                     "این دو پورت را هر وقت خواستید از همین پنل قابل تغییر است."),
+    ("use_ssl", "🛡 اتصال امن باشد؟ «بله» (API-SSL) یا «خیر» (API معمولی):"),
+    ("username", "👤 نام کاربری اتصال API را ارسال کنید:"),
+    ("password", "🔑 رمز عبور اتصال API را ارسال کنید (رمزنگاری‌شده ذخیره می‌شود):"),
+    ("ovpn_port", "📡 پورت سرویس OpenVPN روی میکروتیک را ارسال کنید (پیش‌فرض 1194):"),
+    ("ovpn_proto", "📶 پروتکل OpenVPN را ارسال کنید: tcp یا udp"),
+    ("location_id", "📍 شماره لوکیشن را ارسال کنید (1=آلمان، 2=هلند؛ برای بدون لوکیشن «-»):"),
+]
+
+
+def _srv_detail_text(s) -> str:
+    ssl_fa = "فعال (API-SSL)" if s.use_ssl else "غیرفعال (API معمولی)"
+    return (f"🖥 {s.name}\n\n🌐 هاست: {s.host}\n🔌 پورت API: {s.api_port}\n"
+            f"🔒 پورت API-SSL: {s.api_ssl_port}\n🛡 SSL: {ssl_fa}\n"
+            f"👤 کاربر API: {s.username}\n📡 OpenVPN: {s.ovpn_proto} روی پورت {s.ovpn_port}\n"
+            f"📍 لوکیشن: {s.location_id or '—'}\n"
+            f"وضعیت: {'فعال' if s.is_active else 'غیرفعال'}\n"
+            f"آخرین مشاهده: {fmt_dt(s.last_seen, False)}")
+
+
+async def _show_servers_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "servers"):
+        return
+    servers = admin_service.list_servers()
+    items = [(f"{'✅' if s.is_active else '⏸'} {s.name} — {s.host}:{s.effective_port}",
+              f"adm:srv:{s.id}") for s in servers]
+    items.append(("➕ سرور جدید", "adm:srvnew"))
+    await safe_edit(update.callback_query, "🖥 مدیریت سرورها:",
+                    reply_markup=list_keyboard(items, "admin", cols=1))
+
+
+async def _show_server_detail(update: Update, tg_id: int, sid: int):
+    if await _deny(update, tg_id, "servers"):
+        return
+    s = admin_service.get_server(sid)
+    if not s:
+        await safe_edit(update.callback_query, "⚠️ سرور یافت نشد.",
+                        reply_markup=back_only("adm:servers"))
+        return
+    rows = [
+        [("🧪 تست اتصال", f"adm:srvtest:{s.id}"), ("📥 Import کاربران", f"adm:srvimport:{s.id}")],
+    ] + [[(f"✏️ {SRV_FIELD_FA[f]}", f"adm:srvedit:{s.id}:{f}")] for f in SRV_FIELD_FA]
+    rows.append([("⏯ فعال/غیرفعال", f"adm:srvtoggle:{s.id}")])
+    await safe_edit(update.callback_query, _srv_detail_text(s),
+                    reply_markup=menu(rows, "adm:servers"))
+
+
+# ---------------------------------------------------------------------------
+# کاربران و اکانت‌ها
+# ---------------------------------------------------------------------------
+def _acc_admin_text(c: dict) -> str:
+    owner = c.get("owner_telegram_id") or "بدون مالک (Claim نشده)"
+    return (f"👤 اکانت OpenVPN: {c['username']}\nمالک تلگرام: {owner}\n"
+            f"وضعیت: {status_fa(c['status'])}\nسرور: {c['server_name']}\n"
+            f"انقضا: {fmt_dt(c['expires_at'])}\n"
+            f"مصرف: {fmt_bytes(c['volume_used_bytes'])} از {fmt_bytes(c['volume_limit_bytes'])}\n"
+            f"🔗 اتصال همزمان مجاز: {c['concurrent_limit']}\n"
+            f"نوع: {'اضافی' if c['is_extra'] else ('تست' if c['is_test'] else 'اصلی')}")
+
+
+async def _show_user_card(update: Update, tg_id: int, user_id: int):
+    if await _deny(update, tg_id, "users"):
+        return
+    card = admin_service.get_user_card(user_id)
+    if not card:
+        await safe_edit(update.callback_query, "⚠️ کاربر یافت نشد.",
+                        reply_markup=back_only("admin"))
+        return
+    lines = [f"👤 کاربر: {card['first_name'] or ''} {card['last_name'] or ''}",
+             f"تلگرام: @{card['username'] or '—'} (#{card['telegram_id']})",
+             f"وضعیت: {status_fa(card['status'])}",
+             f"💰 موجودی: {rial(card['balance'])}",
+             f"📈 مجموع خرید: {rial(card['total_purchases'])}",
+             f"🔄 تمدید خودکار: {'روشن' if card['auto_renew'] else 'خاموش'}", "",
+             "👤 اکانت‌ها:"]
+    for a in card["accounts"]:
+        lines.append(f"• {a['username']} — {status_fa(a['status'])} — "
+                     f"اتصال همزمان: {a['concurrent_limit']} — انقضا: {fmt_dt(a['expires_at'])}")
+    rows = [
+        [("⛔ مسدود/رفع مسدود", f"adm:userblock:{user_id}")],
+        [("💰 اصلاح موجودی کیف پول", f"adm:userwallet:{user_id}")],
+        [("✉️ ارسال پیام اختصاصی", f"adm:usersend:{user_id}")],
+    ] + [[(f"👤 اکانت {a['username']}", f"adm:acc:{a['id']}")] for a in card["accounts"]]
+    await safe_edit(update.callback_query, "\n".join(lines),
+                    reply_markup=menu(rows, "adm:users"))
+
+
+async def _show_account_admin(update: Update, tg_id: int, acc_id: int):
+    if await _deny(update, tg_id, "users"):
+        return
+    c = admin_service.get_account_card(acc_id)
+    if not c:
+        await safe_edit(update.callback_query, "⚠️ اکانت یافت نشد.",
+                        reply_markup=back_only("admin"))
+        return
+    back = f"adm:user:{c['user_id']}" if c.get("user_id") else "adm:users"
+    rows = [
+        [("🔗 تعداد اتصال همزمان", f"adm:accconc:{acc_id}")],
+        [("⏸ تعلیق", f"adm:accsusp:{acc_id}"), ("▶️ فعال‌سازی", f"adm:accres:{acc_id}")],
+    ]
+    if c.get("user_id") is None:
+        rows.append([("🔑 ساخت کد ثبت مالکیت (Claim)", f"adm:accclaim:{acc_id}")])
+    await safe_edit(update.callback_query, _acc_admin_text(c),
+                    reply_markup=menu(rows, back))
+
+
+# ---------------------------------------------------------------------------
+# سفارش‌ها
+# ---------------------------------------------------------------------------
+async def _show_orders_admin(update: Update, tg_id: int, flt: str = "all"):
+    if await _deny(update, tg_id, "orders"):
+        return
+    orders = admin_service.list_orders(flt if flt != "all" else None)
+    lines = [f"🧾 سفارش‌ها ({flt}):\n"]
+    for o in orders:
+        lines.append(f"#{o['id']} — {o['product']} — {rial(o['amount'])} — "
+                     f"{o['method']} — {status_fa(o['status'])} — کاربر #{o['user_tg']}")
+    filters = [[(f, f"adm:ord:{f}")] for f in
+               ("all", "pending", "awaiting_receipt", "reviewing", "paid", "rejected", "canceled")]
+    filters.append([("🗄 آرشیو سفارش‌های بالای ۹۰ روز", "adm:ordarchive")])
+    await safe_edit(update.callback_query, "\n".join(lines) or "🧾 سفارشی نیست.",
+                    reply_markup=menu(filters, "admin"))
+
+
+# ---------------------------------------------------------------------------
+# فروشندگان / کوپن / تیکت / آموزش / دکمه و متن / گزارش / مانیتورینگ / تنظیمات / بکاپ / خروجی
+# ---------------------------------------------------------------------------
+async def _show_sellers_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "sellers"):
+        return
+    sellers = admin_service.list_sellers()
+    items = [(f"{'✅' if s.status == 'active' else '⏸'} {s.full_name or s.telegram_id} — {s.commission_rate}٪",
+              f"adm:seller:{s.id}") for s in sellers]
+    items.append(("➕ نماینده جدید", "adm:sellernew"))
+    await safe_edit(update.callback_query, "🏪 مدیریت نمایندگان:",
+                    reply_markup=list_keyboard(items, "admin", cols=1))
+
+
+async def _show_seller_detail(update: Update, tg_id: int, sid: int):
+    if await _deny(update, tg_id, "sellers"):
+        return
+    st = admin_service.seller_stats(sid)
+    if not st:
+        await safe_edit(update.callback_query, "⚠️ نماینده یافت نشد.",
+                        reply_markup=back_only("adm:sellers"))
+        return
+    text = (f"🏪 {st['full_name'] or st['telegram_id']}\n\n👥 مشتری: {st['customer_count']}\n"
+            f"💰 مجموع فروش: {rial(st['total_sales'])}\n🎁 موجودی پورسانت: {rial(st['wallet_balance'])}\n"
+            f"📊 نرخ پورسانت: {st['commission_rate']}٪\nوضعیت: {status_fa(st['status'])}")
+    rows = [
+        [("✏️ نرخ پورسانت", f"adm:selleredit:{sid}")],
+        [("💸 تسویه موجودی پورسانت", f"adm:sellerpay:{sid}")],
+        [("⏯ فعال/مسدود", f"adm:sellertoggle:{sid}")],
+    ]
+    await safe_edit(update.callback_query, text, reply_markup=menu(rows, "adm:sellers"))
+
+
+async def _show_coupons_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "coupons"):
+        return
+    coupons = admin_service.list_coupons()
+    lines = ["🎟 کدهای تخفیف:\n"]
+    rows = []
+    for c in coupons:
+        lines.append(f"{'✅' if c.active else '⏸'} {c.code} — {c.percent or ''}٪"
+                     + (f" یا {rial(c.fixed)}" if c.fixed else "")
+                     + f" — مصرف: {c.used}/{c.max_uses or '∞'}")
+        rows.append([(f"⏯ {c.code}", f"adm:coupontoggle:{c.id}")])
+    rows.append([("➕ کد تخفیف جدید", "adm:couponnew")])
+    await safe_edit(update.callback_query, "\n".join(lines), reply_markup=menu(rows, "admin"))
+
+
+async def _show_tickets_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "tickets"):
+        return
+    tickets = admin_service.list_open_tickets()
+    items = [(f"🎫 {t['tracking_no']} — {t['subject'][:35]} (کاربر #{t['user_tg']})",
+              f"adm:ticket:{t['id']}") for t in tickets]
+    if not items:
+        await safe_edit(update.callback_query, "✅ تیکت بازی وجود ندارد.",
+                        reply_markup=back_only("admin"))
+        return
+    await safe_edit(update.callback_query, "🎫 تیکت‌های باز:",
+                    reply_markup=list_keyboard(items, "admin", cols=1))
+
+
+async def _show_ticket_admin(update: Update, tg_id: int, ticket_id: int):
+    if await _deny(update, tg_id, "tickets"):
+        return
+    t = admin_service.get_ticket(ticket_id)
+    if not t:
+        await safe_edit(update.callback_query, "⚠️ تیکت یافت نشد.",
+                        reply_markup=back_only("adm:tickets"))
+        return
+    lines = [f"🎫 {t['tracking_no']} — {t['subject']}",
+             f"کاربر: #{t['user_tg']} | وضعیت: {status_fa(t['status'])}", ""]
+    for m in t["messages"]:
+        who = "کاربر" if m["sender"] == "user" else "مدیر"
+        lines.append(f"{who}: {m['text']}")
+    rows = [[("✉️ پاسخ", f"adm:ticketreply:{ticket_id}"),
+             ("🔒 بستن تیکت", f"adm:ticketclose:{ticket_id}")]]
+    await safe_edit(update.callback_query, "\n".join(lines),
+                    reply_markup=menu(rows, "adm:tickets"))
+
+
+async def _show_tutorials_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "tutorials"):
+        return
+    items = [(f"📱 {fa}", f"adm:tut:{os}") for os, fa in admin_service.TUTORIAL_OS_FA.items()]
+    await safe_edit(update.callback_query, "📘 آموزش‌ها — سیستم‌عامل را انتخاب کنید:",
+                    reply_markup=list_keyboard(items, "admin"))
+
+
+async def _show_tutorials_os_admin(update: Update, tg_id: int, os_type: str):
+    if await _deny(update, tg_id, "tutorials"):
+        return
+    tuts = admin_service.list_tutorials(os_type)
+    items = [(f"• {t['title']}", f"adm:tutshow:{t['id']}") for t in tuts]
+    items.append(("➕ آموزش جدید", f"adm:tutnew:{os_type}"))
+    await safe_edit(update.callback_query,
+                    f"📘 آموزش‌های {admin_service.TUTORIAL_OS_FA.get(os_type, os_type)}:",
+                    reply_markup=list_keyboard(items, "adm:tutorials"))
+
+
+async def _show_buttons_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "buttons"):
+        return
+    buttons = admin_service.list_buttons("main")
+    lines = ["🔘 دکمه‌های منوی اصلی (کلیک روی دکمه = فعال/غیرفعال):\n"]
+    rows = []
+    for b in buttons:
+        lines.append(f"{'✅' if b.is_active else '⏸'} [{b.sort}] {b.label} → {b.action} ({b.role_scope})")
+        rows.append([(f"⏯ {b.label[:20]}", f"adm:btntoggle:{b.id}"),
+                     ("✏️ ویرایش", f"adm:btnedit:{b.id}")])
+    await safe_edit(update.callback_query, "\n".join(lines),
+                    reply_markup=menu(rows, "admin"))
+
+
+async def _show_texts_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "texts"):
+        return
+    rows = []
+    for key, label in (("welcome", "🌹 پیام خوش‌آمد"), ("help", "📘 راهنما"),
+                       ("maintenance", "🔧 پیام تعمیرات")):
+        cur = admin_service.get_message_text(key) or ""
+        rows.append([(f"{label}: {cur[:28] or 'پیش‌فرض'}…", f"adm:textedit:{key}")])
+    await safe_edit(update.callback_query, "📝 متن‌های نمایشی ربات (بدون تغییر کد):",
+                    reply_markup=menu(rows, "admin"))
+
+
+async def _show_broadcast_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "broadcast"):
+        return
+    items = [("👥 همه کاربران", "adm:bcaud:all"),
+             ("✅ کاربران فعال", "adm:bcaud:active_users"),
+             ("⏰ کاربران منقضی‌شده", "adm:bcaud:expired_users"),
+             ("🛠 مدیران", "adm:bcaud:admins"),
+             ("🏪 نمایندگان", "adm:bcaud:sellers")]
+    await safe_edit(update.callback_query, "📣 مخاطب پیام همگانی را انتخاب کنید:",
+                    reply_markup=two_col(items, "admin"))
+
+
+async def _show_reports_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "reports"):
+        return
+    r = admin_service.reports()
+    lines = ["📊 گزارش‌ها و حسابداری\n",
+             f"👥 کاربران: {r['users_total']} | اکانت فعال: {r['active_accounts']}",
+             f"💰 فروش امروز: {rial(r['revenue_today'])}",
+             f"💰 فروش ۷ روز: {rial(r['revenue_week'])}",
+             f"💰 فروش ۳۰ روز: {rial(r['revenue_month'])}",
+             f"💰 فروش کل: {rial(r['revenue_total'])}",
+             f"🏦 بدهی کیف پول‌ها: {rial(r['wallet_liability'])}",
+             f"🎁 پورسانت معرف‌ها: {rial(r['commissions_referrer'])}",
+             f"🏪 پورسانت فروشندگان: {rial(r['commissions_seller'])}",
+             f"🧾 هزینه‌های ماه: {rial(r['expenses_month'])}",
+             f"📈 سود خالص ماه (فروش-هزینه): {rial(r['net_profit_month'])}", "",
+             "🏆 پرفروش‌ترین محصولات:"]
+    lines += [f"• {n}: {c} سفارش ({rial(s)})" for n, c, s in r["top_products"]]
+    lines.append("🏪 پرفروش‌ترین نمایندگان:")
+    lines += [f"• {n}: {c} سفارش ({rial(s)})" for n, c, s in r["top_sellers"]]
+    lines.append("🌐 محبوب‌ترین لوکیشن‌ها:")
+    lines += [f"• {n}: {c} سفارش" for n, c in r["top_locations"]]
+    kb = menu([[("🧾 هزینه جدید", "adm:expnew"),
+                ("🧾 لیست هزینه‌ها", "adm:expenses")]], "admin")
+    await safe_edit(update.callback_query, "\n".join(lines), reply_markup=kb)
+
+
+async def _show_expenses_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "reports"):
+        return
+    rows = admin_service.list_expenses(15)
+    lines = ["🧾 هزینه‌های عملیاتی اخیر:\n"] + [
+        f"• {e['category']} — {rial(e['amount'])} — {fmt_dt(e['created_at'], False)}"
+        + (f" — {e['note']}" if e["note"] else "") for e in rows]
+    await safe_edit(update.callback_query, "\n".join(lines),
+                    reply_markup=menu([[("➕ هزینه جدید", "adm:expnew")]], "adm:reports"))
+
+
+async def _show_monitor_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "monitoring"):
+        return
+    snap = admin_service.monitoring_snapshot()
+    c = snap["counts"]
+    lines = ["🖥 مانیتورینگ سیستم\n",
+             f"⏳ رسید در انتظار: {c['pending_receipts']} | 🎫 تیکت باز: {c['open_tickets']}",
+             f"💾 دیسک آزاد: {fmt_bytes(snap['disk']['free']) if snap['disk'] else '—'}",
+             f"🧠 حافظه آزاد: {fmt_bytes(snap['mem']['available']) if snap['mem'] and snap['mem'].get('available') else '—'}",
+             f"⏱ Load: {snap['load'][0]:.2f}" if snap["load"] else "⏱ Load: —",
+             f"🗄 اندازه DB: {fmt_bytes(snap['db_size_bytes'])}" if snap["db_size_bytes"] is not None else "🗄 اندازه DB: —",
+             f"💾 آخرین بکاپ: {(snap['last_backup'] or {}).get('filename', '—')}", ""]
+    for s in snap["servers"]:
+        if not s["is_active"]:
+            lines.append(f"⏸ {s['name']}: غیرفعال")
+            continue
+        ok = await asyncio.to_thread(mt_client.test_connection, s["id"])
+        if ok:
+            try:
+                online = await asyncio.to_thread(mt_client.count_online, s["id"])
+            except MikroTikClientError:
+                online = "؟"
+            lines.append(f"✅ {s['name']}: آنلاین | اتصال فعال OpenVPN: {online} | "
+                         f"پورت مؤثر API: {s['effective_port']}")
+        else:
+            lines.append(f"❌ {s['name']}: آفلاین/خطای اتصال (پورت مؤثر: {s['effective_port']})")
+    await safe_edit(update.callback_query, "\n".join(lines),
+                    reply_markup=back_only("admin"))
+
+
+async def _fa_bool(v: str) -> str:
+    return "روشن ✅" if v == "true" else "خاموش"
+
+
+async def _show_settings_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "settings"):
+        return
+    maint = admin_service.get_setting("maintenance_mode", "false")
+    auto = admin_service.get_setting("auto_renew", "false")
+    ref = admin_service.get_setting("referral_enabled", "true")
+    text = ("⚙️ تنظیمات سیستم\n\n"
+            f"🔧 حالت تعمیرات: {await _fa_bool(maint)}\n"
+            f"🔄 تمدید خودکار سراسری: {await _fa_bool(auto)}\n"
+            f"🎁 سیستم معرفی: {await _fa_bool(ref)}\n\n"
+            f"💳 کارت: {settings.card_number or '—'}\n👤 صاحب حساب: {settings.card_holder or '—'}")
+    rows = [
+        [("🔧 تعمیرات", "adm:settoggle:maintenance_mode")],
+        [("🔄 تمدید خودکار", "adm:settoggle:auto_renew")],
+        [("🎁 معرفی دوستان", "adm:settoggle:referral_enabled")],
+        [("💳 شماره کارت", "adm:setcard:card_number")],
+        [("👤 صاحب حساب", "adm:setcard:card_holder")],
+        [("📝 یادداشت پرداخت", "adm:setcard:card_note")],
+    ]
+    await safe_edit(update.callback_query, text, reply_markup=menu(rows, "admin"))
+
+
+async def _show_backup_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "backup"):
+        return
+    backups = admin_service.list_backups(7)
+    lines = ["💾 بکاپ‌های سیستم (رمزنگاری‌شده):\n"]
+    rows = [[("🔄 بکاپ فوری رمزنگاری‌شده", "adm:backupnow")]]
+    for b in backups:
+        lines.append(f"• {b['filename']} — {b['status']} — "
+                     f"{'🔒' if b['is_encrypted'] else 'بدون رمز'} — {fmt_bytes(b['size_bytes'])} — "
+                     f"{fmt_dt(b['created_at'], False)}")
+        rows.append([(f"📤 ارسال {b['filename'][:26]}", f"adm:backupsend:{b['id']}")])
+    await safe_edit(update.callback_query, "\n".join(lines),
+                    reply_markup=menu(rows, "admin"))
+
+
+async def _show_exports_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "reports"):
+        return
+    items = [("👥 کاربران", "adm:exp:users"), ("🧾 سفارش‌ها", "adm:exp:orders"),
+             ("💳 تراکنش‌های کیف پول", "adm:exp:transactions"),
+             ("🎁 پورسانت‌ها", "adm:exp:commissions"),
+             ("🏪 فروشندگان", "adm:exp:sellers"), ("📶 مصرف کاربران", "adm:exp:usage")]
+    await safe_edit(update.callback_query, "📤 نوع خروجی Excel را انتخاب کنید:",
+                    reply_markup=list_keyboard(items, "admin", cols=2))
+
+
+# ---------------------------------------------------------------------------
+# روتر Callback مدیریت
+# ---------------------------------------------------------------------------
+async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                          data: str, tg_id: int) -> bool:
+    q = update.callback_query
+    if data == "admin":
+        await _show_admin_home(update, tg_id)
+        return True
+    if data == "adm_receipts" or data == "adm:receipts":
+        await _show_pending_receipts(update, tg_id)
+        return True
+    if data.startswith("receipt:"):
+        _, rid, act = data.split(":")
+        await _review_receipt(update, context, int(rid), act, tg_id)
+        return True
+    if not data.startswith("adm:"):
+        return False
+    route = data[4:]
+
+    if route == "home":
+        await _show_admin_home(update, tg_id)
+    elif route == "products":
+        await _show_products_admin(update, tg_id)
+    elif route.startswith("prod:"):
+        await _show_product_detail(update, tg_id, int(route.split(":")[1]))
+    elif route.startswith("prodedit:"):
+        _, pid, field = route.split(":")
+        if await _deny(update, tg_id, "products"):
+            return True
+        set_state(context, "adm_prod_edit", pid=int(pid), field=field)
+        await safe_edit(q, f"✏️ مقدار جدید «{PROD_FIELD_FA.get(field, field)}» را ارسال کنید:",
+                        reply_markup=back_only(f"adm:prod:{pid}"))
+    elif route.startswith("prodtoggle:"):
+        pid = int(route.split(":")[1])
+        if not await _deny(update, tg_id, "products"):
+            admin_service.toggle_product(pid)
+            await _show_product_detail(update, tg_id, pid)
+    elif route == "prodnew":
+        if await _deny(update, tg_id, "products"):
+            return True
+        set_state(context, "adm_prod_new", step=0, buf={})
+        await safe_edit(q, PROD_NEW_STEPS[0][1], reply_markup=back_only("adm:products"))
+    elif route == "servers":
+        await _show_servers_admin(update, tg_id)
+    elif route.startswith("srv:"):
+        await _show_server_detail(update, tg_id, int(route.split(":")[1]))
+    elif route.startswith("srvedit:"):
+        _, sid, field = route.split(":")
+        if await _deny(update, tg_id, "servers"):
+            return True
+        set_state(context, "adm_srv_edit", sid=int(sid), field=field)
+        await safe_edit(q, f"✏️ مقدار جدید «{SRV_FIELD_FA.get(field, field)}» را ارسال کنید:",
+                        reply_markup=back_only(f"adm:srv:{sid}"))
+    elif route.startswith("srvtoggle:"):
+        sid = int(route.split(":")[1])
+        if not await _deny(update, tg_id, "servers"):
+            admin_service.toggle_server(sid)
+            await _show_server_detail(update, tg_id, sid)
+    elif route.startswith("srvtest:"):
+        sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "servers"):
+            return True
+        ok = await asyncio.to_thread(mt_client.test_connection, sid)
+        s = admin_service.get_server(sid)
+        msg = ("✅ اتصال به MikroTik برقرار شد." if ok else "❌ اتصال ناموفق بود؛ IP/پورت/API-SSL و رمز را بررسی کنید.")
+        await safe_edit(q, msg + (f"\n\n{_srv_detail_text(s)}" if s else ""),
+                        reply_markup=back_only(f"adm:srv:{sid}"))
+    elif route.startswith("srvimport:"):
+        sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "servers"):
+            return True
+        try:
+            r = await asyncio.to_thread(import_server_users, sid, tg_id)
+            txt = (f"📥 Import کاربران سرور انجام شد.\nواردشده: {r['imported']} | "
+                   f"تکراری/ردشده: {r['skipped']} | مجموع روی سرور: {r['total']}\n"
+                   "کاربران واردشده بدون مالک هستند و با کد Claim ثبت می‌شوند.")
+        except MikroTikClientError as e:
+            txt = f"⚠️ خطا در خواندن کاربران سرور: {e}"
+        await safe_edit(q, txt, reply_markup=back_only(f"adm:srv:{sid}"))
+    elif route == "srvnew":
+        if await _deny(update, tg_id, "servers"):
+            return True
+        set_state(context, "adm_srv_new", step=0, buf={})
+        await safe_edit(q, SRV_NEW_STEPS[0][1], reply_markup=back_only("adm:servers"))
+    elif route == "users":
+        if await _deny(update, tg_id, "users"):
+            return True
+        unclaimed = admin_service.list_unclaimed(10)
+        extra = ""
+        if unclaimed:
+            extra = "\n\n🔑 اکانت‌های بدون مالک اخیر:\n" + "\n".join(
+                f"• {a['username']} ({a['server_name']})" for a in unclaimed)
+        set_state(context, "adm_search_user")
+        await safe_edit(q, "👥 جستجوی کاربر\n\nشناسه تلگرام، @username، نام یا نام OpenVPN را ارسال کنید:"
+                        + extra, reply_markup=back_only("admin"))
+    elif route.startswith("userblock:"):
+        uid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "users"):
+            return True
+        card = admin_service.get_user_card(uid)
+        new_status = "active" if card and card["status"] == "blocked" else "blocked"
+        admin_service.set_user_status(uid, new_status, tg_id)
+        await _show_user_card(update, tg_id, uid)
+    elif route.startswith("userwallet:"):
+        if await _deny(update, tg_id, "users"):
+            return True
+        set_state(context, "adm_user_wallet1", user_id=int(route.split(":")[1]))
+        await safe_edit(q, "💰 موجودی جدید کیف پول (ریال) را ارسال کنید:",
+                        reply_markup=back_only("admin"))
+    elif route.startswith("usersend:"):
+        if await _deny(update, tg_id, "users"):
+            return True
+        set_state(context, "adm_send_user", user_id=int(route.split(":")[1]))
+        await safe_edit(q, "✉️ پیام اختصاصی برای کاربر را ارسال کنید:",
+                        reply_markup=back_only("admin"))
+    elif route.startswith("user:"):
+        await _show_user_card(update, tg_id, int(route.split(":")[1]))
+    elif route.startswith("accconc:"):
+        acc_id = int(route.split(":")[1])
+        if await _deny(update, tg_id, "users"):
+            return True
+        set_state(context, "adm_acc_concurrent", acc_id=acc_id)
+        await safe_edit(q, "🔗 تعداد اتصال همزمان مجاز این اکانت را ارسال کنید (۱ تا ۲۰):",
+                        reply_markup=back_only(f"adm:acc:{acc_id}"))
+    elif route.startswith("accsusp:"):
+        acc_id = int(route.split(":")[1])
+        if not await _deny(update, tg_id, "users"):
+            try:
+                await asyncio.to_thread(suspend_account, acc_id, None, tg_id)
+            except MikroTikClientError as e:
+                await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"adm:acc:{acc_id}"))
+                return True
+            await _show_account_admin(update, tg_id, acc_id)
+    elif route.startswith("accres:"):
+        acc_id = int(route.split(":")[1])
+        if not await _deny(update, tg_id, "users"):
+            try:
+                await asyncio.to_thread(resume_account, acc_id, None, tg_id)
+            except (ValueError, MikroTikClientError) as e:
+                await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"adm:acc:{acc_id}"))
+                return True
+            await _show_account_admin(update, tg_id, acc_id)
+    elif route.startswith("accclaim:"):
+        acc_id = int(route.split(":")[1])
+        if await _deny(update, tg_id, "users"):
+            return True
+        code = generate_claim_code(acc_id, tg_id)
+        c = admin_service.get_account_card(acc_id)
+        await safe_edit(q, _acc_admin_text(c) + f"\n\n🔑 کد ثبت مالکیت:\n<code>{code}</code>\n"
+                        "این کد را به صاحب اکانت بدهید تا در ربات بخش «ثبت اکانت قبلی» وارد کند.",
+                        reply_markup=back_only(f"adm:acc:{acc_id}"))
+    elif route.startswith("acc:"):
+        await _show_account_admin(update, tg_id, int(route.split(":")[1]))
+    elif route == "orders":
+        await _show_orders_admin(update, tg_id)
+    elif route.startswith("ord:"):
+        flt = route.split(":", 1)[1]
+        if flt == "archive":
+            if await _deny(update, tg_id, "orders"):
+                return True
+            n = await asyncio.to_thread(archive_old_orders, 90)
+            await safe_edit(q, f"🗄 تعداد {n} سفارش قدیمی آرشیو شد (سوابق مالی حفظ شده است).",
+                            reply_markup=back_only("adm:orders"))
+        else:
+            await _show_orders_admin(update, tg_id, flt)
+    elif route == "sellers":
+        await _show_sellers_admin(update, tg_id)
+    elif route.startswith("seller:"):
+        await _show_seller_detail(update, tg_id, int(route.split(":")[1]))
+    elif route.startswith("selleredit:"):
+        if await _deny(update, tg_id, "sellers"):
+            return True
+        set_state(context, "adm_seller_rate", sid=int(route.split(":")[1]))
+        await safe_edit(q, "📊 نرخ پورسانت جدید (درصد) را ارسال کنید:",
+                        reply_markup=back_only("admin"))
+    elif route.startswith("sellerpay:"):
+        sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "sellers"):
+            return True
+        amount = admin_service.seller_payout(sid, tg_id)
+        s = admin_service.get_seller(sid)
+        if s:
+            try:
+                await context.bot.send_message(
+                    chat_id=s.telegram_id,
+                    text=f"💸 پورسانت شما به مبلغ {rial(amount)} تسویه شد.")
+            except Exception:  # noqa: BLE001
+                pass
+        await _show_seller_detail(update, tg_id, sid)
+    elif route.startswith("sellertoggle:"):
+        sid = int(route.split(":")[1])
+        if not await _deny(update, tg_id, "sellers"):
+            admin_service.toggle_seller(sid)
+            await _show_seller_detail(update, tg_id, sid)
+    elif route == "sellernew":
+        if await _deny(update, tg_id, "sellers"):
+            return True
+        set_state(context, "adm_seller_new", step=0, buf={})
+        await safe_edit(q, "🏪 شناسه عددی تلگرام نماینده را ارسال کنید:",
+                        reply_markup=back_only("adm:sellers"))
+    elif route == "coupons":
+        await _show_coupons_admin(update, tg_id)
+    elif route.startswith("coupontoggle:"):
+        cid = int(route.split(":")[1])
+        if not await _deny(update, tg_id, "coupons"):
+            admin_service.toggle_coupon(cid)
+            await _show_coupons_admin(update, tg_id)
+    elif route == "couponnew":
+        if await _deny(update, tg_id, "coupons"):
+            return True
+        set_state(context, "adm_coupon_new", step=0, buf={})
+        await safe_edit(q, "🎟 کد تخفیف را ارسال کنید:", reply_markup=back_only("adm:coupons"))
+    elif route == "tickets":
+        await _show_tickets_admin(update, tg_id)
+    elif route.startswith("ticketreply:"):
+        if await _deny(update, tg_id, "tickets"):
+            return True
+        set_state(context, "adm_ticket_reply", ticket_id=int(route.split(":")[1]))
+        await safe_edit(q, "✉️ پاسخ مدیر را ارسال کنید:",
+                        reply_markup=back_only("adm:tickets"))
+    elif route.startswith("ticketclose:"):
+        tid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "tickets"):
+            return True
+        t = admin_service.get_ticket(tid)
+        admin_service.set_ticket_status(tid, "closed")
+        if t and t.get("user_tg"):
+            try:
+                await context.bot.send_message(
+                    chat_id=t["user_tg"], text=f"🎫 تیکت {t['tracking_no']} بسته شد.")
+            except Exception:  # noqa: BLE001
+                pass
+        await _show_ticket_admin(update, tg_id, tid)
+    elif route.startswith("ticket:"):
+        await _show_ticket_admin(update, tg_id, int(route.split(":")[1]))
+    elif route == "tutorials":
+        await _show_tutorials_admin(update, tg_id)
+    elif route.startswith("tutnew:"):
+        os_type = route.split(":", 1)[1]
+        if await _deny(update, tg_id, "tutorials"):
+            return True
+        set_state(context, "adm_tut_new", os=os_type, step=0, buf={})
+        await safe_edit(q, "📘 عنوان آموزش را ارسال کنید:",
+                        reply_markup=back_only(f"adm:tut:{os_type}"))
+    elif route.startswith("tutdel:"):
+        tid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "tutorials"):
+            return True
+        admin_service.delete_tutorial(tid)
+        await safe_edit(q, "✅ آموزش حذف شد.", reply_markup=back_only("adm:tutorials"))
+    elif route.startswith("tutshow:"):
+        tid = int(route.split(":")[1])
+        tut = next((t for t in admin_service.list_tutorials() if t["id"] == tid), None)
+        if not tut:
+            await safe_edit(q, "⚠️ آموزش یافت نشد.", reply_markup=back_only("adm:tutorials"))
+            return True
+        await safe_edit(q, f"📘 {tut['title']}\n\n{tut['text']}",
+                        reply_markup=menu([[("🗑 حذف آموزش", f"adm:tutdel:{tid}")]],
+                                          f"adm:tut:{tut['os_type']}"))
+    elif route.startswith("tut:"):
+        await _show_tutorials_os_admin(update, tg_id, route.split(":", 1)[1])
+    elif route == "buttons":
+        await _show_buttons_admin(update, tg_id)
+    elif route.startswith("btntoggle:"):
+        bid = int(route.split(":")[1])
+        if not await _deny(update, tg_id, "buttons"):
+            admin_service.toggle_button(bid)
+            await _show_buttons_admin(update, tg_id)
+    elif route.startswith("btnedit:"):
+        if await _deny(update, tg_id, "buttons"):
+            return True
+        set_state(context, "adm_btn_edit", bid=int(route.split(":")[1]), step=0, buf={})
+        await safe_edit(q, "🔘 متن جدید دکمه را ارسال کنید:",
+                        reply_markup=back_only("adm:buttons"))
+    elif route == "texts":
+        await _show_texts_admin(update, tg_id)
+    elif route.startswith("textedit:"):
+        key = route.split(":", 1)[1]
+        if await _deny(update, tg_id, "texts"):
+            return True
+        cur = admin_service.get_message_text(key) or "(متن پیش‌فرض کد)"
+        set_state(context, "adm_text_edit", key=key)
+        await safe_edit(q, f"📝 متن فعلی:\n{cur[:600]}\n\nمتن جدید کامل را ارسال کنید:",
+                        reply_markup=back_only("adm:texts"))
+    elif route == "broadcast":
+        await _show_broadcast_admin(update, tg_id)
+    elif route.startswith("bcaud:"):
+        if await _deny(update, tg_id, "broadcast"):
+            return True
+        set_state(context, "adm_broadcast", audience=route.split(":", 1)[1])
+        await safe_edit(q, "📣 متن پیام همگانی را ارسال کنید:",
+                        reply_markup=back_only("adm:broadcast"))
+    elif route == "reports":
+        await _show_reports_admin(update, tg_id)
+    elif route == "expenses":
+        await _show_expenses_admin(update, tg_id)
+    elif route == "expnew":
+        if await _deny(update, tg_id, "reports"):
+            return True
+        set_state(context, "adm_expense_new", step=0, buf={})
+        await safe_edit(q, "🧾 دسته هزینه را ارسال کنید (مثلاً سرور/لایسنس):",
+                        reply_markup=back_only("adm:reports"))
+    elif route == "monitor":
+        await _show_monitor_admin(update, tg_id)
+    elif route == "settings":
+        await _show_settings_admin(update, tg_id)
+    elif route.startswith("settoggle:"):
+        key = route.split(":", 1)[1]
+        if not await _deny(update, tg_id, "settings"):
+            admin_service.toggle_setting(key)
+            await _show_settings_admin(update, tg_id)
+    elif route.startswith("setcard:"):
+        field = route.split(":", 1)[1]
+        if await _deny(update, tg_id, "settings"):
+            return True
+        set_state(context, "adm_set_card", field=field)
+        await safe_edit(q, "مقدار جدید را ارسال کنید:", reply_markup=back_only("adm:settings"))
+    elif route == "backup":
+        await _show_backup_admin(update, tg_id)
+    elif route == "backupnow":
+        if await _deny(update, tg_id, "backup"):
+            return True
+        await asyncio.to_thread(backup_job)
+        latest = admin_service.latest_backup()
+        if latest and latest["status"] == "ok":
+            path = Path(latest["path"]) / latest["filename"]
+            data = await asyncio.to_thread(path.read_bytes)
+            await context.bot.send_document(
+                chat_id=tg_id, document=data, filename=latest["filename"],
+                caption="💾 بکاپ رمزنگاری‌شده سیستم")
+            await safe_edit(q, "✅ بکاپ رمزنگاری‌شده ساخته و ارسال شد.",
+                            reply_markup=back_only("adm:backup"))
+        else:
+            await safe_edit(q, f"⚠️ بکاپ ناموفق بود: {(latest or {}).get('status')}",
+                            reply_markup=back_only("adm:backup"))
+    elif route.startswith("backupsend:"):
+        bid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "backup"):
+            return True
+        b = next((x for x in admin_service.list_backups(30) if x["id"] == bid), None)
+        if not b:
+            await safe_edit(q, "⚠️ بکاپ یافت نشد.", reply_markup=back_only("adm:backup"))
+            return True
+        path = Path(b["path"]) / b["filename"]
+        data = await asyncio.to_thread(path.read_bytes)
+        await context.bot.send_document(chat_id=tg_id, document=data, filename=b["filename"],
+                                        caption="💾 فایل بکاپ (رمزنگاری‌شده)")
+    elif route == "exports":
+        await _show_exports_admin(update, tg_id)
+    elif route.startswith("exp:"):
+        kind = route.split(":", 1)[1]
+        if await _deny(update, tg_id, "reports"):
+            return True
+        try:
+            data = await asyncio.to_thread(export_svc.build_excel, kind)
+        except ValueError as e:
+            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("adm:exports"))
+            return True
+        await context.bot.send_document(chat_id=tg_id, document=data,
+                                        filename=f"{kind}.xlsx",
+                                        caption="📤 خروجی Excel")
+        await safe_edit(q, "✅ فایل Excel ارسال شد.", reply_markup=back_only("adm:exports"))
+    else:
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# ورودی متنی مدیریت
+# ---------------------------------------------------------------------------
+async def _finish_step(update, context, steps, state, text, next_prompt_reply):
+    """مدیریت گام‌های چندمرحله‌ای ساخت (برگرداندن داده نهایی یا None)."""
+    step = int(state.get("step") or 0)
+    buf = dict(state.get("buf") or {})
+    buf[steps[step][0]] = text.strip()
+    step += 1
+    if step < len(steps):
+        set_state(context, state["kind"], step=step, buf=buf,
+                  **{k: v for k, v in state.items()
+                     if k not in ("kind", "step", "buf")})
+        await update.message.reply_text(steps[step][1])
+        return None
+    clear_state(context)
+    return buf
+
+
+def _num(raw: str, fa: str) -> int:
+    try:
+        return int(str(raw).replace(",", "").replace("٬", "").strip())
+    except ValueError:
+        raise ValueError(f"«{fa}» باید عدد باشد")
+
+
+def _float(raw: str, fa: str) -> float:
+    try:
+        return float(str(raw).replace(",", "").strip())
+    except ValueError:
+        raise ValueError(f"«{fa}» باید عدد باشد")
+
+
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                      state: dict, text: str) -> bool:
+    kind = state.get("kind")
+    tg_id = update.effective_user.id
+    if not kind or not kind.startswith("adm_"):
+        return False
+    clear = True  # اکثر فلوها یک‌مرحله‌ای‌اند؛ چندمرحله‌ای‌ها خودشان clear می‌کنند
+
+    if kind == "adm_search_user":
+        clear_state(context)
+        results = admin_service.search_users(text)
+        if not results:
+            await update.message.reply_text("⚠️ کاربری با این مشخصات یافت نشد.")
+            return True
+        items = [(f"👤 {r['first_name'] or ''} {r['last_name'] or ''} "
+                  f"(@{r['username'] or '—'} #{r['telegram_id']})",
+                  f"adm:user:{r['id']}") for r in results]
+        await update.message.reply_text("👥 نتایج جستجو:",
+                                        reply_markup=list_keyboard(items, "admin"))
+        return True
+
+    if kind == "adm_user_wallet1":
+        try:
+            new_bal = _num(text, "موجودی جدید")
+        except ValueError as e:
+            await update.message.reply_text(f"⚠️ {e}")
+            return True
+        set_state(context, "adm_user_wallet2", user_id=state.get("user_id"),
+                  new_balance=new_bal)
+        await update.message.reply_text("📝 دلیل اصلاح موجودی را ارسال کنید (در سند مالی ثبت می‌شود):")
+        return True
+
+    if kind == "adm_user_wallet2":
+        clear_state(context)
+        wallet_svc.adjust(int(state["user_id"]), int(state["new_balance"]), text, tg_id)
+        await update.message.reply_text("✅ موجودی کیف پول با ثبت سند مالی اصلاح شد.")
+        return True
+
+    if kind == "adm_send_user":
+        clear_state(context)
+        card = admin_service.get_user_card(int(state["user_id"]))
+        if card:
+            try:
+                await context.bot.send_message(chat_id=card["telegram_id"], text=text)
+                await update.message.reply_text("✅ پیام اختصاصی ارسال شد.")
+            except Exception as e:  # noqa: BLE001
+                await update.message.reply_text(f"⚠️ ارسال ناموفق بود: {e}")
+        return True
+
+    if kind == "adm_acc_concurrent":
+        clear_state(context)
+        acc_id = int(state["acc_id"])
+        try:
+            n = _num(text, "تعداد اتصال همزمان")
+            r = await asyncio.to_thread(set_account_concurrent, acc_id, n, tg_id)
+        except (ValueError, MikroTikClientError) as e:
+            await update.message.reply_text(f"⚠️ {e}")
+            return True
+        await update.message.reply_text(
+            f"✅ اتصال همزمان اکانت {r['username']} روی {r['concurrent_limit']} تنظیم شد "
+            "و در MikroTik/User Manager اعمال گردید.")
+        return True
+
+    if kind == "adm_prod_edit":
+        clear_state(context)
+        ok, msg = admin_service.update_product_field(
+            int(state["pid"]), state["field"], text)
+        await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg)
+        return True
+
+    if kind == "adm_prod_new":
+        buf = await _finish_step(update, context, PROD_NEW_STEPS, state, text, None)
+        if buf is None:
+            return True
+        try:
+            data = {
+                "name": buf["name"], "price": _num(buf["price"], "قیمت"),
+                "duration_days": _num(buf["duration_days"], "مدت"),
+                "volume_bytes": int(_float(buf["volume_gb"], "حجم") * 1024**3),
+                "concurrent_connections": _num(buf["concurrent_connections"], "اتصال همزمان"),
+                "allowed_accounts": _num(buf["allowed_accounts"], "تعداد اکانت"),
+                "commission_rate": _float(buf["commission_rate"], "پورسانت"),
+            }
+            p = admin_service.create_product(data)
+        except ValueError as e:
+            await update.message.reply_text(f"⚠️ {e}")
+            return True
+        await update.message.reply_text(f"✅ محصول «{p.name}» ساخته شد (شناسه {p.id}).")
+        return True
+
+    if kind == "adm_srv_edit":
+        clear_state(context)
+        ok, msg = admin_service.update_server_field(
+            int(state["sid"]), state["field"], text)
+        await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg)
+        return True
+
+    if kind == "adm_srv_new":
+        buf = await _finish_step(update, context, SRV_NEW_STEPS, state, text, None)
+        if buf is None:
+            return True
+        try:
+            use_ssl = admin_service._parse_bool(buf["use_ssl"])  # noqa: SLF001
+            data = {
+                "name": buf["name"], "host": buf["host"],
+                "api_port": _num(buf["api_port"], "پورت API"),
+                "api_ssl_port": _num(buf["api_ssl_port"], "پورت API-SSL"),
+                "use_ssl": use_ssl, "username": buf["username"],
+                "password": buf["password"],
+                "ovpn_port": _num(buf["ovpn_port"], "پورت OpenVPN"),
+                "ovpn_proto": buf["ovpn_proto"].strip().lower(),
+                "location_id": None if buf["location_id"].strip() in ("-", "0")
+                               else _num(buf["location_id"], "لوکیشن"),
+            }
+            s = admin_service.create_server(data)
+        except ValueError as e:
+            await update.message.reply_text(f"⚠️ {e}")
+            return True
+        await update.message.reply_text(
+            f"✅ سرور «{s.name}» ثبت شد.\n🌐 {s.host}:{s.effective_port} "
+            f"({'API-SSL' if s.use_ssl else 'API'})\nبرای تست اتصال از پنل سرورها اقدام کنید.")
+        return True
+
+    if kind == "adm_seller_new":
+        steps = [("telegram_id", ""), ("full_name", "🏪 نام و نام خانوادگی نماینده را ارسال کنید:"),
+                 ("commission_rate", "📊 نرخ پورسانت (درصد) را ارسال کنید:")]
+        buf = await _finish_step(update, context, steps, state, text, None)
+        if buf is None:
+            return True
+        try:
+            s = admin_service.create_seller({
+                "telegram_id": _num(buf["telegram_id"], "شناسه تلگرام"),
+                "full_name": buf["full_name"],
+                "commission_rate": _float(buf["commission_rate"], "پورسانت")})
+        except ValueError as e:
+            await update.message.reply_text(f"⚠️ {e}")
+            return True
+        await update.message.reply_text(f"✅ نماینده «{s.full_name}» ثبت شد.")
+        return True
+
+    if kind == "adm_seller_rate":
+        clear_state(context)
+        ok, msg = admin_service.update_seller_rate(int(state["sid"]), text)
+        await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg)
+        return True
+
+    if kind == "adm_coupon_new":
+        steps = [("code", ""), ("percent", "🎟 درصد تخفیف را ارسال کنید:"),
+                 ("max_uses", "🔢 سقف تعداد مصرف را ارسال کنید (0=نامحدود):")]
+        buf = await _finish_step(update, context, steps, state, text, None)
+        if buf is None:
+            return True
+        try:
+            c = admin_service.create_coupon(buf["code"],
+                                            _float(buf["percent"], "درصد تخفیف"),
+                                            _num(buf["max_uses"], "سقف مصرف"))
+        except ValueError as e:
+            await update.message.reply_text(f"⚠️ {e}")
+            return True
+        await update.message.reply_text(f"✅ کد تخفیف «{c.code}» ساخته شد.")
+        return True
+
+    if kind == "adm_ticket_reply":
+        clear_state(context)
+        tid = int(state["ticket_id"])
+        admin_service.add_ticket_message(tid, "admin", text, tg_id)
+        t = admin_service.get_ticket(tid)
+        if t and t.get("user_tg"):
+            try:
+                await context.bot.send_message(
+                    chat_id=t["user_tg"],
+                    text=f"🎫 پاسخ پشتیبانی برای تیکت {t['tracking_no']}:\n{text}")
+            except Exception:  # noqa: BLE001
+                pass
+        await update.message.reply_text("✅ پاسخ ارسال شد.")
+        return True
+
+    if kind == "adm_tut_new":
+        steps = [("title", ""), ("text", "📘 متن آموزش را ارسال کنید:"),
+                 ("download_url", "⬇️ لینک دانلود نرم‌افزار را ارسال کنید («-» یعنی بدون لینک):")]
+        buf = await _finish_step(update, context, steps, state, text, None)
+        if buf is None:
+            return True
+        url = buf["download_url"].strip()
+        admin_service.create_tutorial(state["os"], buf["title"], buf["text"],
+                                      None if url in ("-", "") else url)
+        await update.message.reply_text("✅ آموزش ثبت شد.")
+        return True
+
+    if kind == "adm_btn_edit":
+        steps = [("label", ""), ("sort", "🔢 عدد ترتیب نمایش را ارسال کنید:")]
+        buf = await _finish_step(update, context, steps, state, text, None)
+        if buf is None:
+            return True
+        try:
+            admin_service.update_button(int(state["bid"]), label=buf["label"],
+                                        sort=_num(buf["sort"], "ترتیب"))
+        except ValueError as e:
+            await update.message.reply_text(f"⚠️ {e}")
+            return True
+        await update.message.reply_text("✅ دکمه به‌روزرسانی شد.")
+        return True
+
+    if kind == "adm_text_edit":
+        clear_state(context)
+        admin_service.set_message_text(state["key"], text)
+        await update.message.reply_text("✅ متن ربات به‌روزرسانی شد.")
+        return True
+
+    if kind == "adm_broadcast":
+        clear_state(context)
+        audience = state.get("audience") or "all"
+        tg_ids = admin_service.audience_tg_ids(audience)
+        nid = admin_service.create_notification({"kind": audience}, text, tg_id)
+        sent = fail = 0
+        for i, uid_tg in enumerate(tg_ids):
+            try:
+                await context.bot.send_message(chat_id=uid_tg, text=text)
+                sent += 1
+            except Exception:  # noqa: BLE001
+                fail += 1
+            if i and i % 100 == 0:
+                await asyncio.sleep(0.3)
+        admin_service.finish_notification(nid, sent, fail)
+        await update.message.reply_text(
+            f"📣 پیام همگانی ارسال شد.\n✅ موفق: {sent}\n❌ ناموفق: {fail}")
+        return True
+
+    if kind == "adm_expense_new":
+        steps = [("category", ""), ("amount", "💰 مبلغ هزینه (ریال) را ارسال کنید:"),
+                 ("note", "📝 توضیح کوتاه را ارسال کنید («-» یعنی بدون توضیح):")]
+        buf = await _finish_step(update, context, steps, state, text, None)
+        if buf is None:
+            return True
+        try:
+            admin_service.add_expense(buf["category"],
+                                      _num(buf["amount"], "مبلغ هزینه"),
+                                      "" if buf["note"].strip() == "-" else buf["note"],
+                                      tg_id)
+        except ValueError as e:
+            await update.message.reply_text(f"⚠️ {e}")
+            return True
+        await update.message.reply_text("✅ هزینه ثبت شد.")
+        return True
+
+    if kind == "adm_set_card":
+        clear_state(context)
+        field = state["field"]
+        if field in ("card_number", "card_holder", "card_note"):
+            admin_service.set_setting(field, text.strip())
+            await update.message.reply_text(
+                "✅ تنظیم ذخیره شد. توجه: اطلاعات کارت هنگام نمایش به کاربر از DB خوانده می‌شود؛ "
+                "در صورت استفاده از .env فایل را هم به‌روز نگه دارید.")
+        return True
+
+    return False

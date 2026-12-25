@@ -1,0 +1,124 @@
+"""ورودی اصلی ربات تلگرام — روتر بین هندلرهای کاربر و مدیر.
+
+جریان‌ها:
+- کاربر: خرید/تمدید (کیف پول و کارت‌به‌کارت)، شارژ کیف پول، اکانت تست،
+  اکانت‌های من (کانفیگ/تعلیق/اضافی/انتقال سرور)، آموزش اتصال، تیکت، Claim، نماینده.
+- مدیر: پنل کامل (محصول، سرور با پورت API/API-SSL، کاربر و اتصال همزمان،
+  سفارش، رسید، نماینده، کوپن، تیکت، آموزش، متن/دکمه پویا، پیام همگانی،
+  گزارش/Excel، مانیتورینگ، تعمیرات، بکاپ رمزنگاری‌شده، هزینه‌ها).
+
+فراخوانی‌های MikroTik با asyncio.to_thread اجرا می‌شوند تا Event Loop بلاک نشود.
+"""
+from __future__ import annotations
+from sqlalchemy import select
+from telegram import Update
+from telegram.ext import (
+    Application, CallbackQueryHandler, CommandHandler, ContextTypes,
+    MessageHandler, filters,
+)
+
+from app.config import settings
+from app.database import SessionLocal
+from app.models import Admin, Order, PaymentReceipt, User
+from app.bot import admin_handlers, common, user_handlers
+from app.bot.common import build_ovpn_config, get_or_create_user  # re-export (تست‌ها/سازگاری)
+from app.bot.i18n import PAYMENT_RECEIPT_SENT
+from app.scheduler.jobs import send_expiry_reminders, start_scheduler
+
+__all__ = ["build_application", "build_ovpn_config", "get_or_create_user", "main"]
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = get_or_create_user(update)
+    if user.status == "blocked":
+        await update.message.reply_text("⛔ حساب کاربری شما مسدود است.")
+        return
+    await user_handlers.show_main(update, user.telegram_id)
+
+
+async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    data = q.data or ""
+    tg_id = q.from_user.id
+    if data == "admin" or data == "adm_receipts" or data.startswith(("adm:", "receipt:")):
+        await admin_handlers.handle_callback(update, context, data, tg_id)
+    else:
+        await user_handlers.handle_callback(update, context, data, tg_id)
+
+
+async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    state = common.get_state(context)
+    if not state or not update.message or not update.message.text:
+        return
+    text = update.message.text
+    kind = state.get("kind") or ""
+    if kind.startswith("adm_"):
+        await admin_handlers.handle_text(update, context, state, text)
+    else:
+        await user_handlers.handle_text(update, context, state, text)
+
+
+async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """دریافت تصویر رسید کارت‌به‌کارت و اطلاع به مدیران."""
+    if not update.message or not update.message.photo:
+        return
+    tg_id = update.message.from_user.id
+    with SessionLocal() as db:
+        user = db.scalar(common.stmt_user(tg_id))
+        if not user:
+            return
+        order = db.query(Order).filter(
+            Order.user_id == user.id, Order.status == "awaiting_receipt"
+        ).order_by(Order.created_at.desc()).first()
+        if not order:
+            await update.message.reply_text("⚠️ سفارش در انتظار رسیدی یافت نشد.")
+            return
+        db.add(PaymentReceipt(
+            order_id=order.id, user_id=user.id,
+            photo_file_id=update.message.photo[-1].file_id, status="pending"))
+        order.status = "reviewing"
+        db.commit()
+        order_id = order.id
+        admin_ids = list(settings.super_admin_ids)
+        admin_ids += list(db.scalars(select(Admin.telegram_id).where(
+            Admin.is_active.is_(True))).all())
+    await update.message.reply_text(PAYMENT_RECEIPT_SENT + f"\nشماره سفارش: {order_id}")
+    for aid in dict.fromkeys(admin_ids):
+        try:
+            await context.bot.send_message(
+                chat_id=aid,
+                text=f"🧾 رسید جدید برای سفارش #{order_id} ثبت شد.\n"
+                     "برای بررسی به پنل مدیریت ← رسیدهای در انتظار مراجعه کنید.")
+        except Exception:  # noqa: BLE001
+            continue
+
+
+async def _reminder_callback(context: ContextTypes.DEFAULT_TYPE):
+    await send_expiry_reminders(context.bot)
+
+
+def build_application() -> Application:
+    app = Application.builder().token(settings.telegram_bot_token).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(button))
+    app.add_handler(MessageHandler(filters.PHOTO, receipt_handler))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
+    if app.job_queue:
+        app.job_queue.run_repeating(_reminder_callback, interval=6 * 3600, first=60,
+                                    name="expiry_reminders")
+    return app
+
+
+def main():
+    if not settings.telegram_bot_token:
+        print("⚠️ TELEGRAM_BOT_TOKEN تنظیم نشده است. ربات اجرا نمی‌شود.")
+        return
+    app = build_application()
+    start_scheduler()
+    print("🤖 ربات در حال اجراست...")
+    app.run_polling(allowed_updates=["message", "callback_query"])
+
+
+if __name__ == "__main__":
+    main()

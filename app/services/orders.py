@@ -1,0 +1,266 @@
+"""مدیریت سفارش‌ها: جلوگیری از فروش مضاعف، ثبت مالکیت، اسنپ‌شات پورسانت."""
+from __future__ import annotations
+import hashlib
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+from sqlalchemy import select, func
+from app.database import SessionLocal
+from app.models import (
+    Order, Product, User, Seller, Commission, AuditLog, UserAccount,
+    Coupon, SystemSetting, WalletTransaction,
+)
+
+
+def _idempotency(user_id: int, product_id: int, fingerprint: str) -> str:
+    raw = f"{user_id}:{product_id}:{fingerprint}:{int(time.time() // 30)}"
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _aware_dt(dt):
+    if dt is not None and dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def create_order(
+    user_id: int,
+    product_id: int,
+    payment_method: str = "wallet",
+    fingerprint: str = "",
+    coupon_id: Optional[int] = None,
+    seller_id: Optional[int] = None,
+    idempotency_key: Optional[str] = None,
+    server_id: Optional[int] = None,
+    account_id: Optional[int] = None,
+    coupon_code: Optional[str] = None,
+) -> Order:
+    """ایجاد سفارش با جلوگیری از ثبت تکراری (فروش مضاعف).
+
+    - idempotency_key یکتا است؛ تلاش مجدد با کلید یکسان سفارش قبلی را برمی‌گرداند.
+    - اطلاعات فروشنده و معرف در زمان سفارش ثبت می‌شود (پایدار در تمدیدها).
+    - نرخ پورسانت به‌صورت Snapshot ذخیره می‌شود.
+    """
+    key = idempotency_key or _idempotency(user_id, product_id, fingerprint)
+
+    with SessionLocal() as db:
+        existing = db.scalar(select(Order).where(Order.idempotency_key == key))
+        if existing:
+            return existing  # جلوگیری از سفارش تکراری
+
+        product = db.get(Product, product_id)
+        if not product or not product.is_active:
+            raise ValueError("محصول نامعتبر یا غیرفعال است")
+
+        amount = product.price
+        discount = 0
+        resolved_coupon_id = coupon_id
+        if coupon_code:
+            cp = db.scalar(select(Coupon).where(
+                Coupon.code == coupon_code.strip().upper()))
+            if not cp or not cp.active:
+                raise ValueError("کد تخفیف نامعتبر است")
+            if cp.expires_at and _aware_dt(cp.expires_at) <= datetime.now(timezone.utc):
+                raise ValueError("کد تخفیف منقضی شده است")
+            if cp.max_uses and (cp.used or 0) >= cp.max_uses:
+                raise ValueError("ظرفیت کد تخفیف تکمیل شده است")
+            if amount < (cp.min_amount or 0):
+                raise ValueError("حداقل مبلغ استفاده از کد تخفیف رعایت نشده است")
+            discount = int(amount * cp.percent / 100) if cp.percent else int(cp.fixed or 0)
+            discount = min(discount, amount)
+            amount -= discount
+            resolved_coupon_id = cp.id
+
+        # تعیین فروشنده (اولویت: پارامتر صریح، سپس معرف)
+        referrer_id = db.scalar(select(User.referrer_id).where(User.id == user_id))
+        if seller_id is None and referrer_id:
+            seller = db.scalar(select(Seller).where(
+                Seller.telegram_id == db.scalar(
+                    select(User.telegram_id).where(User.id == referrer_id)
+                )
+            ))
+            seller_id = seller.id if seller else None
+
+        # اسنپ‌شات پورسانت
+        snapshot = {
+            "product_commission_rate": product.commission_rate,
+            "seller_id": seller_id,
+            "referrer_id": referrer_id,
+            "original_price": product.price,
+            "discount": discount,
+            "coupon_code": coupon_code,
+        }
+
+        order = Order(
+            user_id=user_id,
+            product_id=product_id,
+            account_id=account_id,
+            server_id=server_id,
+            amount=amount,
+            payment_method=payment_method,
+            status="pending" if payment_method == "wallet" else "awaiting_receipt",
+            seller_id=seller_id,
+            referrer_id=referrer_id,
+            coupon_id=resolved_coupon_id,
+            commission_snapshot=snapshot,
+            idempotency_key=key,
+        )
+        db.add(order)
+        db.flush()
+
+        # ثبت پورسانت (Snapshot - غیرقابل تغییر بعدی)
+        _record_commissions(db, order, product)
+
+        db.add(AuditLog(
+            actor_type="user", actor_id=user_id, action="order_create",
+            entity="order", entity_id=order.id,
+            detail={"product": product.name, "amount": amount, "method": payment_method},
+        ))
+        db.commit()
+        db.refresh(order)
+        return order
+
+
+def create_wallet_charge_order(user_id: int, amount: int) -> Order:
+    """سفارش شارژ کیف پول با کارت‌به‌کارت (بدون محصول؛ فقط برای رسید و تأیید مدیر)."""
+    if amount <= 0:
+        raise ValueError("مبلغ نامعتبر است")
+    with SessionLocal() as db:
+        order = Order(
+            user_id=user_id, product_id=None, amount=amount,
+            payment_method="card", status="awaiting_receipt",
+            commission_snapshot={},
+        )
+        db.add(order)
+        db.flush()
+        db.add(AuditLog(
+            actor_type="user", actor_id=user_id, action="wallet_charge_request",
+            entity="order", entity_id=order.id, detail={"amount": amount},
+        ))
+        db.commit()
+        db.refresh(order)
+        return order
+
+
+def _record_commissions(db, order: Order, product: Product) -> None:
+    snap = order.commission_snapshot or {}
+    # پورسانت فروشنده
+    if snap.get("seller_id"):
+        seller = db.get(Seller, snap["seller_id"])
+        rate = seller.commission_rate if seller else 0.0
+        if rate > 0:
+            db.add(Commission(
+                order_id=order.id, beneficiary_seller_id=seller.id,
+                type="seller", rate=rate,
+                amount=int(order.amount * rate / 100),
+                status="pending",
+            ))
+    # پورسانت معرف (کاربر)
+    referral_on = db.scalar(select(SystemSetting.value).where(
+        SystemSetting.key == "referral_enabled"))
+    if referral_on != "false" and snap.get("referrer_id") and product.commission_rate > 0:
+        db.add(Commission(
+            order_id=order.id, beneficiary_user_id=snap["referrer_id"],
+            type="referrer", rate=product.commission_rate,
+            amount=int(order.amount * product.commission_rate / 100),
+            status="pending",
+        ))
+
+
+def mark_paid(order_id: int, paid_by: Optional[int] = None) -> Order:
+    """ثبت پرداخت قطعی + افزایش مصرف کوپن + بروزرسانی آمار + تسویه پورسانت."""
+    with SessionLocal() as db:
+        order = db.get(Order, order_id)
+        if not order:
+            raise ValueError("سفارش یافت نشد")
+        if order.status == "paid":
+            db.expunge(order)
+            return order
+        order.status = "paid"
+        order.paid_at = datetime.now(timezone.utc)
+        if order.coupon_id:
+            cp = db.get(Coupon, order.coupon_id)
+            if cp:
+                cp.used = (cp.used or 0) + 1
+        user = db.get(User, order.user_id)
+        if user:
+            user.total_purchases += order.amount
+        if order.seller_id:
+            seller = db.get(Seller, order.seller_id)
+            if seller:
+                seller.total_sales += order.amount
+                seller.customer_count = db.scalar(
+                    select(func.count(User.id)).where(User.referrer_id.in_(
+                        select(User.id).where(User.telegram_id == seller.telegram_id)
+                    ))
+                ) or seller.customer_count
+        db.add(AuditLog(
+            actor_type="system", actor_id=paid_by, action="order_paid",
+            entity="order", entity_id=order.id,
+            detail={"method": order.payment_method},
+        ))
+        db.commit()
+        db.refresh(order)
+        db.expunge(order)
+    settle_commissions(order_id)
+    return order
+
+
+def settle_commissions(order_id: int) -> None:
+    """تسویه پورسانت‌های pending سفارش پرداخت‌شده (Idempotent).
+
+    معرف (کاربر): واریز به کیف پول دفترکل با ref_type=commission.
+    فروشنده: افزایش موجودی پورسانت در همان تراکنشی که رکورد paid می‌شود.
+    """
+    from app.services.wallet import credit as wallet_credit
+
+    with SessionLocal() as db:
+        pending = db.scalars(select(Commission).where(
+            Commission.order_id == order_id, Commission.status == "pending")).all()
+        items = [(c.id, c.beneficiary_user_id, c.beneficiary_seller_id,
+                  int(c.amount)) for c in pending]
+    if not items:
+        return
+    for _cid, uid, _sid, amount in items:
+        if uid and amount > 0:
+            with SessionLocal() as db:
+                already = db.scalar(select(WalletTransaction.id).where(
+                    WalletTransaction.user_id == uid,
+                    WalletTransaction.type == "credit",
+                    WalletTransaction.ref_type == "commission",
+                    WalletTransaction.ref_id == order_id))
+            if not already:
+                wallet_credit(uid, amount, "commission", order_id,
+                              note="پورسانت معرفی دوست")
+    with SessionLocal() as db:
+        for cid, uid, sid, amount in items:
+            c = db.get(Commission, cid)
+            if not c or c.status != "pending":
+                continue
+            if sid and amount > 0:
+                seller = db.get(Seller, sid)
+                if seller:
+                    seller.wallet_balance = (seller.wallet_balance or 0) + amount
+            c.status = "paid"
+            db.add(AuditLog(
+                actor_type="system", action="commission_settled",
+                entity="order", entity_id=order_id,
+                detail={"commission_id": cid, "user_id": uid,
+                        "seller_id": sid, "amount": amount}))
+        db.commit()
+
+
+def archive_old_orders(days_old: int = 90) -> int:
+    """آرشیو سفارش‌های قدیمی نهایی (حذف نمی‌شوند؛ سوابق مالی حفظ می‌شود)."""
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days_old)
+    with SessionLocal() as db:
+        rows = db.scalars(select(Order).where(
+            Order.archived.is_(False),
+            Order.created_at < cutoff,
+            Order.status.in_(["paid", "rejected", "canceled", "completed"]),
+        )).all()
+        for o in rows:
+            o.archived = True
+        db.commit()
+        return len(rows)

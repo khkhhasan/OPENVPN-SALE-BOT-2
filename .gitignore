@@ -1,0 +1,22 @@
+# رازها و داده‌های محلی — هرگز منتشر نشوند
+.env
+data/
+*.db
+*.db-journal
+*.enc
+
+# پایتون
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# سیستم‌عامل و ادیتور
+.DS_Store
+.idea/
+.vscode/
+
+# آرشیوهای محلی
+*.zip
+*.tar.gz

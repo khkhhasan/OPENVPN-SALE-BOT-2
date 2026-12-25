@@ -1,0 +1,95 @@
+"""سازنده دکمه‌های شیشه‌ای (Inline Keyboard) راست‌چین."""
+from __future__ import annotations
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+
+def menu(buttons: list[list[tuple[str, str]]], back: str | None = None) -> InlineKeyboardMarkup:
+    """buttons: لیست ردیف‌ها؛ هر ردیف لیستی از (متن، callback_data)."""
+    kb = []
+    for row in buttons:
+        kb.append([InlineKeyboardButton(text, callback_data=data) for text, data in row])
+    if back:
+        kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data=back)])
+    return InlineKeyboardMarkup(kb)
+
+
+def list_keyboard(items: list[tuple[str, str]], back: str | None = None,
+                  cols: int = 1) -> InlineKeyboardMarkup:
+    """لیست تخت از (متن، callback) با ستون‌بندی دلخواه."""
+    rows = []
+    for i in range(0, len(items), max(1, cols)):
+        rows.append(items[i:i + max(1, cols)])
+    return menu(rows, back)
+
+
+def two_col(items: list[tuple[str, str]], back: str | None = None) -> InlineKeyboardMarkup:
+    return list_keyboard(items, back, cols=2)
+
+
+def dynamic_menu(buttons, is_admin: bool = False,
+                 is_seller: bool = False) -> InlineKeyboardMarkup:
+    """ساخت منوی اصلی پویا از جدول BotButton با فیلتر سطح دسترسی."""
+    visible = []
+    for b in buttons:
+        scope = getattr(b, "role_scope", "all") or "all"
+        if scope == "admin" and not is_admin:
+            continue
+        if scope == "seller" and not is_seller:
+            continue
+        visible.append(b)
+    kb: list[list[InlineKeyboardButton]] = []
+    row: list[InlineKeyboardButton] = []
+    for b in visible:
+        label = getattr(b, "label", "")
+        url = getattr(b, "url", None)
+        action = getattr(b, "action", "") or ""
+        if url:
+            btn = InlineKeyboardButton(label, url=url)
+        elif action.startswith(("http://", "https://")):
+            btn = InlineKeyboardButton(label, url=action)
+        else:
+            btn = InlineKeyboardButton(label, callback_data=action)
+        row.append(btn)
+        if len(row) == 2:
+            kb.append(row)
+            row = []
+    if row:
+        kb.append(row)
+    return InlineKeyboardMarkup(kb)
+
+
+def main_menu(is_admin: bool = False, is_seller: bool = False) -> InlineKeyboardMarkup:
+    """منویFallback در صورت خالی بودن جدول دکمه‌ها."""
+    rows = [
+        [("🛒 خرید سرویس", "buy"), ("🔄 تمدید", "renew")],
+        [("👤 اکانت‌های من", "accounts"), ("💳 کیف پول", "wallet")],
+        [("🎁 دعوت دوستان", "referral"), ("🎁 اکانت تست", "test")],
+        [("📘 آموزش اتصال", "tutorials"), ("🎫 پشتیبانی", "support")],
+        [("🔑 ثبت اکانت قبلی", "claim"), ("📘 راهنما", "help")],
+    ]
+    if is_seller:
+        rows.append([("🏪 پنل نماینده", "seller")])
+    if is_admin:
+        rows.append([("🛠 پنل مدیریت", "admin")])
+    return menu(rows)
+
+
+def product_list(products: list, back: str = "main") -> InlineKeyboardMarkup:
+    rows = [[(f"{p.name} — {p.price:,} {p.duration_days}روز", f"buy:{p.id}")] for p in products]
+    return menu(rows, back)
+
+
+def server_list(servers: list, back: str = "buy") -> InlineKeyboardMarkup:
+    rows = [[(f"{s['name']} ({s['location']})", f"server:{s['id']}")] for s in servers]
+    return menu(rows, back)
+
+
+def confirm(amount: int = 0, ok: str = "x", back: str = "buy") -> InlineKeyboardMarkup:
+    return menu([
+        [("💳 پرداخت از کیف پول", "pay_wallet"), ("🏦 کارت به کارت", "pay_card")],
+        [("🎟 کد تخفیف دارم", "coupon")],
+    ], back)
+
+
+def back_only(back: str) -> InlineKeyboardMarkup:
+    return menu([], back)

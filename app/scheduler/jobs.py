@@ -1,0 +1,212 @@
+"""وظایف زمان‌بندی‌شده: بررسی انقضا، همگام‌سازی مصرف، بکاپ، یادآوری.
+
+- کارهای پس‌زمینه (DB/MikroTik/Backup) با APScheduler مستقل اجرا می‌شوند.
+- یادآوری تلگرام به‌صورت async و با JobQueue خودِ python-telegram-bot
+  اجرا می‌شود (تابع send_expiry_reminders را bot/main ثبت می‌کند) تا
+  قانون Thread/Event-Loop ربات نقض نشود.
+"""
+from __future__ import annotations
+import os
+import subprocess
+from pathlib import Path
+from datetime import datetime, timezone, timedelta
+
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+from sqlalchemy import select
+
+from app.database import SessionLocal
+from app.models import UserAccount, User, AuditLog, Backup
+from app.mikrotik import user_manager as um
+from app.mikrotik.client import MikroTikClientError
+from app.config import settings
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(dt):
+    """SQLite دیتایم naive برمی‌گرداند (ذخیره‌شده به‌صورت UTC)."""
+    if dt is not None and dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def check_expiry_job():
+    """غیرفعال‌سازی اکانت‌های منقضی‌شده روی میکروتیک."""
+    now = _now()
+    with SessionLocal() as db:
+        actives = db.query(UserAccount).filter(
+            UserAccount.status == "active",
+            UserAccount.expires_at.isnot(None),
+        ).all()
+        # مقایسه در پایتون (سازگار با SQLite که دیتایم naive ذخیره می‌کند)
+        targets = [(a.id, a.server_id, a.username) for a in actives
+                   if _aware(a.expires_at) < now]
+    for acc_id, server_id, username in targets:
+        try:
+            um.disable_user(server_id, username)
+        except MikroTikClientError:
+            pass
+        with SessionLocal() as db:
+            acc = db.get(UserAccount, acc_id)
+            if acc:
+                acc.status = "expired"
+                db.add(AuditLog(actor_type="system", action="account_expired",
+                                entity="user_account", entity_id=acc.id))
+                db.commit()
+
+
+def sync_usage_job():
+    """همگام‌سازی مصرف واقعی از میکروتیک به دیتابیس؛ قطع در صورت اتمام حجم."""
+    with SessionLocal() as db:
+        active = [(a.id, a.server_id, a.username, a.volume_limit_bytes)
+                  for a in db.query(UserAccount).filter(
+                      UserAccount.status == "active").all()]
+    for acc_id, server_id, username, limit in active:
+        stats = um.get_user_stats(server_id, username)
+        if not stats:
+            continue
+        dl = int(stats.get("total-download", 0) or 0)
+        ul = int(stats.get("total-upload", 0) or 0)
+        used = dl + ul
+        with SessionLocal() as db:
+            acc = db.get(UserAccount, acc_id)
+            if not acc:
+                continue
+            acc.volume_used_bytes = used
+            if limit and used >= limit:
+                try:
+                    um.disable_user(server_id, username)
+                except MikroTikClientError:
+                    pass
+                acc.status = "suspended"
+                db.add(AuditLog(actor_type="system", action="account_volume_exhausted",
+                                entity="user_account", entity_id=acc.id,
+                                detail={"used": used, "limit": limit}))
+            db.commit()
+
+
+def backup_job():
+    """بکاپ روزانه رمزنگاری‌شده دیتابیس (Fernet با ENCRYPTION_KEY).
+
+    بازیابی: اسکریپت scripts/restore_backup.py فایل .enc را رمزگشایی می‌کند.
+    """
+    from app.security.crypto import encrypt_bytes
+
+    backup_dir = settings.data_dir / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    ts = _now().strftime("%Y%m%d_%H%M%S")
+    url = settings.database_url
+    status, size, filename = "ok", 0, f"backup_{ts}"
+    try:
+        if url.startswith("sqlite"):
+            src = Path(url.replace("sqlite:///", ""))
+            raw = src.read_bytes()
+            suffix = ".db.enc"
+        else:
+            raw = subprocess.run(["pg_dump", url], capture_output=True,
+                                 check=True, env={**os.environ}).stdout
+            suffix = ".sql.enc"
+        enc = encrypt_bytes(raw)
+        dst = backup_dir / f"backup_{ts}{suffix}"
+        dst.write_bytes(enc)
+        filename = dst.name
+        size = len(enc)
+    except Exception as e:  # noqa: BLE001
+        status = f"error: {e}"
+    with SessionLocal() as db:
+        db.add(Backup(filename=filename, created_at=_now(),
+                      status=status, size_bytes=size,
+                      is_encrypted=(status == "ok"), path=str(backup_dir)))
+        db.commit()
+    try:
+        files = sorted(backup_dir.glob("backup_*"), key=lambda x: x.stat().st_mtime)
+        for old in files[: max(0, len(files) - settings.backup_retention)]:
+            old.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def send_expiry_reminders(bot):
+    """یادآوری نزدیک‌شدن به انقضا (async؛ توسط JobQueue ربات فراخوانی می‌شود)."""
+    now = _now()
+    soon = now + timedelta(days=3)
+    with SessionLocal() as db:
+        rows = db.execute(
+            select(UserAccount, User.telegram_id)
+            .join(User, User.id == UserAccount.user_id)
+            .where(UserAccount.status == "active",
+                   UserAccount.expires_at.isnot(None))
+        ).all()
+        targets = [(tg, a.username, _aware(a.expires_at)) for a, tg in rows
+                   if now <= _aware(a.expires_at) <= soon]
+    for tg, username, expires_at in targets:
+        try:
+            await bot.send_message(
+                chat_id=tg,
+                text=(f"⏰ سرویس {username} تا تاریخ "
+                      f"{expires_at.strftime('%Y-%m-%d')} منقضی می‌شود.\n"
+                      "برای تمدید از منوی «تمدید سرویس» استفاده کنید."),
+            )
+        except Exception:  # noqa: BLE001 - کاربر ربات را بلاک کرده و... 
+            continue
+
+
+def auto_renew_job():
+    """تمدید خودکار اکانت‌های نزدیک انقضا برای کاربران دارای auto_renew (با موجودی کافی)."""
+    from app.models import Product, SystemSetting
+    from app.services import orders as orders_svc, provisioning as prov
+    from app.services.wallet import debit, get_balance
+
+    with SessionLocal() as db:
+        enabled = db.scalar(select(SystemSetting.value).where(
+            SystemSetting.key == "auto_renew"))
+        if enabled != "true":
+            return
+        now = _now()
+        horizon = now + timedelta(days=1)
+        floor = now - timedelta(days=7)
+        rows = db.query(UserAccount).filter(
+            UserAccount.user_id.isnot(None), UserAccount.status == "active",
+            UserAccount.expires_at.isnot(None),
+            UserAccount.product_id.isnot(None)).all()
+        targets = []
+        for a in rows:
+            exp = _aware(a.expires_at)
+            if not (floor <= exp <= horizon):
+                continue
+            u = db.get(User, a.user_id)
+            if u and u.auto_renew:
+                targets.append((a.id, a.user_id, a.product_id, a.server_id, exp))
+    for acc_id, user_id, product_id, server_id, exp in targets:
+        try:
+            with SessionLocal() as db:
+                product = db.get(Product, product_id)
+                price = product.price if product else 0
+            if not price or get_balance(user_id) < price:
+                continue
+            key = f"autorenew-{acc_id}-{int(exp.timestamp())}"
+            order = orders_svc.create_order(
+                user_id, product_id, "wallet", fingerprint=f"autorenew:{acc_id}",
+                idempotency_key=key, server_id=server_id, account_id=acc_id)
+            if order.status != "paid":
+                debit(user_id, order.amount, "order", order.id)
+                orders_svc.mark_paid(order.id)
+            prov.provision_order(order.id)
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def start_scheduler():
+    """زمان‌بند پس‌زمینه (بدون وابستگی به ایونت‌لوپ ربات)."""
+    sched = BackgroundScheduler()
+    sched.add_job(check_expiry_job, IntervalTrigger(minutes=10), id="expiry")
+    sched.add_job(sync_usage_job, IntervalTrigger(minutes=15), id="sync")
+    sched.add_job(auto_renew_job, IntervalTrigger(hours=1), id="autorenew")
+    h, m = (settings.backup_time.split(":") + ["0", "0"])[:2]
+    sched.add_job(backup_job, CronTrigger(hour=int(h), minute=int(m)), id="backup")
+    sched.start()
+    return sched
