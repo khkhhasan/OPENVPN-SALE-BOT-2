@@ -613,6 +613,7 @@ async def _show_settings_admin(update: Update, tg_id: int):
     auto = admin_service.get_setting("auto_renew", "false")
     ref = admin_service.get_setting("referral_enabled", "true")
     _defovpn = admin_service.get_default_ovpn_file()
+    _chan = admin_service.get_setting("channel_url", "") or "—"
     _rw = admin_service.get_setting("referral_reward_percent", "5")
     _dc = admin_service.get_setting("referral_discount_percent", "0")
     text = ("⚙️ تنظیمات سیستم\n\n"
@@ -621,7 +622,8 @@ async def _show_settings_admin(update: Update, tg_id: int):
             f"🎁 سیستم معرفی: {await _fa_bool(ref)}\n"
             f"💰 پاداش معرف (از مبلغ پرداختی خریدار): {_rw}٪\n"
             f"🏷 تخفیف خریدارِ دارای معرف: {_dc}٪\n\n"
-            f"📎 فایل خام کانفیگ پیش‌فرض: {_defovpn['file_name'] if _defovpn else '—'}\n\n"
+            f"📎 فایل خام کانفیگ پیش‌فرض: {_defovpn['file_name'] if _defovpn else '—'}\n"
+            f"📣 کانال اطلاع‌رسانی: {_chan}\n\n"
             f"💳 کارت: {settings.card_number or '—'}\n👤 صاحب حساب: {settings.card_holder or '—'}")
     rows = [
         [("🔧 تعمیرات", "adm:settoggle:maintenance_mode")],
@@ -636,6 +638,7 @@ async def _show_settings_admin(update: Update, tg_id: int):
     ]
     if _defovpn:
         rows.append([("🗑 حذف فایل خام پیش‌فرض", "adm:setovpndel")])
+    rows.append([("📣 لینک کانال اطلاع‌رسانی", "adm:setcard:channel_url")])
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "admin"))
 
 
@@ -1184,6 +1187,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         set_state(context, "adm_set_card", field=field)
         _hint = " (درصد بین ۰ تا ۱۰۰)" if field.startswith("referral_") and field.endswith("_percent") else ""
+        if field == "channel_url":
+            _hint = "\n(لینک کامل مثل https://t.me/... یا @نام_کانال؛ برای حذف نمایش دکمه «-» بفرستید)"
         await safe_edit(q, f"مقدار جدید را ارسال کنید{_hint}:", reply_markup=back_only("adm:settings"))
     elif route == "setovpn":
         if await _deny(update, tg_id, "settings"):
@@ -1729,6 +1734,24 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             admin_service.set_setting(field, f"{_v:g}")
             await update.message.reply_text("✅ تنظیم معرف ذخیره شد و از خریدهای بعدی اعمال می‌شود.",
                                             reply_markup=back_only("adm:settings"))
+        elif field == "channel_url":
+            _v = text.strip()
+            if _v == "-":
+                admin_service.set_setting("channel_url", "")
+                await update.message.reply_text("✅ دکمه کانال از صفحه ورود اول حذف شد.",
+                                                reply_markup=back_only("adm:settings"))
+                return True
+            if _v.startswith("@"):
+                _v = "https://t.me/" + _v[1:].strip()
+            if not _v.startswith(("https://", "http://", "tg://")):
+                await update.message.reply_text(
+                    "⚠️ لینک معتبر نیست؛ لینک کامل کانال (https://t.me/...) یا @نام_کانال بفرستید.",
+                    reply_markup=back_only("adm:settings"))
+                return True
+            admin_service.set_setting("channel_url", _v)
+            await update.message.reply_text(
+                "✅ لینک کانال ذخیره شد و دکمه عضویت در صفحه ورود اول کاربران نمایش داده می‌شود.",
+                reply_markup=back_only("adm:settings"))
         elif field in ("card_number", "card_holder", "card_note"):
             admin_service.set_setting(field, text.strip())
             await update.message.reply_text(

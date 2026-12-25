@@ -29,6 +29,11 @@ def referral_enabled() -> bool:
     return _setting(ENABLED_KEY, "true") != "false"
 
 
+def channel_url() -> str:
+    """لینک کانال اطلاع‌رسانی (از تنظیمات پنل مدیریت؛ خالی = نمایش ندادن دکمه)."""
+    return (_setting("channel_url", "") or "").strip()
+
+
 def reward_percent() -> float:
     """درصد پاداش معرف از مبلغ پرداختی خریدار (سراسری)."""
     if not referral_enabled():

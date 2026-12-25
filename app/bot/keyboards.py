@@ -115,13 +115,17 @@ def confirm(amount: int = 0, ok: str = "x", back: str = "buy") -> InlineKeyboard
     ], back)
 
 
-def referral_prompt_keyboard() -> InlineKeyboardMarkup:
-    """سؤال «معرف داری؟» هنگام اولین ورود کاربر (نسخه 1.2)."""
-    return InlineKeyboardMarkup([
+def referral_prompt_keyboard(channel_url: str | None = None) -> InlineKeyboardMarkup:
+    """سؤال «معرف داری؟» هنگام اولین ورود کاربر (نسخه 1.2) + دکمه کانال (نسخه 1.2.5)."""
+    rows = [
         [InlineKeyboardButton("✅ بله، معرف دارم", callback_data="ref:yes")],
         [InlineKeyboardButton("❌ نه، معرف ندارم", callback_data="ref:no")],
         [InlineKeyboardButton("⏳ بعداً", callback_data="ref:later")],
-    ])
+    ]
+    if channel_url:
+        rows.append([InlineKeyboardButton(
+            "📣 لطفاً در کانال زیر برای اطلاع‌رسانی‌های آتی عضو شوید", url=channel_url)])
+    return InlineKeyboardMarkup(rows)
 
 
 def back_only(back: str) -> InlineKeyboardMarkup:

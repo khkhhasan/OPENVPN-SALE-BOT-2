@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.2.4 است", APP_VERSION == "1.2.4")
+check("نسخه ربات 1.2.5 است", APP_VERSION == "1.2.5")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.4" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.5" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.2.4" in str(_q.edit_message_text.call_args.args[0]))
+      "1.2.5" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -873,5 +873,42 @@ _def2 = admin_service.get_default_ovpn_file()
 check("آپلود از مسیر تنظیمات، فایل پیش‌فرض را ذخیره می‌کند",
       _def2 is not None and _def2["file_name"] == "rawdef2.ovpn" and b"CERT2" in _def2["data"])
 admin_service.clear_default_ovpn_file()
+
+
+print("== دکمه کانال اطلاع‌رسانی در ورود اول (نسخه 1.2.5) ==")
+from app.bot.keyboards import referral_prompt_keyboard as _ref_kb
+_kb = _ref_kb("https://t.me/mychannel")
+_urls = [b.url for row in _kb.inline_keyboard for b in row if b.url]
+_cbs_rk = [b.callback_data for row in _kb.inline_keyboard for b in row if b.callback_data]
+check("دکمه کانال با لینک در صفحه ورود اول قرار گرفت",
+      _urls == ["https://t.me/mychannel"] and _cbs_rk == ["ref:yes", "ref:no", "ref:later"])
+check("بدون لینک کانال، دکمه‌ای اضافه نمی‌شود",
+      all(b.url is None for row in _ref_kb().inline_keyboard for b in row))
+admin_service.set_setting("channel_url", "https://t.me/mychannel")
+check("لینک کانال از تنظیمات خوانده می‌شود", referral_svc.channel_url() == "https://t.me/mychannel")
+_upd, _q = _fake_cb("x", tg=111)
+_asyncio.run(_usr_h.show_referral_prompt(_upd, 111))
+_pm = _q.edit_message_text.call_args.kwargs.get("reply_markup")
+check("پرامپت ورود اول دکمه عضویت در کانال را نشان می‌دهد",
+      any(b.url == "https://t.me/mychannel" for row in _pm.inline_keyboard for b in row))
+_txt_upd = _NS(effective_user=_NS(id=111),
+               message=_NS(text="@MyChan99", reply_text=_AMock()))
+_ctx = _NS(user_data={"state": {"kind": "adm_set_card", "field": "channel_url"}}, bot=_AMock())
+_asyncio.run(_adm_h.handle_text(_txt_upd, _ctx, _ctx.user_data["state"], "@MyChan99"))
+check("مدیر می‌تواند لینک کانال را از تنظیمات عوض کند (@نام کانال)",
+      admin_service.get_setting("channel_url") == "https://t.me/MyChan99")
+_txt_upd2 = _NS(effective_user=_NS(id=111),
+                message=_NS(text="not-a-link", reply_text=_AMock()))
+_ctx2 = _NS(user_data={"state": {"kind": "adm_set_card", "field": "channel_url"}}, bot=_AMock())
+_asyncio.run(_adm_h.handle_text(_txt_upd2, _ctx2, _ctx2.user_data["state"], "not-a-link"))
+check("لینک نامعتبر رد می‌شود و قبلی می‌ماند",
+      admin_service.get_setting("channel_url") == "https://t.me/MyChan99"
+      and "⚠️" in str(_txt_upd2.message.reply_text.call_args.args[0]))
+_txt_upd3 = _NS(effective_user=_NS(id=111),
+                message=_NS(text="-", reply_text=_AMock()))
+_ctx3 = _NS(user_data={"state": {"kind": "adm_set_card", "field": "channel_url"}}, bot=_AMock())
+_asyncio.run(_adm_h.handle_text(_txt_upd3, _ctx3, _ctx3.user_data["state"], "-"))
+check("با «-» دکمه کانال حذف می‌شود", referral_svc.channel_url() == "")
+admin_service.set_setting("channel_url", "")
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

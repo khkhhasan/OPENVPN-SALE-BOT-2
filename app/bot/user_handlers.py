@@ -64,7 +64,7 @@ async def show_referral_prompt(update: Update, tg_id: int):
             "🎁 آیا کسی شما را به این ربات معرفی کرده است؟\n"
             "اگر بله، دکمه «بله» را بزنید تا نام کاربری تلگرام یا شماره موبایل معرفتان را وارد کنید؛ "
             "معرف شما از هر خریدتان پاداش می‌گیرد و شما هم تخفیف می‌گیرید.")
-    kb = referral_prompt_keyboard()
+    kb = referral_prompt_keyboard(referral_svc.channel_url() or None)
     if update.callback_query:
         await safe_edit(update.callback_query, text, reply_markup=kb)
     elif update.message:
