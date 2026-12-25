@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.0 است", APP_VERSION == "1.3.0")
+check("نسخه ربات 1.3.1 است", APP_VERSION == "1.3.1")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.0" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.1" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.0" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.1" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -978,5 +978,39 @@ _asyncio.run(_common.safe_edit(_qry, "x"))
 _se_kb = _qry.edit_message_text.call_args.kwargs.get("reply_markup")
 check("safe_edit بدون کیبورد هم دکمه ناوبری می‌گذارد",
       _se_kb is not None and "main" in _markup_cbs(_se_kb))
+
+
+print("== جستجوی تقریبی کاربران با بخشی از نام (نسخه 1.3.1) ==")
+with SessionLocal() as db:
+    _su = User(telegram_id=777001, first_name="علی", last_name="رضایی",
+               username="AliReza99", phone_number="09121112233")
+    db.add(_su); db.flush()
+    db.add(UserAccount(user_id=_su.id, username="vpnpartial1",
+                       password_encrypted="", server_id=server_id, status="active"))
+    db.commit(); _su_id = _su.id
+def _found(q):
+    return any(r["id"] == _su_id for r in admin_service.search_users(q))
+check("جستجو با بخشی از نام فارسی نتیجه می‌دهد", _found("علی") and _found("رضا"))
+check("جستجو با نام کاربری ناقص و با @ نتیجه می‌دهد",
+      _found("alire") and _found("@AliReza"))
+check("جستجو با نام کامل بدون فاصله نتیجه می‌دهد", _found("علیرضا"))
+check("جستجو با بخشی از شماره موبایل و آیدی تلگرام نتیجه می‌دهد",
+      _found("0912111") and _found("77700"))
+check("جستجو با بخشی از یوزر OpenVPN نتیجه می‌دهد", _found("vpnpartial"))
+_txt_upd = _NS(effective_user=_NS(id=111),
+               message=_NS(text="zzznope99", reply_text=_AMock()))
+_ctx = _NS(user_data={"state": {"kind": "adm_search_user"}}, bot=_AMock())
+_asyncio.run(_adm_h.handle_text(_txt_upd, _ctx, _ctx.user_data["state"], "zzznope99"))
+_fb_kb = _txt_upd.message.reply_text.call_args.kwargs.get("reply_markup")
+check("نبود نتیجه: لیست کاربران برای انتخاب نشان داده می‌شود",
+      "پیدا نشد" in str(_txt_upd.message.reply_text.call_args.args[0])
+      and any(c.startswith("adm:user:") for c in _markup_cbs(_fb_kb)))
+_txt_upd = _NS(effective_user=_NS(id=111),
+               message=_NS(text="رضا", reply_text=_AMock()))
+_ctx = _NS(user_data={"state": {"kind": "adm_search_user"}}, bot=_AMock())
+_asyncio.run(_adm_h.handle_text(_txt_upd, _ctx, _ctx.user_data["state"], "رضا"))
+_rs_kb = _txt_upd.message.reply_text.call_args.kwargs.get("reply_markup")
+check("نتیجه جستجو به‌صورت دکمه قابل انتخاب است",
+      f"adm:user:{_su_id}" in _markup_cbs(_rs_kb))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

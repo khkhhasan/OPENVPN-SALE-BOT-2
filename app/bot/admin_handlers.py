@@ -1489,14 +1489,25 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         clear_state(context)
         results = admin_service.search_users(text)
         if not results:
-            await update.message.reply_text("⚠️ کاربری با این مشخصات یافت نشد.",
-                                            reply_markup=back_only("admin"))
+            # به‌جای بن‌بست، لیست کاربران اخیر را برای انتخاب نشان بده
+            recent = admin_service.list_users(1, 10)["items"]
+
+            def _lbl(u):
+                _nm = ((u["first_name"] or "") + (f" {u['last_name']}" if u["last_name"] else "")).strip() or "—"
+                _un = f"@{u['username']}" if u["username"] else "بدون آیدی"
+                return (f"👤 {_nm} ({_un}) — #{u['telegram_id']}", f"adm:user:{u['id']}")
+
+            await update.message.reply_text(
+                "⚠️ با این عبارت نتیجه‌ای پیدا نشد. بخشی از نام/نام کاربری/شماره را بزنید "
+                "یا از لیست زیر کاربر را انتخاب کنید:",
+                reply_markup=list_keyboard([_lbl(u) for u in recent], "adm:users"))
             return True
         items = [(f"👤 {r['first_name'] or ''} {r['last_name'] or ''} "
-                  f"(@{r['username'] or '—'} #{r['telegram_id']})",
+                  f"(@{r['username'] or '—'} #{r['telegram_id']})"
+                  + (f" ☎{r['phone_number']}" if r.get("phone_number") else ""),
                   f"adm:user:{r['id']}") for r in results]
-        await update.message.reply_text("👥 نتایج جستجو:",
-                                        reply_markup=list_keyboard(items, "admin"))
+        await update.message.reply_text(f"👥 نتایج جستجو ({len(results)} مورد):",
+                                        reply_markup=list_keyboard(items, "adm:users"))
         return True
 
     if kind == "adm_user_wallet1":

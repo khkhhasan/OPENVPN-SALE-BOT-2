@@ -450,35 +450,73 @@ def delete_server(server_id: int) -> bool:
 # ---------------------------------------------------------------------------
 # کاربران و اکانت‌ها (مدیریت)
 # ---------------------------------------------------------------------------
-def search_users(query: str) -> list[dict]:
-    q = (query or "").strip()
+def _search_norm(v) -> str:
+    """نرمال‌سازی برای جستجوی تقریبی نام فارسی/لاتین (ی/ك، نیم‌فاصله، اعراب)."""
+    import re as _re
+    s = str(v or "")
+    s = s.replace("@", " ").replace("\u200c", " ").replace("\u064a", "\u06cc") \
+         .replace("\u0643", "\u06a9").replace("\u0629", "\u0647")
+    s = _re.sub(r"[\u064b-\u0652\u0670]", "", s)
+    return " ".join(s.lower().split())
+
+
+def search_users(query: str, limit: int = 20) -> list[dict]:
+    """جستجوی تقریبی کاربر با بخشی از نام/نام خانوادگی/نام کاربری/شماره/یوزر OpenVPN.
+
+    لازم نیست نام کامل را بدانید: بخشی از نام (با یا بدون فاصله، با @ یا بی‌آن،
+    با حروف فارسی/عربی متفاوت) هم نتیجه می‌دهد؛ نتایج بر اساس میزان تطابق مرتب می‌شوند.
+    """
+    raw = (query or "").strip()
+    if not raw:
+        return []
+    _fa = str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")
+    q_digits = "".join(ch for ch in raw.translate(_fa) if ch.isdigit())
+    q_norm = _search_norm(raw)
+    q_nospace = q_norm.replace(" ", "")
     with SessionLocal() as db:
-        found: dict[int, User] = {}
-        if q.isdigit():
-            u = db.scalar(select(User).where(User.telegram_id == int(q)))
-            if u:
-                found[u.id] = u
-        for u in db.scalars(select(User).where(
-                User.username.ilike(f"%{q}%"))).all():
-            found[u.id] = u
-        for u in db.scalars(select(User).where(
-                User.first_name.ilike(f"%{q}%"))).all():
-            found[u.id] = u
-        for u in db.scalars(select(User).where(
-                User.last_name.ilike(f"%{q}%"))).all():
-            found[u.id] = u
-        # جستجو با نام کاربری OpenVPN
-        accs = db.scalars(select(UserAccount).where(
-            UserAccount.username == q)).all()
-        for a in accs:
-            if a.user_id:
-                u = db.get(User, a.user_id)
-                if u:
-                    found[u.id] = u
+        users = db.scalars(select(User)).all()
+        # نام‌های کاربری OpenVPN هر مالک (برای جستجو با بخشی از یوزر سرویس)
+        acc_names: dict[int, list[str]] = {}
+        for a in db.scalars(select(UserAccount).where(
+                UserAccount.user_id.is_not(None))).all():
+            acc_names.setdefault(a.user_id, []).append(str(a.username or ""))
+        scored = []
+        for u in users:
+            score = 0
+            uname = _search_norm(u.username)
+            full = _search_norm(f"{u.first_name or ''} {u.last_name or ''}")
+            if q_digits and str(u.telegram_id) == q_digits:
+                score = max(score, 100)
+            if q_norm and uname:
+                if uname == q_norm:
+                    score = max(score, 90)
+                elif uname.startswith(q_norm):
+                    score = max(score, 70)
+                elif q_norm in uname or (q_nospace and q_nospace in uname.replace(" ", "")):
+                    score = max(score, 50)
+            if q_norm and full:
+                if full.startswith(q_norm):
+                    score = max(score, 60)
+                elif q_norm in full or (q_nospace and q_nospace in full.replace(" ", "")):
+                    score = max(score, 45)
+            if q_digits and len(q_digits) >= 3 and u.phone_number:
+                _ph = "".join(ch for ch in str(u.phone_number).translate(_fa) if ch.isdigit())
+                if q_digits in _ph:
+                    score = max(score, 35)
+            if q_digits and len(q_digits) >= 3 and q_digits in str(u.telegram_id):
+                score = max(score, 30)
+            for _an in acc_names.get(u.id, []):
+                _an_n = _search_norm(_an)
+                if q_norm and _an_n and q_norm in _an_n:
+                    score = max(score, 55)
+                    break
+            if score:
+                scored.append((score, u))
+        scored.sort(key=lambda t: (t[0], t[1].joined_at or _now(), t[1].id), reverse=True)
         return [{"id": u.id, "telegram_id": u.telegram_id, "username": u.username,
                  "first_name": u.first_name, "last_name": u.last_name,
-                 "status": u.status} for u in found.values()]
-
+                 "phone_number": u.phone_number, "status": u.status}
+                for _sc, u in scored[:max(1, int(limit or 20))]]
 
 def _account_dict(db, a: UserAccount) -> dict:
     srv = db.get(MikroTikServer, a.server_id)
