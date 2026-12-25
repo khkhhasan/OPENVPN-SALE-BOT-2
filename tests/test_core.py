@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.2.0 است", APP_VERSION == "1.2.0")
+check("نسخه ربات 1.2.1 است", APP_VERSION == "1.2.1")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.0" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.1" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.2.0" in str(_q.edit_message_text.call_args.args[0]))
+      "1.2.1" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -699,5 +699,29 @@ check("پیام موفقیت ثبت معرف دکمه‌های ناوبری دا
       "✅" in str(_txt_upd.message.reply_text.call_args.args[0])
       and bool(_txt_upd.message.reply_text.call_args.kwargs.get("reply_markup")))
 
+
+
+print("== حذف محصول (نسخه 1.2.1) ==")
+_tmp_prod = admin_service.create_product({"name": "محصول حذفی", "price": 1000})
+check("حذف محصول بدون اکانت/سفارش انجام شد",
+      admin_service.delete_product(_tmp_prod.id) is True
+      and admin_service.get_product(_tmp_prod.id) is None)
+_del_guard = ""
+try:
+    admin_service.delete_product(_bound_prod.id)  # اکانت و سفارش دارد
+except ValueError as e:
+    _del_guard = str(e)
+check("حذف محصول دارای اکانت/سفارش رد می‌شود", "قابل حذف نیست" in _del_guard)
+_tmp_prod2 = admin_service.create_product({"name": "محصول حذفی ۲", "price": 1000})
+_upd, _q = _fake_cb(f"adm:proddel:{_tmp_prod2.id}")
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, f"adm:proddel:{_tmp_prod2.id}", 111))
+check("دکمه حذف محصول صفحه تأیید دارد",
+      "حذف" in str(_q.edit_message_text.call_args.args[0]))
+_upd, _q = _fake_cb(f"adm:proddelok:{_tmp_prod2.id}")
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, f"adm:proddelok:{_tmp_prod2.id}", 111))
+check("تأیید حذف محصول، محصول را پاک می‌کند",
+      admin_service.get_product(_tmp_prod2.id) is None)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

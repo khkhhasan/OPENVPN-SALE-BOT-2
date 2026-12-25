@@ -205,6 +205,29 @@ def update_product_field(product_id: int, field: str, raw: str) -> tuple[bool, s
         return True, "ذخیره شد"
 
 
+def delete_product(product_id: int) -> bool:
+    """حذف کامل محصول از پنل مدیریت.
+
+    اگر محصول اکانت یا سفارش داشته باشد حذف انجام نمی‌شود تا سوابق مالی و
+    سرویس کاربران حفظ شود؛ برای توقف فروش، غیرفعال‌کردن محصول کافی است.
+    """
+    with SessionLocal() as db:
+        p = db.get(Product, product_id)
+        if not p:
+            raise ValueError("محصول یافت نشد")
+        acc_count = db.scalar(
+            select(func.count(UserAccount.id)).where(UserAccount.product_id == product_id)) or 0
+        ord_count = db.scalar(
+            select(func.count(Order.id)).where(Order.product_id == product_id)) or 0
+        if acc_count or ord_count:
+            raise ValueError(
+                f"این محصول {acc_count} اکانت و {ord_count} سفارش دارد و قابل حذف نیست؛ "
+                "برای توقف فروش آن را غیرفعال کنید.")
+        db.delete(p)
+        db.commit()
+        return True
+
+
 def toggle_product(product_id: int) -> bool:
     with SessionLocal() as db:
         p = db.get(Product, product_id)

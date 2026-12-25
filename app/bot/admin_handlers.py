@@ -243,6 +243,7 @@ async def _show_product_detail(update: Update, tg_id: int, pid: int):
             for f in PROD_FIELD_FA]
     rows.append([("📋 انتخاب پروفایل از سرور", f"adm:prodprofiles:{p.id}")])
     rows.append([("⏯ فعال/غیرفعال", f"adm:prodtoggle:{p.id}")])
+    rows.append([("🗑 حذف محصول", f"adm:proddel:{p.id}")])
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "adm:products"))
 
 
@@ -731,6 +732,31 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if not await _deny(update, tg_id, "products"):
             admin_service.toggle_product(pid)
             await _show_product_detail(update, tg_id, pid)
+    elif route.startswith("proddelok:"):
+        _pid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "products"):
+            return True
+        try:
+            admin_service.delete_product(_pid)
+        except ValueError as e:
+            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"adm:prod:{_pid}"))
+            return True
+        await _show_products_admin(update, tg_id)
+    elif route.startswith("proddel:"):
+        _pid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "products"):
+            return True
+        _p = admin_service.get_product(_pid)
+        if not _p:
+            await safe_edit(q, "⚠️ محصول یافت نشد.", reply_markup=back_only("adm:products"))
+            return True
+        kb = menu([
+            [("✅ بله، حذف کن", f"adm:proddelok:{_pid}"),
+             ("❌ انصراف", f"adm:prod:{_pid}")],
+        ])
+        await safe_edit(q, f"🗑 مطمئن هستید محصول «{_p.name}» حذف شود؟\n"
+                        "محصولی که اکانت یا سفارش دارد حذف نخواهد شد و باید غیرفعال شود.",
+                        reply_markup=kb)
     elif route.startswith("prodprofiles:"):
         pid = int(route.split(":")[1])
         if await _deny(update, tg_id, "products"):
