@@ -366,8 +366,43 @@ def result_keyboard(tg_id: int, back: str = "main"):
     return result_nav(back, is_admin=is_admin(tg_id))
 
 
+_DEFAULT_MAIN_BUTTONS = [
+    ("🛒 خرید سرویس", "buy", "all", 1),
+    ("🔄 تمدید سرویس", "renew", "all", 2),
+    ("👤 اکانت‌های من", "accounts", "all", 3),
+    ("💳 کیف پول", "wallet", "all", 4),
+    ("🎁 دعوت دوستان", "referral", "all", 5),
+    ("🎁 اکانت تست", "test", "all", 6),
+    ("📞 پشتیبانی", "support", "all", 7),
+    ("📘 آموزش اتصال", "tutorials", "all", 9),
+    ("🔑 ثبت اکانت قبلی", "claim", "all", 10),
+    ("📘 راهنما و قوانین", "help", "all", 11),
+    ("🏪 پنل نماینده", "seller", "seller", 12),
+    ("🛠 پنل مدیریت", "admin", "admin", 13),
+]
+
+
+def _ensure_default_buttons(db) -> None:
+    """بازگرداندن دکمه‌های پیش‌فرض منوی اصلی که در دیتابیس نیستند.
+
+    دیتابیس‌های قدیمی ممکن است دکمه‌ای (مثل «اکانت تست») را نداشته باشند؛
+    بودنش با is_active=False رعایت می‌شود و فقط ردیف غایب ساخته می‌شود.
+    """
+    existing = {b.action for b in db.scalars(
+        select(BotButton).where(BotButton.parent == "main")).all()}
+    added = False
+    for label, action, scope, sort in _DEFAULT_MAIN_BUTTONS:
+        if action not in existing:
+            db.add(BotButton(parent="main", label=label, action=action,
+                             role_scope=scope, sort=sort, is_active=True))
+            added = True
+    if added:
+        db.commit()
+
+
 def build_main_keyboard(tg_id: int):
     with SessionLocal() as db:
+        _ensure_default_buttons(db)
         buttons = db.scalars(select(BotButton).where(
             BotButton.parent == "main", BotButton.is_active.is_(True))
             .order_by(BotButton.sort)).all()

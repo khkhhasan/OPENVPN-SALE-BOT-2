@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.3 است", APP_VERSION == "1.3.3")
+check("نسخه ربات 1.3.4 است", APP_VERSION == "1.3.4")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.3" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.4" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.3" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.4" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1150,5 +1150,19 @@ check("نام پروفایل تست به‌صورت دستی هم قابل تن�
       admin_service.get_test_config().um_profile_name == "MANUALPROF")
 admin_service.update_test_config("um_profile_name", "-")
 admin_service.update_test_config("is_active", False)
+
+
+print("== بازگرداندن دکمه تست رایگان در منوی اصلی (نسخه 1.3.4) ==")
+from app.models import BotButton as _BB
+with SessionLocal() as db:
+    db.query(_BB).filter_by(action="test").delete()
+    db.commit()
+_kb_test = _common.build_main_keyboard(1002)
+check("دکمه اکانت تست در منوی کاربر نمایش داده می‌شود",
+      "test" in _markup_cbs(_kb_test))
+with SessionLocal() as db:
+    _row = db.query(_BB).filter_by(action="test").first()
+    check("دکمه تست در دیتابیس بازسازی شد",
+          _row is not None and _row.is_active and _row.role_scope == "all")
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
