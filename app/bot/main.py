@@ -116,15 +116,28 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def media_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """مسیر فایل/ویدئوی ارسالی مدیر: آپلود .ovpn سرور یا ویدئوی آموزش."""
-    state = common.get_state(context)
-    if not state or not update.message:
+    """مسیر فایل/ویدئوی ارسالی مدیر: آپلود .ovpn سرور/پیش‌فرض یا ویدئوی آموزش."""
+    if not update.message:
         return
-    kind = state.get("kind") or ""
-    if kind == "adm_srv_ovpn":
+    state = common.get_state(context)
+    kind = (state or {}).get("kind") or ""
+    if kind in ("adm_srv_ovpn", "adm_default_ovpn"):
         await admin_handlers.handle_document(update, context, state)
-    elif kind == "adm_tut_new":
+        return
+    if kind == "adm_tut_new":
         await admin_handlers.handle_media(update, context, state)
+        return
+    # فایل .ovpn بدون اینکه مدیر اول دکمه آپلود را زده باشد: به‌جای سکوت، راهنمایی کن
+    if update.message.document and update.effective_user and common.is_admin(update.effective_user.id):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        kb = InlineKeyboardMarkup([[
+            InlineKeyboardButton("🖥 آپلود برای یک سرور", callback_data="adm:servers"),
+            InlineKeyboardButton("⚙️ پیش‌فرض همه سرورها", callback_data="adm:settings"),
+        ]])
+        await update.message.reply_text(
+            "📎 برای ثبت فایل خام کانفیگ، اول از یکی از دکمه‌های زیر وارد شوید و بعد فایل را ارسال کنید "
+            "(فایل بدون این مرحله ثبت نمی‌شود):",
+            reply_markup=kb)
 
 
 async def _error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):

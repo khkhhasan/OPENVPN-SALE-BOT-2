@@ -612,6 +612,7 @@ async def _show_settings_admin(update: Update, tg_id: int):
     maint = admin_service.get_setting("maintenance_mode", "false")
     auto = admin_service.get_setting("auto_renew", "false")
     ref = admin_service.get_setting("referral_enabled", "true")
+    _defovpn = admin_service.get_default_ovpn_file()
     _rw = admin_service.get_setting("referral_reward_percent", "5")
     _dc = admin_service.get_setting("referral_discount_percent", "0")
     text = ("⚙️ تنظیمات سیستم\n\n"
@@ -620,6 +621,7 @@ async def _show_settings_admin(update: Update, tg_id: int):
             f"🎁 سیستم معرفی: {await _fa_bool(ref)}\n"
             f"💰 پاداش معرف (از مبلغ پرداختی خریدار): {_rw}٪\n"
             f"🏷 تخفیف خریدارِ دارای معرف: {_dc}٪\n\n"
+            f"📎 فایل خام کانفیگ پیش‌فرض: {_defovpn['file_name'] if _defovpn else '—'}\n\n"
             f"💳 کارت: {settings.card_number or '—'}\n👤 صاحب حساب: {settings.card_holder or '—'}")
     rows = [
         [("🔧 تعمیرات", "adm:settoggle:maintenance_mode")],
@@ -630,7 +632,10 @@ async def _show_settings_admin(update: Update, tg_id: int):
         [("💳 شماره کارت", "adm:setcard:card_number")],
         [("👤 صاحب حساب", "adm:setcard:card_holder")],
         [("📝 یادداشت پرداخت", "adm:setcard:card_note")],
+        [("📎 آپلود فایل خام کانفیگ پیش‌فرض", "adm:setovpn")],
     ]
+    if _defovpn:
+        rows.append([("🗑 حذف فایل خام پیش‌فرض", "adm:setovpndel")])
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "admin"))
 
 
@@ -1180,6 +1185,28 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         set_state(context, "adm_set_card", field=field)
         _hint = " (درصد بین ۰ تا ۱۰۰)" if field.startswith("referral_") and field.endswith("_percent") else ""
         await safe_edit(q, f"مقدار جدید را ارسال کنید{_hint}:", reply_markup=back_only("adm:settings"))
+    elif route == "setovpn":
+        if await _deny(update, tg_id, "settings"):
+            return True
+        set_state(context, "adm_default_ovpn")
+        await safe_edit(q, "📎 فایل خام کانفیگ (.ovpn) را همینجا ارسال کنید (به‌صورت فایل/Document).\n"
+                        "این فایل برای همه سرورهایی که فایل اختصاصی ندارند استفاده می‌شود؛ "
+                        "سرتیفیکیت‌ها و تنظیماتش دست‌نخورده می‌مانند و ربات فقط یوزر/پسورد هر کاربر را جایگزین می‌کند.",
+                        reply_markup=back_only("adm:settings"))
+    elif route == "setovpndel":
+        if await _deny(update, tg_id, "settings"):
+            return True
+        kb = menu([
+            [("✅ بله، حذف کن", "adm:setovpndelyes"),
+             ("❌ انصراف", "adm:settings")],
+        ])
+        await safe_edit(q, "🗑 فایل خام کانفیگ پیش‌فرض حذف شود؟ از این به بعد برای سرورهای بدون فایل اختصاصی، کانفیگ خودکار ساخته می‌شود.",
+                        reply_markup=kb)
+    elif route == "setovpndelyes":
+        if await _deny(update, tg_id, "settings"):
+            return True
+        admin_service.clear_default_ovpn_file()
+        await _show_settings_admin(update, tg_id)
     elif route == "update":
         await _show_update_admin(update, tg_id)
     elif route == "updateNow":
@@ -1301,42 +1328,51 @@ def _float(raw: str, fa: str) -> float:
 
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE,
                           state: dict) -> bool:
-    """دریافت فایل .ovpn آپلودی مدیر برای سرور (state: adm_srv_ovpn)."""
-    if not state or state.get("kind") != "adm_srv_ovpn":
+    """دریافت فایل .ovpn آپلودی مدیر: برای سرور (adm_srv_ovpn) یا پیش‌فرض سراسری (adm_default_ovpn)."""
+    if not state or state.get("kind") not in ("adm_srv_ovpn", "adm_default_ovpn"):
         return False
+    _is_default = state.get("kind") == "adm_default_ovpn"
     tg_id = update.effective_user.id
     doc = update.message.document if update.message else None
     if not doc:
         return False
-    if not is_admin(tg_id) or not has_perm(tg_id, "servers"):
+    if not is_admin(tg_id) or not has_perm(tg_id, "settings" if _is_default else "servers"):
         clear_state(context)
         await update.message.reply_text(NOT_AUTHORIZED)
         return True
     sid = int(state.get("sid") or 0)
+    _back = "adm:settings" if _is_default else f"adm:srv:{sid}"
     filename = doc.file_name or ""
     if not filename.lower().endswith(".ovpn"):
         await update.message.reply_text("⚠️ لطفاً فقط فایل با پسوند .ovpn ارسال کنید.",
-                                        reply_markup=back_only(f"adm:srv:{sid}"))
+                                        reply_markup=back_only(_back))
         return True
     if doc.file_size and doc.file_size > admin_service.OVPN_FILE_MAX_BYTES:
         await update.message.reply_text("⚠️ حجم فایل بیش از حد مجاز است (حداکثر ۱ مگابایت).",
-                                        reply_markup=back_only(f"adm:srv:{sid}"))
+                                        reply_markup=back_only(_back))
         return True
     try:
         tg_file = await context.bot.get_file(doc.file_id)
         data = bytes(await tg_file.download_as_bytearray())
-        admin_service.set_server_ovpn_file(sid, filename, data)
+        if _is_default:
+            admin_service.set_default_ovpn_file(filename, data)
+        else:
+            admin_service.set_server_ovpn_file(sid, filename, data)
     except ValueError as e:
-        await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only(f"adm:srv:{sid}"))
+        await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only(_back))
         return True
     except Exception as e:  # noqa: BLE001
         await update.message.reply_text(f"⚠️ دریافت فایل ناموفق بود: {e}",
-                                        reply_markup=back_only(f"adm:srv:{sid}"))
+                                        reply_markup=back_only(_back))
         return True
     clear_state(context)
-    await update.message.reply_text(
-        f"✅ فایل «{filename}» برای سرور ثبت شد و از این پس کانفیگ کاربران همین فایل خواهد بود.",
-        reply_markup=back_only(f"adm:srv:{sid}"))
+    if _is_default:
+        _ok_txt = (f"✅ فایل خام «{filename}» به‌عنوان پیش‌فرض ثبت شد.\n"
+                   "از این پس برای هر سروری که فایل اختصاصی ندارد، همین فایل (با سرتیفیکیت‌ها و "
+                   "تنظیمات خودش، فقط با یوزر/پسورد هر کاربر) برای کاربران ارسال می‌شود.")
+    else:
+        _ok_txt = f"✅ فایل «{filename}» برای سرور ثبت شد و از این پس کانفیگ کاربران همین فایل خواهد بود."
+    await update.message.reply_text(_ok_txt, reply_markup=back_only(_back))
     return True
 
 

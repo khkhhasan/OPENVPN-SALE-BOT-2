@@ -347,6 +347,45 @@ def toggle_server(server_id: int) -> bool:
 OVPN_FILE_MAX_BYTES = 1_000_000
 
 
+DEFAULT_OVPN_NAME_KEY = "default_ovpn_name"
+DEFAULT_OVPN_B64_KEY = "default_ovpn_b64"
+
+
+def set_default_ovpn_file(filename: str, data: bytes) -> None:
+    """ذخیره فایل خام .ovpn پیش‌فرض (وقتی برای سرور خاصی فایل آپلود نشده است)."""
+    import base64 as _b64
+    raw = bytes(data or b"")
+    if not filename.lower().endswith(".ovpn"):
+        raise ValueError("فایل باید پسوند .ovpn داشته باشد")
+    if not raw:
+        raise ValueError("فایل خالی است")
+    if len(raw) > OVPN_FILE_MAX_BYTES:
+        raise ValueError("حجم فایل بیش از حد مجاز است (حداکثر ۱ مگابایت)")
+    set_setting(DEFAULT_OVPN_NAME_KEY, (filename or "config.ovpn")[:255])
+    set_setting(DEFAULT_OVPN_B64_KEY, _b64.b64encode(raw).decode("ascii"))
+
+
+def get_default_ovpn_file() -> Optional[dict]:
+    import base64 as _b64
+    b64 = get_setting(DEFAULT_OVPN_B64_KEY)
+    if not b64:
+        return None
+    try:
+        data = _b64.b64decode(b64.encode("ascii"))
+    except Exception:  # noqa: BLE001
+        return None
+    if not data:
+        return None
+    return {"file_name": get_setting(DEFAULT_OVPN_NAME_KEY, "config.ovpn"), "data": data}
+
+
+def clear_default_ovpn_file() -> None:
+    with SessionLocal() as db:
+        db.execute(sa_delete(SystemSetting).where(
+            SystemSetting.key.in_([DEFAULT_OVPN_NAME_KEY, DEFAULT_OVPN_B64_KEY])))
+        db.commit()
+
+
 def set_server_ovpn_file(server_id: int, filename: str, data: bytes) -> MikroTikServer:
     """ذخیره فایل .ovpn آپلودشده مدیر برای یک سرور."""
     raw = bytes(data or b"")

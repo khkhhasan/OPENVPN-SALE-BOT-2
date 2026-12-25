@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.2.3 است", APP_VERSION == "1.2.3")
+check("نسخه ربات 1.2.4 است", APP_VERSION == "1.2.4")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.3" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.4" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.2.3" in str(_q.edit_message_text.call_args.args[0]))
+      "1.2.4" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -826,5 +826,52 @@ except _MtErr as e:
 um.create_user = _orig_create  # type: ignore
 check("خطای خام MikroTik در پروویژنینگ به پیام قابل‌نمایش تبدیل می‌شود",
       "boom-raw-42" in _boom_msg)
+
+
+print("== فایل خام کانفیگ: تزریق خودکار یوزر/پسورد با حفظ سرتیفیکیت (نسخه 1.2.4) ==")
+_raw_tmpl = ("client\ndev tun\n<ca>\nCERTDATA\n</ca>\n<cert>\nUSERCERT\n</cert>\n"
+             "auth-user-pass\nremote example.com 1194\n")
+_inj = _common._inject_credentials(_raw_tmpl, {"username": "vpnabc", "password": "Pw9"})
+check("دستور خالی auth-user-pass فایل خام MikroTik با اعتبار کاربر جایگزین شد",
+      "<auth-user-pass>\nvpnabc\nPw9\n</auth-user-pass>" in _inj)
+check("سرتیفیکیت‌ها و تنظیمات خاص فایل خام دست‌نخورده ماندند",
+      "CERTDATA" in _inj and "USERCERT" in _inj and "remote example.com 1194" in _inj
+      and _inj.count("auth-user-pass") == 2)
+_inj2 = _common._inject_credentials("client\nauth-user-pass auth.txt\n",
+                                    {"username": "u2", "password": "p2"})
+check("auth-user-pass با آرگومان فایل هم به بلوک داخلی تبدیل می‌شود",
+      "<auth-user-pass>\nu2\np2\n</auth-user-pass>" in _inj2 and "auth.txt" not in _inj2)
+admin_service.set_default_ovpn_file("rawdef.ovpn", _raw_tmpl.encode())
+_def = admin_service.get_default_ovpn_file()
+check("فایل خام پیش‌فرض ذخیره و خوانده می‌شود",
+      _def is not None and _def["file_name"] == "rawdef.ovpn" and b"CERTDATA" in _def["data"])
+_out_def = _common.ovpn_document_bytes({
+    "username": "vpnz9", "password": "Zz9", "server_id": server_id,
+    "host": "h.example", "ovpn_port": 1194, "ovpn_proto": "tcp"}).decode()
+check("سرور بدون فایل اختصاصی: فایل خام پیش‌فرض با اعتبار کاربر ارسال می‌شود",
+      "CERTDATA" in _out_def and "<auth-user-pass>\nvpnz9\nZz9\n</auth-user-pass>" in _out_def)
+admin_service.clear_default_ovpn_file()
+_out_gen = _common.ovpn_document_bytes({
+    "username": "vpnz9", "password": "Zz9", "server_id": server_id,
+    "host": "h.example", "ovpn_port": 1194, "ovpn_proto": "tcp"}).decode()
+check("پس از حذف پیش‌فرض، کانفیگ خودکار ساخته می‌شود",
+      admin_service.get_default_ovpn_file() is None and "CERTDATA" not in _out_gen)
+_upd, _q = _fake_cb("x")
+_upd.message.document = _NS(file_name="stray.ovpn", file_size=10, file_id="FX")
+_hint_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_main_h.media_router(_upd, _hint_ctx))
+check("ارسال فایل بدون زدن دکمه آپلود، راهنما می‌گیرد (نه سکوت)",
+      _upd.message.reply_text.await_count == 1
+      and "ثبت نمی‌شود" in str(_upd.message.reply_text.call_args.args[0]))
+_upd, _q = _fake_cb("adm:setovpn", tg=111)
+_upd.message.document = _NS(file_id="F9", file_name="rawdef2.ovpn", file_size=20)
+_ctx = _NS(user_data={"state": {"kind": "adm_default_ovpn"}}, bot=_AMock())
+_ctx.bot.get_file = _AMock(return_value=_NS(
+    download_as_bytearray=_AMock(return_value=b"<ca>CERT2</ca>\nauth-user-pass\n")))
+_asyncio.run(_adm_h.handle_document(_upd, _ctx, _ctx.user_data["state"]))
+_def2 = admin_service.get_default_ovpn_file()
+check("آپلود از مسیر تنظیمات، فایل پیش‌فرض را ذخیره می‌کند",
+      _def2 is not None and _def2["file_name"] == "rawdef2.ovpn" and b"CERT2" in _def2["data"])
+admin_service.clear_default_ovpn_file()
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

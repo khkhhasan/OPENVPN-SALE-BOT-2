@@ -274,26 +274,51 @@ def _inject_credentials(template: str, result: dict) -> str:
     ):
         out = out.replace(key, val)
         out = out.replace(key.lower(), val)
+    block = f"<auth-user-pass>\n{username}\n{password}\n</auth-user-pass>"
     if "<auth-user-pass>" in out.lower():
         # جایگزینی محتوای بلوک auth-user-pass موجود با اعتبار کاربر جاری
         out = re.sub(
             r"<auth-user-pass>.*?</auth-user-pass>",
-            f"<auth-user-pass>\n{username}\n{password}\n</auth-user-pass>",
+            lambda _m: block,
             out, flags=re.IGNORECASE | re.DOTALL,
         )
-    elif "auth-user-pass" not in out.lower():
-        # قالب بدون بلوک ورود: اعتبار همین کاربر را به‌صورت داخلی اضافه کن
-        out = out.rstrip() + f"\n<auth-user-pass>\n{username}\n{password}\n</auth-user-pass>\n"
+    elif re.search(r"^[ \t]*auth-user-pass\b", out, flags=re.IGNORECASE | re.MULTILINE):
+        # فایل خام MikroTik معمولاً دستور خالی auth-user-pass دارد (بدون بلوک):
+        # همان خط با بلوک داخلی یوزر/پسورد همین کاربر جایگزین می‌شود و
+        # سرتیفیکیت‌ها و بقیه تنظیمات فایل دست‌نخورده می‌مانند.
+        out = re.sub(
+            r"^[ \t]*auth-user-pass(?:[ \t]+[^\r\n]*)?$",
+            lambda _m: block,
+            out, flags=re.IGNORECASE | re.MULTILINE,
+        )
+    else:
+        # قالب بدون هیچ دستور ورود: اعتبار همین کاربر را به‌صورت داخلی اضافه کن
+        out = out.rstrip() + f"\n{block}\n"
     return out
+
+
+def _default_ovpn_template() -> Optional[bytes]:
+    """فایل خام .ovpn پیش‌فرض مدیر (تنظیمات ← فایل خام کانفیگ پیش‌فرض)."""
+    import base64 as _b64
+    with SessionLocal() as db:
+        b64 = db.scalar(select(SystemSetting.value).where(
+            SystemSetting.key == "default_ovpn_b64"))
+    if not b64:
+        return None
+    try:
+        return _b64.b64decode(b64.encode("ascii")) or None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def ovpn_document_bytes(result: dict) -> bytes:
     """بایت‌های فایل .ovpn نهایی کاربر.
 
-    اگر مدیر برای سرور فایل .ovpn آپلود کرده باشد همان فایل (با اعتبار همین
-    کاربر) فرستاده می‌شود؛ در غیر این صورت کانفیگ به‌صورت خودکار ساخته می‌شود.
+    اولویت: فایل آپلودشده برای همین سرور ← فایل خام پیش‌فرض مدیر ← ساخت خودکار.
+    در دو حالت اول، سرتیفیکیت‌ها و تنظیمات خاص فایل مدیر دست‌نخورده می‌مانند و
+    فقط یوزر/پسورد همین کاربر جایگزین می‌شود.
     """
-    template = _server_ovpn_template(result.get("server_id"))
+    template = _server_ovpn_template(result.get("server_id")) or _default_ovpn_template()
     if template:
         text = template.decode("utf-8", errors="replace")
         return _inject_credentials(text, result).encode("utf-8")
