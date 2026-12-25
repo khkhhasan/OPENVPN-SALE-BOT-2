@@ -262,10 +262,71 @@ PROD_NEW_STEPS = [
     ("duration_days", "⏱ مدت اعتبار به روز را ارسال کنید:"),
     ("volume_gb", "📶 حجم به گیگابایت را ارسال کنید (0 = نامحدود):"),
     ("um_profile_name",
-     "🔗 نام دقیق پروفایل User Manager روی MikroTik را ارسال کنید (مثلاً 30day-100GB):\n"
-     "حجم/مدت/محدودیت‌های همین پروفایل روی سرور اعمال می‌شود و یوزر/پسورد خودکار ساخته و تحویل کاربر داده می‌شود.\n"
-     "برای ساخت خودکار توسط ربات (بدون پروفایل اختصاصی) «-» بفرستید."),
+     "🔗 پروفایل User Manager روی MikroTik را از لیست انتخاب کنید:\n"
+     "اگر پروفایل در لیست نبود «✍️ ورود دستی نام پروفایل» را بزنید و نام دقیق را ارسال کنید. "
+     "برای ساخت خودکار توسط ربات «🧹 ساخت خودکار ربات» را بزنید."),
 ]
+
+
+def _prod_new_profile_server_keyboard():
+    """کیبورد انتخاب سرور برای خواندن پروفایل‌های UM در مرحله ساخت محصول."""
+    rows = [[(f"🖥 {sv.name} ({sv.host})", f"adm:prodnewsrv:{sv.id}")]
+            for sv in admin_service.list_servers() if sv.is_active]
+    rows.append([("✍️ ورود دستی نام پروفایل", "adm:prodnewprofmanual")])
+    rows.append([("🧹 ساخت خودکار ربات (بدون پروفایل اختصاصی)", "adm:prodnewprofauto")])
+    return menu(rows, "adm:products")
+
+
+async def _prod_new_initial_profile_markup():
+    """لیست مستقیم پروفایل‌های اولین سرور فعال (مثل پیكر پروفایل اکانت تست)."""
+    _foot = [[("✍️ ورود دستی نام پروفایل", "adm:prodnewprofmanual")],
+             [("🧹 ساخت خودکار ربات (بدون پروفایل اختصاصی)", "adm:prodnewprofauto")],
+             [("🖥 انتخاب سرور دیگر", "adm:prodnewprofback")]]
+    _servers = [sv for sv in admin_service.list_servers() if sv.is_active]
+    if not _servers:
+        return menu(_foot, "adm:products"), None
+    try:
+        _names = await asyncio.to_thread(um.list_um_profiles, _servers[0].id)
+    except Exception:  # noqa: BLE001 — در خطا انتخاب سرور/ورود دستی نشان داده می‌شود
+        return _prod_new_profile_server_keyboard(), None
+    _rows = [[(f"🔗 {_n[:45]}", f"adm:prodnewprof:{_n}")]
+             for _n in _names
+             if len(_n.encode("utf-8")) + len("adm:prodnewprof:") <= 64]
+    return menu(_rows + _foot, "adm:products"), _servers[0].name
+
+
+def _create_product_from_new_buf(buf: dict, profile_name):
+    _prof = (profile_name or "").strip()
+    data = {
+        "name": buf["name"], "price": _num(buf["price"], "قیمت"),
+        "duration_days": _num(buf["duration_days"], "مدت"),
+        "volume_bytes": int(_float(buf["volume_gb"], "حجم") * 1024**3),
+        "um_profile_name": None if _prof in ("-", "") else _prof,
+    }
+    return admin_service.create_product(data)
+
+
+def _product_new_success_text(p) -> str:
+    return (f"✅ محصول «{p.name}» ساخته شد (شناسه {p.id})."
+            + (f"\n🔗 پروفایل MikroTik: {p.um_profile_name}" if p.um_profile_name else ""))
+
+
+def _prod_new_buf(context):
+    st = common.get_state(context)
+    if not st or st.get("kind") not in ("adm_prod_new", "adm_prod_new_profile"):
+        return None
+    return dict(st.get("buf") or {})
+
+
+async def _finish_product_new_callback(q, context, buf: dict, profile_name):
+    clear_state(context)
+    try:
+        p = _create_product_from_new_buf(buf, profile_name)
+    except ValueError as e:
+        await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("adm:products"))
+        return
+    await safe_edit(q, _product_new_success_text(p),
+                    reply_markup=back_only(f"adm:prod:{p.id}"))
 
 
 async def _show_products_admin(update: Update, tg_id: int):
@@ -958,6 +1019,79 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         admin_service.update_product_field(int(_pid_s), "um_profile_name", _name or "-")
         await _show_product_detail(update, tg_id, int(_pid_s))
+    elif route.startswith("prodnewsrv:"):
+        _sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "products"):
+            return True
+        _buf = _prod_new_buf(context)
+        if _buf is None:
+            await safe_edit(q, "⚠️ این مرحله منقضی شده است؛ ساخت محصول را از ابتدا شروع کنید.",
+                            reply_markup=back_only("adm:products"))
+            return True
+        _buf["_profile_server_id"] = _sid
+        set_state(context, "adm_prod_new", step=4, buf=_buf)
+        _srv = admin_service.get_server(_sid)
+        _srv_name = _srv.name if _srv else str(_sid)
+        _foot = [[("✍️ ورود دستی نام پروفایل", "adm:prodnewprofmanual")],
+                 [("🧹 ساخت خودکار ربات (بدون پروفایل اختصاصی)", "adm:prodnewprofauto")],
+                 [("🖥 انتخاب سرور دیگر", "adm:prodnewprofback")]]
+        try:
+            _names = await asyncio.to_thread(um.list_um_profiles, _sid)
+        except Exception as e:  # noqa: BLE001
+            await safe_edit(q, f"⚠️ خواندن پروفایل‌های سرور «{_srv_name}» ناموفق بود:\n{e}\n\n"
+                            "می‌توانید نام پروفایل را دستی وارد کنید.",
+                            reply_markup=menu(_foot, "adm:prodnewprofback"))
+            return True
+        _rows = [[(f"🔗 {_n[:45]}", f"adm:prodnewprof:{_n}")]
+                 for _n in _names
+                 if len(_n.encode("utf-8")) + len("adm:prodnewprof:") <= 64]
+        _rows += _foot
+        _txt = f"📋 پروفایل User Manager سرور «{_srv_name}» را انتخاب کنید:"
+        if not _names:
+            _txt += "\n(پروفایلی خوانده نشد؛ نام را می‌توانید دستی وارد کنید.)"
+        await safe_edit(q, _txt, reply_markup=menu(_rows, "adm:prodnewprofback"))
+    elif route.startswith("prodnewprof:"):
+        if await _deny(update, tg_id, "products"):
+            return True
+        _buf = _prod_new_buf(context)
+        if _buf is None:
+            await safe_edit(q, "⚠️ این مرحله منقضی شده است؛ ساخت محصول را از ابتدا شروع کنید.",
+                            reply_markup=back_only("adm:products"))
+            return True
+        await _finish_product_new_callback(q, context, _buf, route.split(":", 1)[1])
+    elif route == "prodnewprofauto":
+        if await _deny(update, tg_id, "products"):
+            return True
+        _buf = _prod_new_buf(context)
+        if _buf is None:
+            await safe_edit(q, "⚠️ این مرحله منقضی شده است؛ ساخت محصول را از ابتدا شروع کنید.",
+                            reply_markup=back_only("adm:products"))
+            return True
+        await _finish_product_new_callback(q, context, _buf, "-")
+    elif route == "prodnewprofmanual":
+        if await _deny(update, tg_id, "products"):
+            return True
+        _buf = _prod_new_buf(context)
+        if _buf is None:
+            await safe_edit(q, "⚠️ این مرحله منقضی شده است؛ ساخت محصول را از ابتدا شروع کنید.",
+                            reply_markup=back_only("adm:products"))
+            return True
+        set_state(context, "adm_prod_new_profile", step=4, buf=_buf)
+        await safe_edit(q, "🔗 نام دقیق پروفایل User Manager روی MikroTik را ارسال کنید (مثلاً 30day-100GB):\n"
+                        "حجم/مدت/محدودیت‌های همین پروفایل روی سرور اعمال می‌شود و یوزر/پسورد خودکار ساخته و تحویل کاربر داده می‌شود.\n"
+                        "برای ساخت خودکار توسط ربات (بدون پروفایل اختصاصی) «-» بفرستید.",
+                        reply_markup=back_only("adm:prodnewprofback"))
+    elif route == "prodnewprofback":
+        if await _deny(update, tg_id, "products"):
+            return True
+        _buf = _prod_new_buf(context)
+        if _buf is None:
+            await safe_edit(q, "⚠️ این مرحله منقضی شده است؛ ساخت محصول را از ابتدا شروع کنید.",
+                            reply_markup=back_only("adm:products"))
+            return True
+        set_state(context, "adm_prod_new", step=4, buf=_buf)
+        await safe_edit(q, PROD_NEW_STEPS[-1][1] + "\n\n🖥 سرور را انتخاب کنید:",
+                        reply_markup=_prod_new_profile_server_keyboard())
     elif route == "prodnew":
         if await _deny(update, tg_id, "products"):
             return True
@@ -1581,12 +1715,17 @@ async def _finish_step(update, context, steps, state, text, next_prompt_reply):
                   **{k: v for k, v in state.items()
                      if k not in ("kind", "step", "buf")})
         markup = None
+        _prompt = steps[step][1]
         if state.get("kind") == "adm_srv_new" and steps[step][0] == "use_ssl":
             markup = InlineKeyboardMarkup([[
                 InlineKeyboardButton("✅ بله — اتصال امن (API-SSL)", callback_data="adm:srvsslnew:1"),
                 InlineKeyboardButton("❌ خیر — API معمولی", callback_data="adm:srvsslnew:0"),
             ]])
-        await update.message.reply_text(steps[step][1], reply_markup=markup)
+        elif state.get("kind") == "adm_prod_new" and steps[step][0] == "um_profile_name":
+            markup, _srv_name = await _prod_new_initial_profile_markup()
+            if _srv_name:
+                _prompt += f"\n🖥 پروفایل‌های سرور «{_srv_name}» نمایش داده شده است."
+        await update.message.reply_text(_prompt, reply_markup=markup)
         return None
     clear_state(context)
     return buf
@@ -1810,25 +1949,29 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                                         reply_markup=back_only(f"adm:prod:{int(state['pid'])}"))
         return True
 
+    if kind == "adm_prod_new_profile":
+        clear_state(context)
+        try:
+            p = _create_product_from_new_buf(dict(state.get("buf") or {}), text.strip())
+        except ValueError as e:
+            await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("adm:products"))
+            return True
+        await update.message.reply_text(
+            _product_new_success_text(p),
+            reply_markup=back_only(f"adm:prod:{p.id}"))
+        return True
+
     if kind == "adm_prod_new":
         buf = await _finish_step(update, context, PROD_NEW_STEPS, state, text, None)
         if buf is None:
             return True
         try:
-            _prof = (buf.get("um_profile_name") or "").strip()
-            data = {
-                "name": buf["name"], "price": _num(buf["price"], "قیمت"),
-                "duration_days": _num(buf["duration_days"], "مدت"),
-                "volume_bytes": int(_float(buf["volume_gb"], "حجم") * 1024**3),
-                "um_profile_name": None if _prof in ("-", "") else _prof,
-            }
-            p = admin_service.create_product(data)
+            p = _create_product_from_new_buf(buf, buf.get("um_profile_name"))
         except ValueError as e:
             await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("adm:products"))
             return True
         await update.message.reply_text(
-            f"✅ محصول «{p.name}» ساخته شد (شناسه {p.id})."
-            + (f"\n🔗 پروفایل MikroTik: {p.um_profile_name}" if p.um_profile_name else ""),
+            _product_new_success_text(p),
             reply_markup=back_only(f"adm:prod:{p.id}"))
         return True
 
