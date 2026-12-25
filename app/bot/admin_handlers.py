@@ -87,6 +87,9 @@ async def _show_admin_home(update: Update, tg_id: int):
             f"🤖 نسخه ربات: {APP_VERSION}")
     items = [(label, cb) for label, cb, perm in SECTIONS if has_perm(tg_id, perm)]
     items.append(("🧾 رسیدهای در انتظار بررسی", "adm_receipts"))
+    if has_perm(tg_id, "settings"):
+        _chan_home = admin_service.get_setting("channel_url", "") or "—"
+        items.append((f"📣 لینک کانال ({_chan_home[:28]})", "adm:setcard:channel_url"))
     await safe_edit(update.callback_query, text,
                     reply_markup=list_keyboard(items, "main", cols=2))
 

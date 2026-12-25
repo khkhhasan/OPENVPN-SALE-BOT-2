@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.2.5 است", APP_VERSION == "1.2.5")
+check("نسخه ربات 1.2.6 است", APP_VERSION == "1.2.6")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.5" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.6" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.2.5" in str(_q.edit_message_text.call_args.args[0]))
+      "1.2.6" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -909,6 +909,17 @@ _txt_upd3 = _NS(effective_user=_NS(id=111),
 _ctx3 = _NS(user_data={"state": {"kind": "adm_set_card", "field": "channel_url"}}, bot=_AMock())
 _asyncio.run(_adm_h.handle_text(_txt_upd3, _ctx3, _ctx3.user_data["state"], "-"))
 check("با «-» دکمه کانال حذف می‌شود", referral_svc.channel_url() == "")
+admin_service.set_setting("channel_url", "")
+
+
+admin_service.set_setting("channel_url", "https://t.me/HomeChan")
+_upd, _q = _fake_cb("admin", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "admin", 111))
+_home_kb = _q.edit_message_text.call_args.kwargs.get("reply_markup")
+check("دکمه لینک کانال مستقیم در پنل مدیریت (خانه) هست تا مدیر دستی وارد کند",
+      "adm:setcard:channel_url" in _markup_cbs(_home_kb)
+      and "HomeChan" in str(_q.edit_message_text.call_args.kwargs.get("reply_markup")))
 admin_service.set_setting("channel_url", "")
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
