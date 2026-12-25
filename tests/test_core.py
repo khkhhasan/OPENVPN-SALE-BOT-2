@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.16 است", APP_VERSION == "1.3.16")
+check("نسخه ربات 1.3.17 است", APP_VERSION == "1.3.17")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.16" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.17" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.16" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.17" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1942,5 +1942,25 @@ with open(os.path.join(os.path.dirname(__file__), "..", "app", "scheduler", "job
     _jobs_src = _f.read()
 check("یادآوری انقضای سرویس تاریخ را شمسی نشان می‌دهد",
       "_fmt_dt_jalali(expires_at)" in _jobs_src and "expires_at.strftime" not in _jobs_src)
+
+print("== نمایش درست مصرف صفر (0 از سقف، نه نامحدود) (نسخه 1.3.17) ==")
+with SessionLocal() as db:
+    db.add(User(telegram_id=888040, first_name="ZeroUsed"))
+    db.commit()
+    _zu_uid = db.query(User).filter_by(telegram_id=888040).first().id
+    _zu_acc = UserAccount(user_id=_zu_uid, username="vpdzero1", password_encrypted="x",
+                          server_id=server_id, status="active",
+                          expires_at=_dt.now(_tz.utc) + _td(days=30),
+                          volume_limit_bytes=30 * 1024 ** 3, volume_used_bytes=0,
+                          download_used_bytes=0, upload_used_bytes=0)
+    db.add(_zu_acc); db.commit(); _zu_id = _zu_acc.id
+_upd, _q = _fake_cb(f"acc:{_zu_id}", tg=888040)
+_asyncio.run(_usr_h._show_account_detail(_upd, 888040, _zu_id))
+_zu_detail = str(_q.edit_message_text.call_args.args[0])
+check("جزئیات اکانت کاربر: مصرف صفر «0 B از 30.0 GB» است نه نامحدود",
+      "مصرف: 0 B از 30.0 GB" in _zu_detail and "مصرف: نامحدود" not in _zu_detail)
+_zu_admin = _adm_h._acc_admin_text(admin_service.get_account_card(_zu_id))
+check("صفحه اکانت مدیر: مصرف صفر «0 B از 30.0 GB» است نه نامحدود",
+      "مصرف: 0 B از 30.0 GB" in _zu_admin and "مصرف: نامحدود" not in _zu_admin)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

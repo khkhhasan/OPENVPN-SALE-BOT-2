@@ -374,7 +374,7 @@ async def _show_account_detail(update: Update, tg_id: int, acc_id: int):
             f"وضعیت: {status_fa(card['status'])}\n"
             f"سرور: {card['server_name']}\n"
             f"انقضا: {fmt_dt(card['expires_at'])}\n"
-            f"مصرف: {fmt_bytes(card['volume_used_bytes'])} از {fmt_bytes(card['volume_limit_bytes'])}\n"
+            f"مصرف: {fmt_bytes(card['volume_used_bytes'], '0 B')} از {fmt_bytes(card['volume_limit_bytes'])}\n"
             f"اتصال همزمان مجاز: {card['concurrent_limit']}\n"
             + ("نوع: اکانت اضافی\n" if card["is_extra"] else "")
             + ("نوع: اکانت تست\n" if card["is_test"] else "")
