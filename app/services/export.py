@@ -24,7 +24,8 @@ def _fmt_dt(dt) -> str:
         return ""
     if dt.tzinfo:
         dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
-    return dt.strftime("%Y-%m-%d %H:%M:%S")
+    from app.bot.common import fmt_dt as _bot_fmt_dt
+    return _bot_fmt_dt(dt, False, with_seconds=True)
 
 
 def _finish(wb: Workbook, ws, title: str) -> bytes:

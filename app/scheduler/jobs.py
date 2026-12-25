@@ -145,13 +145,13 @@ async def send_expiry_reminders(bot):
         ).all()
         targets = [(tg, a.username, _aware(a.expires_at)) for a, tg in rows
                    if now <= _aware(a.expires_at) <= soon]
-    from app.bot.common import result_keyboard as _result_keyboard
+    from app.bot.common import fmt_dt as _fmt_dt_jalali, result_keyboard as _result_keyboard
     for tg, username, expires_at in targets:
         try:
             await bot.send_message(
                 chat_id=tg,
                 text=(f"⏰ سرویس {username} تا تاریخ "
-                      f"{expires_at.strftime('%Y-%m-%d')} منقضی می‌شود.\n"
+                      f"{_fmt_dt_jalali(expires_at)} منقضی می‌شود.\n"
                       "برای تمدید از منوی «تمدید سرویس» استفاده کنید."),
                 reply_markup=_result_keyboard(tg, "main"),
             )

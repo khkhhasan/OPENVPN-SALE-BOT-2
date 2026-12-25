@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.15 است", APP_VERSION == "1.3.15")
+check("نسخه ربات 1.3.16 است", APP_VERSION == "1.3.16")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.15" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.16" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.15" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.16" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1908,5 +1908,39 @@ _asyncio.run(_usr_h._show_account_detail(_upd, 888032, _sc_id))
 check("بعد از ۲ تمدید، دکمه کانفیگ اکانت پیدا‌شده با جستجو ظاهر می‌شود",
       f"accfg:{_sc_id}" in _markup_cbs(_q.edit_message_text.call_args.kwargs.get("reply_markup"))
       and admin_service.search_accounts_for_claim("vpnclaimed", 888032) == [])
+
+print("== تاریخ هجری شمسی در همه نمایش‌های ربات (نسخه 1.3.16) ==")
+check("تبدیل میلادی به هجری شمسی برای تاریخ‌های معلوم درست است",
+      _common.gregorian_to_jalali(2024, 3, 20) == (1403, 1, 1)
+      and _common.gregorian_to_jalali(2025, 3, 21) == (1404, 1, 1)
+      and _common.gregorian_to_jalali(2026, 3, 21) == (1405, 1, 1)
+      and _common.gregorian_to_jalali(2026, 12, 25) == (1405, 10, 4)
+      and _common.gregorian_to_jalali(2024, 2, 29) == (1402, 12, 10)
+      and _common.gregorian_to_jalali(2000, 1, 1) == (1378, 10, 11))
+_jdt = _dt(2026, 12, 25, 8, 30, 15, tzinfo=_tz.utc)
+check("fmt_dt تاریخ را شمسی نشان می‌دهد (با ساعت و ثانیه در گزارش‌ها)",
+      _common.fmt_dt(_jdt) == "1405/10/04"
+      and _common.fmt_dt(_jdt, False) == "1405/10/04 08:30"
+      and _common.fmt_dt(_jdt, False, with_seconds=True) == "1405/10/04 08:30:15"
+      and _common.fmt_dt(None) == "—")
+check("متن تاریخ امروز شمسی با نام ماه ساخته می‌شود",
+      _common.jalali_today_text(_dt(2026, 12, 25, tzinfo=_tz.utc)) == "4 دی 1405"
+      and _common.jalali_today_text(_dt(2026, 3, 21, tzinfo=_tz.utc)) == "1 فروردین 1405")
+_upd, _q = _fake_cb("main", tg=888020)
+_asyncio.run(_usr_h.show_main(_upd, 888020))
+_jmain = str(_q.edit_message_text.call_args.args[0])
+check("پایین صفحه اول ربات تاریخ امروز شمسی درج شده است",
+      "📅 تاریخ امروز:" in _jmain
+      and _jmain.index("📅 تاریخ امروز:") > _jmain.index("وضعیت مصرف اکانت‌های شما")
+      and any(_mn in _jmain for _mn in
+              ("فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
+               "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند")))
+check("تاریخ‌های خروجی Excel (گزارش‌ها) هم شمسی‌اند",
+      export_svc._fmt_dt(_jdt) == "1405/10/04 08:30:15" and export_svc._fmt_dt(None) == "")
+with open(os.path.join(os.path.dirname(__file__), "..", "app", "scheduler", "jobs.py"),
+          encoding="utf-8") as _f:
+    _jobs_src = _f.read()
+check("یادآوری انقضای سرویس تاریخ را شمسی نشان می‌دهد",
+      "_fmt_dt_jalali(expires_at)" in _jobs_src and "expires_at.strftime" not in _jobs_src)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

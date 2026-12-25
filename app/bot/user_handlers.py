@@ -55,6 +55,7 @@ async def show_main(update: Update, tg_id: int):
         _summary = common.user_accounts_summary(tg_id)
         if _summary:
             text = f"{text}\n\n{_summary}"
+        text += f"\n\n📅 تاریخ امروز: {common.jalali_today_text()}"
     if update.callback_query:
         await safe_edit(update.callback_query, text, reply_markup=kb)
     elif update.message:
