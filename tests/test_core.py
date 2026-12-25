@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.2.1 است", APP_VERSION == "1.2.1")
+check("نسخه ربات 1.2.2 است", APP_VERSION == "1.2.2")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.1" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.2" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.2.1" in str(_q.edit_message_text.call_args.args[0]))
+      "1.2.2" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -723,5 +723,36 @@ _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, f"adm:proddelok:{_tmp_prod2.id}", 111))
 check("تأیید حذف محصول، محصول را پاک می‌کند",
       admin_service.get_product(_tmp_prod2.id) is None)
+
+
+print("== اعتبار قابل کپی هنگام تأیید رسید (نسخه 1.2.2) ==")
+from app.bot import common as _common
+from datetime import datetime as _dt, timezone as _tz
+from app.models import PaymentReceipt as _PR
+_ct = _common.credentials_text({"username": "vpnx1", "password": "Pw123"})
+check("یوزر/پسورد به‌صورت code قابل کپی ارسال می‌شود",
+      "<code>vpnx1</code>" in _ct and "<code>Pw123</code>" in _ct)
+check("کاراکترهای خاص در متن اعتبار escape می‌شوند",
+      "<code>a&lt;b</code>" in _common.credentials_text({"username": "a<b", "password": "x"}))
+_o_receipt = orders.create_order(_u5_id, product_id, "card", idempotency_key="v122-receipt")
+with SessionLocal() as db:
+    _rcpt = _PR(order_id=_o_receipt.id, user_id=_u5_id, photo_file_id="PH1", status="pending")
+    db.add(_rcpt); db.commit(); _rcpt_id = _rcpt.id
+_orig_prov = _adm_h.provision_order
+_adm_h.provision_order = lambda oid: {  # type: ignore
+    "username": "vpntest9", "password": "TestPw123", "server_id": server_id,
+    "server_name": "DE-1", "host": "127.0.0.1", "ovpn_port": 1194, "ovpn_proto": "tcp",
+    "expires_at": _dt.now(_tz.utc), "volume_limit_bytes": 0, "concurrent_limit": 3}
+_upd, _q = _fake_cb("receipt:0:a", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h._review_receipt(_upd, _ctx, _rcpt_id, "a", 111))
+_adm_h.provision_order = _orig_prov  # type: ignore
+_send_texts = [(c.kwargs.get("text") or "", c.kwargs.get("parse_mode"))
+               for c in _ctx.bot.send_message.call_args_list]
+check("پس از تأیید مدیر، یوزر/پسورد قابل کپی برای کاربر ارسال شد",
+      any(pm == "HTML" and "<code>vpntest9</code>" in t and "<code>TestPw123</code>" in t
+          for t, pm in _send_texts))
+check("صفحه تأیید مدیر هم رمز عبور را نشان می‌دهد",
+      "TestPw123" in str(_q.edit_message_text.call_args.args[0]))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

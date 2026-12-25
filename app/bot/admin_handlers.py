@@ -185,11 +185,15 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
             db.commit()
     expiry = fmt_dt(result["expires_at"])
     await safe_edit(q, f"✅ رسید #{receipt_id} تأیید و سرویس فعال شد.\n"
-                    f"نام کاربری: {result['username']} — انقضا: {expiry}",
+                    f"نام کاربری: {result['username']}\n🔑 رمز عبور: {result['password']}\nانقضا: {expiry}",
                     reply_markup=back_only("admin"))
     await context.bot.send_message(
         chat_id=user_tg,
         text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry))
+    # یوزر/پسورد قابل کپی برای کاربر (قابل انتخاب/ضربه برای کپی در تلگرام)
+    await context.bot.send_message(
+        chat_id=user_tg, text=common.credentials_text(result), parse_mode="HTML",
+        reply_markup=common.result_keyboard(user_tg, "main"))
     await context.bot.send_document(
         chat_id=user_tg, document=ovpn_document_bytes(result),
         filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما")

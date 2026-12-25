@@ -231,6 +231,9 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
     await safe_edit(q, ACCOUNT_READY.format(username=result["username"],
                                             server=result["server_name"], expiry=expiry),
                     reply_markup=back_only("main"))
+    await context.bot.send_message(
+        chat_id=tg_id, text=common.credentials_text(result), parse_mode="HTML",
+        reply_markup=result_keyboard(tg_id, "main"))
     await context.bot.send_document(
         chat_id=tg_id, document=ovpn_document_bytes(result),
         filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما")
@@ -416,6 +419,9 @@ async def _give_test(update: Update, tg_id: int):
                     f"✅ اکانت تست فعال شد!\nنام کاربری: {result['username']}\n"
                     f"انقضا: {fmt_dt(result['expires_at'], False)}",
                     reply_markup=result_keyboard(tg_id, "main"))
+    await update.callback_query.bot.send_message(
+        chat_id=tg_id, text=common.credentials_text(result), parse_mode="HTML",
+        reply_markup=result_keyboard(tg_id, "main"))
     await update.callback_query.bot.send_document(
         chat_id=tg_id, document=ovpn_document_bytes(result),
         filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ تست")

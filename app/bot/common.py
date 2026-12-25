@@ -3,6 +3,7 @@
 این ماژول بین user_handlers و admin_handlers مشترک است تا import چرخه‌ای رخ ندهد.
 """
 from __future__ import annotations
+import html as _html
 import random
 import re
 import string
@@ -314,6 +315,15 @@ def config_text(result: dict) -> str:
 # ---------------------------------------------------------------------------
 # منوی اصلی و ویرایش امن پیام
 # ---------------------------------------------------------------------------
+def credentials_text(result: dict) -> str:
+    """متن یوزر/پسورد قابل کپی (HTML <code>: با یک ضربه در تلگرام کپی می‌شود)."""
+    u = _html.escape(str(result.get("username") or ""))
+    pw = _html.escape(str(result.get("password") or ""))
+    return ("📋 اطلاعات ورود شما (برای کپی، روی نام کاربری/رمز ضربه بزنید):\n"
+            f"👤 نام کاربری:\n<code>{u}</code>\n"
+            f"🔑 رمز عبور:\n<code>{pw}</code>")
+
+
 def result_keyboard(tg_id: int, back: str = "main"):
     """کیبورد نتیجه برای کاربر جاری: بازگشت + شروع مجدد (+ پنل مدیریت اگر مدیر باشد)."""
     return result_nav(back, is_admin=is_admin(tg_id))
