@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.21 است", APP_VERSION == "1.3.21")
+check("نسخه ربات 1.3.22 است", APP_VERSION == "1.3.22")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.21" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.22" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.21" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.22" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2081,5 +2081,67 @@ with open(os.path.join(os.path.dirname(__file__), "..", "app", "scheduler", "job
 check("اصلاح اکانت‌های قبلی هنگام استارت ربات به‌صورت خودکار اجرا می‌شود",
       "def repair_concurrent_job" in _jobs_src2
       and 'id="repair_concurrent"' in _jobs_src2 and "next_run_time=_now()" in _jobs_src2)
+
+print("== قانون shared-users: ربات‌ساز=3، تست=1، تمدید هر پلن=3 (نسخه 1.3.22) ==")
+with SessionLocal() as db:
+    db.add(User(telegram_id=888061, first_name="SharedRule"))
+    db.commit()
+    _sr_uid = db.query(User).filter_by(telegram_id=888061).first().id
+    db.add_all([
+        UserAccount(user_id=_sr_uid, username="vpnskiptest", password_encrypted="x",
+                    server_id=server_id, status="active", concurrent_limit=1, is_test=True),
+        UserAccount(user_id=_sr_uid, username="vpnskipimp", password_encrypted="x",
+                    server_id=server_id, status="active", concurrent_limit=2, is_imported=True),
+        UserAccount(user_id=_sr_uid, username="vpnfixbot", password_encrypted="x",
+                    server_id=server_id, status="active", concurrent_limit=3),
+    ])
+    db.commit()
+_sr_calls = []
+_orig_fetch_sr = provisioning.um.fetch_existing_users
+_orig_set_sr = provisioning.um.set_concurrent_limit
+provisioning.um.fetch_existing_users = lambda sid: ([
+    {"source": "user-manager", "username": "vpnskiptest", "shared_users": "3"},
+    {"source": "user-manager", "username": "vpnskipimp", "shared_users": "1"},
+    {"source": "user-manager", "username": "vpnfixbot", "shared_users": "1"},
+], [])
+provisioning.um.set_concurrent_limit = lambda sid, uname, n: _sr_calls.append((sid, uname, n))
+provisioning.repair_concurrent_limits()
+provisioning.um.fetch_existing_users = _orig_fetch_sr
+provisioning.um.set_concurrent_limit = _orig_set_sr
+check("اصلاح دوره‌ای فقط ربات‌سازها را ۳ می‌کند؛ تست و ایمپورت‌شده‌ها دست نمی‌خورند",
+      _sr_calls == [(server_id, "vpnfixbot", 3)])
+_one_prod = admin_service.create_product({
+    "name": "پلن یک‌کاربره", "price": 1000, "duration_days": 30, "volume_bytes": 0,
+    "concurrent_connections": 1})
+with SessionLocal() as db:
+    _sr_imp = UserAccount(user_id=_sr_uid, username="vpnrenewimp", password_encrypted="x",
+                          server_id=server_id, status="active", concurrent_limit=1,
+                          is_imported=True,
+                          expires_at=_dt.now(_tz.utc) + _td(days=5))
+    db.add(_sr_imp); db.commit(); _sr_imp_id = _sr_imp.id
+_sr_renew_args = []
+_sr_create_args = []
+_orig_ens_sr = provisioning.um.ensure_profile_and_limitation
+_orig_ren_sr = provisioning.um.renew_user
+_orig_cre_sr = provisioning.um.create_user
+provisioning.um.ensure_profile_and_limitation = lambda *a, **k: "PROF1"
+provisioning.um.renew_user = lambda *a, **k: _sr_renew_args.append(a)
+provisioning.um.create_user = lambda *a, **k: _sr_create_args.append(a) or a[1]
+_o_sr_new = orders.create_order(_u4_id, _one_prod.id, "card", server_id=server_id,
+                                idempotency_key="v1322-create")
+_r_sr_new = provisioning.provision_order(_o_sr_new.id)
+_o_sr_ren = orders.create_order(_u4_id, _one_prod.id, "card", server_id=server_id,
+                                account_id=_sr_imp_id, idempotency_key="v1322-renew")
+provisioning.provision_order(_o_sr_ren.id)
+provisioning.um.ensure_profile_and_limitation = _orig_ens_sr
+provisioning.um.renew_user = _orig_ren_sr
+provisioning.um.create_user = _orig_cre_sr
+with SessionLocal() as db:
+    _sr_imp_db = db.get(UserAccount, _sr_imp_id)
+check("خرید جدید و تمدید اکانت ایمپورت‌شده به هر پلنی shared-users=3 می‌شوند",
+      len(_sr_create_args) == 1 and _sr_create_args[0][4] == 3
+      and _r_sr_new["concurrent_limit"] == 3
+      and len(_sr_renew_args) == 1 and _sr_renew_args[0][3] == 3
+      and _sr_imp_db.concurrent_limit == 3)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

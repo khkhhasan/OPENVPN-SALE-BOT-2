@@ -51,6 +51,12 @@ def _concurrent_or_default(value) -> int:
     return n if 1 <= n <= 20 else 3
 
 
+# قانون shared-users: هر کاربری که ربات می‌سازد (خرید/اکانت اضافی/تمدید به هر پلن)
+# روی MikroTik سه‌کاربره می‌شود؛ اکانت تست از این قانون مستثناست و همیشه ۱ می‌ماند.
+_BOT_CREATED_SHARED_USERS = 3
+_TEST_SHARED_USERS = 1
+
+
 def _bound_profile(product: Product) -> Optional[str]:
     """نام پروفایل UM متصل به محصول (اگر مدیر وصل کرده باشد)."""
     name = (getattr(product, "um_profile_name", None) or "").strip()
@@ -137,15 +143,15 @@ def provision_order(order_id: int) -> dict:
         try:
             if bound:
                 # محصول به پروفایل مشخص MikroTik وصل است: همان پروفایل فعال می‌شود
-                # و shared-users هم صریحاً ست می‌شود (پیش‌فرض ۳) تا یوزر سه‌کاربره شود.
+                # و shared-users هم صریحاً ۳ ست می‌شود تا یوزر سه‌کاربره شود.
                 _assert_bound_profile_exists(server.id, bound)
                 um.create_user(server.id, username, password, bound,
-                               _concurrent_or_default(product.concurrent_connections))
+                               _BOT_CREATED_SHARED_USERS)
             else:
                 profile = um.ensure_profile_and_limitation(
                     server.id, product.name, product.volume_bytes, f"{product.duration_days}d")
                 um.create_user(server.id, username, password, profile,
-                               _concurrent_or_default(product.concurrent_connections))
+                               _BOT_CREATED_SHARED_USERS)
         except MikroTikClientError:
             raise
         except Exception as e:  # noqa: BLE001 — خطای واقعی روتر باید به کاربر/مدیر گزارش شود
@@ -159,7 +165,7 @@ def provision_order(order_id: int) -> dict:
             server_id=server.id, product_id=product.id,
             status="active", expires_at=expiry,
             volume_limit_bytes=product.volume_bytes,
-            concurrent_limit=_concurrent_or_default(product.concurrent_connections),
+            concurrent_limit=_BOT_CREATED_SHARED_USERS,
             seller_id=order.seller_id, referrer_id=order.referrer_id,
             order_id=order.id,
         )
@@ -183,19 +189,18 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
 
     bound = _bound_profile(product)
     now = _now()
+    # در تمدید به هر پلن خریداری‌شده، shared-users برابر ۳ می‌شود (اکانت تست همیشه ۱).
+    _shared = _TEST_SHARED_USERS if getattr(acc, "is_test", False) else _BOT_CREATED_SHARED_USERS
     try:
         if bound:
             # تمدید با پروفایل متصل: انتساب قبلی حذف و همان پروفایل دوباره فعال می‌شود
             # (validity پروفایل از همین لحظه شروع می‌شود)؛ پس انقضای دیتابیس هم از امروز است.
-            # shared-users هم صریحاً ست می‌شود (پیش‌فرض ۳) تا یوزر سه‌کاربره بماند.
             _assert_bound_profile_exists(server.id, bound)
-            um.renew_user(server.id, acc.username, bound,
-                          _concurrent_or_default(product.concurrent_connections))
+            um.renew_user(server.id, acc.username, bound, _shared)
         else:
             profile = um.ensure_profile_and_limitation(
                 server.id, product.name, product.volume_bytes, f"{product.duration_days}d")
-            um.renew_user(server.id, acc.username, profile,
-                          _concurrent_or_default(product.concurrent_connections))
+            um.renew_user(server.id, acc.username, profile, _shared)
     except MikroTikClientError:
         raise
     except Exception as e:  # noqa: BLE001
@@ -225,7 +230,7 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
         except Exception as e:  # noqa: BLE001
             raise MikroTikClientError(f"تنظیم رمز جدید روی MikroTik ناموفق بود: {e}") from e
         acc.password_encrypted = encrypt(_new_pw)
-    acc.concurrent_limit = _concurrent_or_default(product.concurrent_connections)
+    acc.concurrent_limit = _shared
     if order.seller_id:
         acc.seller_id = order.seller_id
     db.add(AuditLog(
@@ -293,20 +298,23 @@ def set_account_concurrent(account_id: int, concurrent: int,
 
 
 def repair_concurrent_limits() -> dict:
-    """اصلاح shared-users اکانت‌های قبلی روی MikroTik بر اساس دیتابیس.
+    """اصلاح shared-users اکانت‌های قبلیِ ساخته‌شده توسط ربات روی MikroTik.
 
-    اکانت‌های ساخته‌شده قبلی (به‌خصوص محصولات پروفایل‌دار که قبلاً shared-users
-    برایشان ست نمی‌شد و پیش‌فرض UM یعنی ۱ می‌ماند) با مقدار دیتابیس همگام می‌شوند؛
-    برای اکانت عادی دیتابیس ۳ است، پس روی UM هم سه‌کاربره می‌شوند. فقط موارد
-    ناهماهنگ set می‌شوند و تنظیم دستی مدیر/اکانت تست (۱) حفظ می‌شود، چون هدف
-    از خود concurrent_limit هر اکانت می‌آید. خروجی: {checked, fixed, missing, failed}.
+    فقط اکانت‌هایی که ربات ساخته است مشمول‌اند؛ اکانت تست (همیشه ۱) و اکانت‌های
+    ایمپورت‌شده از MikroTik دست نمی‌خورند (ایمپورت‌شده هنگام تمدید از طریق ربات
+    به هر پلنی shared-users=3 می‌شود). برای اکانت ربات‌ساز، مقدار دیتابیس (۳)
+    روی UM اعمال می‌شود و فقط موارد ناهماهنگ set می‌شوند؛ تنظیم دستی بعدی مدیر
+    چون در دیتابیس ذخیره می‌شود حفظ می‌گردد.
+    خروجی: {checked, fixed, missing, failed}.
     """
     with SessionLocal() as db:
         rows = [(a.id, a.server_id, a.username,
                  _concurrent_or_default(a.concurrent_limit),
                  int(a.concurrent_limit or 0))
                 for a in db.query(UserAccount)
-                .filter(UserAccount.status != "disabled").all()]
+                .filter(UserAccount.status != "disabled").all()
+                if not getattr(a, "is_test", False)
+                and not getattr(a, "is_imported", False)]
     by_server: dict[int, list] = {}
     for row in rows:
         by_server.setdefault(row[1], []).append(row)
@@ -408,14 +416,14 @@ def add_extra_account(parent_id: int, user_id: int) -> dict:
         profile = um.ensure_profile_and_limitation(
             server.id, product.name, parent.volume_limit_bytes, _remaining_validity(parent))
         um.create_user(server.id, username, password, profile,
-                       _concurrent_or_default(parent.concurrent_limit))
+                       _BOT_CREATED_SHARED_USERS)
         acc = UserAccount(
             user_id=user_id, username=username,
             password_encrypted=encrypt(password), server_id=server.id,
             product_id=parent.product_id, status="active",
             expires_at=parent.expires_at,
             volume_limit_bytes=parent.volume_limit_bytes,
-            concurrent_limit=_concurrent_or_default(parent.concurrent_limit),
+            concurrent_limit=_BOT_CREATED_SHARED_USERS,
             seller_id=parent.seller_id, referrer_id=parent.referrer_id,
             order_id=parent.order_id, is_extra=True)
         db.add(acc)
@@ -465,14 +473,15 @@ def transfer_account(account_id: int, new_server_id: int,
         prod_name = product.name if product else "vpn"
         profile = um.ensure_profile_and_limitation(
             new_server.id, prod_name, acc.volume_limit_bytes, _remaining_validity(acc))
-        um.create_user(new_server.id, acc.username, password, profile,
-                       _concurrent_or_default(acc.concurrent_limit))
+        _target_shared = (_TEST_SHARED_USERS if getattr(acc, "is_test", False)
+                          else _BOT_CREATED_SHARED_USERS)
+        um.create_user(new_server.id, acc.username, password, profile, _target_shared)
         try:
             um.delete_user(old_server_id, acc.username)
         except MikroTikClientError:
             pass
         acc.server_id = new_server.id
-        acc.concurrent_limit = _concurrent_or_default(acc.concurrent_limit)
+        acc.concurrent_limit = _target_shared
         acc.password_encrypted = encrypt(password)
         db.add(AuditLog(
             actor_type="admin" if actor_id else "user", actor_id=actor_id or user_id,

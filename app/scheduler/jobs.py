@@ -205,7 +205,7 @@ def auto_renew_job():
 
 
 def repair_concurrent_job():
-    """اصلاح shared-users اکانت‌های قبلی روی MikroTik (همگام با دیتابیس؛ پیش‌فرض ۳)."""
+    """اصلاح shared-users اکانت‌های قبلیِ ربات‌ساز روی MikroTik (تست/ایمپورت مستثنا)."""
     try:
         from app.services.provisioning import repair_concurrent_limits
         repair_concurrent_limits()
