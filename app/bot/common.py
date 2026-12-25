@@ -630,6 +630,12 @@ def build_main_keyboard(tg_id: int):
         rows = [list(row) for row in kb.inline_keyboard]
         rows.append([InlineKeyboardButton("🎁 اکانت تست", callback_data="test")])
         kb = InlineKeyboardMarkup(rows)
+    # دکمه «شروع مجدد» در پایین صفحه اول هم باشد (مثل همه صفحه‌های دیگر):
+    # با زدنش صفحه اول تازه بارگذاری و مرحله ورودی متنی باقی‌مانده پاک می‌شود.
+    if not any(b.callback_data == "main" for row in kb.inline_keyboard for b in row):
+        rows = [list(row) for row in kb.inline_keyboard]
+        rows.append([InlineKeyboardButton("🏠 شروع مجدد", callback_data="main")])
+        kb = InlineKeyboardMarkup(rows)
     return kb
 
 

@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.17 است", APP_VERSION == "1.3.17")
+check("نسخه ربات 1.3.18 است", APP_VERSION == "1.3.18")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.17" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.18" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.17" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.18" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1962,5 +1962,29 @@ check("جزئیات اکانت کاربر: مصرف صفر «0 B از 30.0 GB» 
 _zu_admin = _adm_h._acc_admin_text(admin_service.get_account_card(_zu_id))
 check("صفحه اکانت مدیر: مصرف صفر «0 B از 30.0 GB» است نه نامحدود",
       "مصرف: 0 B از 30.0 GB" in _zu_admin and "مصرف: نامحدود" not in _zu_admin)
+
+print("== دکمه «🏠 شروع مجدد» در پایین صفحه اول کاربران (نسخه 1.3.18) ==")
+_kb_main_nav = _common.build_main_keyboard(1002)
+_main_cbs = _markup_cbs(_kb_main_nav)
+_main_labels = [b.text for row in _kb_main_nav.inline_keyboard for b in row]
+check("صفحه اول کاربر دکمه «🏠 شروع مجدد» (main) را دقیقاً یک‌بار در آخرین ردیف دارد",
+      _main_cbs.count("main") == 1 and "🏠 شروع مجدد" in _main_labels
+      and _kb_main_nav.inline_keyboard[-1][0].callback_data == "main"
+      and _kb_main_nav.inline_keyboard[-1][0].text == "🏠 شروع مجدد")
+_upd, _q = _fake_cb("main", tg=888020)
+_asyncio.run(_usr_h.show_main(_upd, 888020))
+_main_show_kb = _q.edit_message_text.call_args.kwargs.get("reply_markup")
+check("دکمه شروع مجدد در کیبورد صفحه اولِ نمایش‌داده‌شده (show_main) هم هست",
+      _markup_cbs(_main_show_kb).count("main") == 1)
+with SessionLocal() as db:
+    db.add(_BB(parent="main", label="🏠 شروع مجدد", action="main",
+               role_scope="all", sort=99, is_active=True))
+    db.commit()
+_kb_main_dup = _common.build_main_keyboard(1002)
+check("اگر دکمه main در منوی پویا باشد، دکمه شروع مجدد دوباره اضافه نمی‌شود",
+      _markup_cbs(_kb_main_dup).count("main") == 1)
+with SessionLocal() as db:
+    db.query(_BB).filter_by(action="main").delete()
+    db.commit()
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
