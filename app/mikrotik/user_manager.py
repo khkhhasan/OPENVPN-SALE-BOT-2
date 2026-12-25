@@ -238,20 +238,28 @@ def fetch_existing_users(server_id: int) -> tuple[list[dict], list[str]]:
     """
     users: list[dict] = []
     errors: list[str] = []
+
+    def _is_yes(v) -> bool:
+        return v is True or str(v).strip().lower() in ("yes", "true", "1")
+
+    def _as_name(v) -> str:
+        # librouteros نام‌های صرفاً عددی را int برمی‌گرداند؛ همیشه رشته‌ای کن
+        return "" if v is None else str(v).strip()
+
     # کاربران UM
     try:
         with get_api(server_id) as api:
             for u in api("/user-manager/user/print"):
-                uname = u.get("name") or u.get("username")
+                uname = _as_name(u.get("name") if u.get("name") is not None else u.get("username"))
                 if not uname:
                     continue
                 shared = u.get("shared-users", "1")
-                if shared == "unlimited":
+                if str(shared).strip().lower() == "unlimited":
                     shared = "1"
                 users.append({
                     "source": "user-manager",
                     "username": uname,
-                    "disabled": u.get("disabled", "no") == "yes",
+                    "disabled": _is_yes(u.get("disabled", "no")),
                     "shared_users": shared,
                 })
     except Exception as e:  # noqa: BLE001
@@ -260,11 +268,11 @@ def fetch_existing_users(server_id: int) -> tuple[list[dict], list[str]]:
     try:
         with get_api(server_id) as api:
             for s in api("/ppp/secret/print"):
-                if s.get("service", "any") in ("ovpn", "any", "ppp"):
+                if str(s.get("service", "any")).strip().lower() in ("ovpn", "any", "ppp"):
                     users.append({
                         "source": "ppp-secret",
-                        "username": s.get("name"),
-                        "disabled": s.get("disabled", "no") == "yes",
+                        "username": _as_name(s.get("name")),
+                        "disabled": _is_yes(s.get("disabled", "no")),
                     })
     except Exception as e:  # noqa: BLE001
         errors.append(f"PPP Secret: {e}")

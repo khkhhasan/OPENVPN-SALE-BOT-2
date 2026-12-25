@@ -359,7 +359,9 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
         seen: set[str] = set()
         imported = skipped = 0
         for item in raw:
-            name = (item.get("username") or "").strip()
+            # librouteros نام‌های کاربری صرفاً عددی را به int تبدیل می‌کند؛ همیشه به str تبدیل کن
+            _raw_name = item.get("username")
+            name = "" if _raw_name is None else str(_raw_name).strip()
             if not name or name in seen or name in existing:
                 skipped += 1
                 continue

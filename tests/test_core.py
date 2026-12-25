@@ -217,14 +217,17 @@ _imp_list = [
     {"username": "olduser1", "disabled": False, "shared_users": "2"},
     {"username": r1["username"], "disabled": False, "shared_users": "3"},
     {"username": "olduser1", "disabled": True, "shared_users": "1"},
+    {"username": 778899, "disabled": False, "shared_users": 3},  # نام عددی -> int از librouteros
 ]
 um.import_existing_users = lambda sid: list(_imp_list)  # type: ignore
 um.fetch_existing_users = lambda sid: (list(_imp_list), [])  # type: ignore
 imp = provisioning.import_server_users(server_id, 111)
-check("Import بدون تکرار انجام شد", imp["imported"] == 1 and imp["skipped"] == 2)
+check("Import بدون تکرار انجام شد", imp["imported"] == 2 and imp["skipped"] == 2)
 with SessionLocal() as db:
     old_acc = db.query(UserAccount).filter_by(username="olduser1").first()
     check("اکانت واردشده بدون مالک ثبت شد", old_acc.user_id is None and old_acc.concurrent_limit == 2)
+    check("نام کاربری عددی (int) به رشته تبدیل و وارد شد",
+          db.query(UserAccount).filter_by(username="778899").first() is not None)
     old_id = old_acc.id
 claim_code = provisioning.generate_claim_code(old_id, 111)
 try:
@@ -286,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.1.0 است", APP_VERSION == "1.1.0")
+check("نسخه ربات 1.1.1 است", APP_VERSION == "1.1.1")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -310,6 +313,7 @@ class _FakeApi:
         if path == "/user-manager/user/print":
             yield {"name": "ros7user", "disabled": "no", "shared-users": "4", ".id": "*1"}
             yield {"username": "legacyuser", "disabled": "yes", "shared-users": "1", ".id": "*2"}
+            yield {"name": 445566, "disabled": "no", "shared-users": 2, ".id": "*3"}  # عددی -> int
         elif path == "/ppp/secret/print":
             if self.mode == "ppp_fail":
                 raise RuntimeError("ppp unavailable")
@@ -323,13 +327,13 @@ _orig_get_api = um.get_api
 um.get_api = _fake_get_api  # type: ignore
 _users, _errs = um.fetch_existing_users(server_id)
 check("Import از ROS7 با فیلد name کار می‌کند",
-      {u["username"] for u in _users} == {"ros7user", "legacyuser", "pppuser"} and _errs == [])
+      {u["username"] for u in _users} == {"ros7user", "legacyuser", "pppuser", "445566"} and _errs == [])
 check("Import تعداد اتصال همزمان را از shared-users می‌خواند",
       next(u for u in _users if u["username"] == "ros7user")["shared_users"] == "4")
 _state["mode"] = "ppp_fail"
 _users2, _errs2 = um.fetch_existing_users(server_id)
 check("خطای PPP نتیجه UM را پاک نمی‌کند",
-      {u["username"] for u in _users2} == {"ros7user", "legacyuser"} and len(_errs2) == 1)
+      {u["username"] for u in _users2} == {"ros7user", "legacyuser", "445566"} and len(_errs2) == 1)
 um.get_api = _orig_get_api  # type: ignore
 
 # --- اجرای واقعی فراخوانی‌های تغییردهنده (رگرسیون generator تنبل librouteros) ---
@@ -416,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.1.0" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.1.1" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -507,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.1.0" in str(_q.edit_message_text.call_args.args[0]))
+      "1.1.1" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
