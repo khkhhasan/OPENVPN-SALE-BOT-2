@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.12 است", APP_VERSION == "1.3.12")
+check("نسخه ربات 1.3.13 است", APP_VERSION == "1.3.13")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.12" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.13" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.12" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.13" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1672,5 +1672,46 @@ with SessionLocal() as db:
     check("sync مصرف دانلود و آپلود را جدا ذخیره می‌کند و مجموع = دانلود+آپلود است",
           _sy_row.download_used_bytes == 2 * _GIB and _sy_row.upload_used_bytes == _GIB
           and _sy_row.volume_used_bytes == 3 * _GIB)
+
+print("== دیده‌شدن کاربران ایمپورت‌شده از MikroTik در جستجوی مدیر (نسخه 1.3.13) ==")
+_orig_fetch = um.fetch_existing_users
+um.fetch_existing_users = lambda sid: ([{"username": "vpnimported9", "disabled": False, "shared_users": 2},
+                                        {"username": 445566, "disabled": True, "shared_users": 1}], [])  # type: ignore
+_iu_imp = provisioning.import_server_users(server_id, 111)
+um.fetch_existing_users = _orig_fetch  # type: ignore
+with SessionLocal() as db:
+    _iu_acc = db.query(UserAccount).filter_by(username="vpnimported9").first()
+    _iu_id = _iu_acc.id if _iu_acc else None
+    _iu_numeric = db.query(UserAccount).filter_by(username="445566").first()
+check("اکانت ایمپورت‌شده بدون مالک در جستجوی اکانت‌های ایمپورت‌شده پیدا می‌شود",
+      _iu_imp["imported"] == 2 and _iu_acc is not None and _iu_acc.user_id is None
+      and any(a["id"] == _iu_id for a in admin_service.search_unclaimed_accounts("imported9"))
+      and any(a["username"] == "445566" and a["status"] == "disabled"
+              for a in admin_service.search_unclaimed_accounts("445566")))
+check("اکانت بدون مالک در جستجوی کاربران تلگرام نیست و اکانت دارای مالک در ایمپورت‌ها نمی‌آید",
+      admin_service.search_users("vpnimported9") == []
+      and admin_service.search_unclaimed_accounts("vpnmain1") == [])
+_iu_card = admin_service.get_account_card(_iu_id)
+check("کارت اکانت ایمپورت‌شده بدون مالک باز می‌شود (مسیر ساخت کد Claim)",
+      _iu_card is not None and _iu_card["user_id"] is None
+      and _iu_card["username"] == "vpnimported9")
+
+
+def _iu_search_reply(tg, text):
+    _u, _q = _fake_cb("adm:usersearch", tg=tg)
+    _c = _NS(user_data={}, bot=_AMock())
+    _asyncio.run(_adm_h.handle_text(_u, _c, {"kind": "adm_search_user"}, text))
+    _kb = _u.message.reply_text.call_args.kwargs.get("reply_markup")
+    _btns = [b for row in _kb.inline_keyboard for b in row] if _kb else []
+    return _btns
+
+
+_iu_btns = _iu_search_reply(111, "vpnimported9")
+check("در جستجوی مدیر اصلی، اکانت ایمپورت‌شده با دکمه ورود به اکانت نمایش داده می‌شود",
+      any(b.callback_data == f"adm:acc:{_iu_id}" and "ایمپورت MikroTik" in b.text
+          and "vpnimported9" in b.text for b in _iu_btns))
+_iu_btns_mgr = _iu_search_reply(2001, "vpnimported9")
+check("مدیر عادی (دارای پشتیبان فروش) اکانت‌های ایمپورت‌شده بدون مالک را در جستجو نمی‌بیند",
+      all(b.callback_data != f"adm:acc:{_iu_id}" for b in _iu_btns_mgr))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

@@ -700,6 +700,30 @@ def search_users(query: str, limit: int = 20,
                  "support_admin_id": u.support_admin_id}
                 for _sc, u in scored[:max(1, int(limit or 20))]]
 
+def search_unclaimed_accounts(query: str, limit: int = 20) -> list[dict]:
+    """جستجو در اکانت‌های ایمپورت‌شده از MikroTik که هنوز مالک تلگرام ندارند (user_id خالی).
+
+    این اکانت‌ها کاربر تلگرام نیستند پس در search_users دیده نمی‌شوند؛ جستجو با بخشی از
+    نام کاربری OpenVPN آن‌ها را پیدا می‌کند تا مدیر شعبه اکانت را باز و کد Claim بسازد.
+    """
+    raw = (query or "").strip()
+    if not raw:
+        return []
+    q_norm = _search_norm(raw)
+    q_nospace = q_norm.replace(" ", "")
+    if not q_norm:
+        return []
+    with SessionLocal() as db:
+        rows = db.scalars(select(UserAccount).where(
+            UserAccount.user_id.is_(None)).order_by(UserAccount.id)).all()
+        out = []
+        for a in rows:
+            n = _search_norm(a.username)
+            if n and (q_norm in n or (q_nospace and q_nospace in n.replace(" ", ""))):
+                out.append(_account_dict(db, a))
+        return out[:max(1, int(limit or 20))]
+
+
 def _account_dict(db, a: UserAccount) -> dict:
     srv = db.get(MikroTikServer, a.server_id)
     return {

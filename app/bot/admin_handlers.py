@@ -1845,7 +1845,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         clear_state(context)
         _scope = _support_scope_id(tg_id)
         results = admin_service.search_users(text, support_admin_id=_scope)
-        if not results:
+        # اکانت‌های ایمپورت‌شده از MikroTik بدون مالک: فقط مدیر اصلی (بدون محدوده پشتیبان)
+        unclaimed = (admin_service.search_unclaimed_accounts(text)
+                     if _scope is None else [])
+        if not results and not unclaimed:
             # به‌جای بن‌بست، لیست کاربران اخیر را برای انتخاب نشان بده
             recent = admin_service.list_users(1, 10, _scope)["items"]
 
@@ -1863,7 +1866,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                   f"(@{r['username'] or '—'} #{r['telegram_id']})"
                   + (f" ☎{r['phone_number']}" if r.get("phone_number") else ""),
                   f"adm:user:{r['id']}") for r in results]
-        await update.message.reply_text(f"👥 نتایج جستجو ({len(results)} مورد):",
+        items += [(f"🔑 {a['username']} — ایمپورت MikroTik (بدون مالک) — {a['server_name']}",
+                   f"adm:acc:{a['id']}") for a in unclaimed]
+        await update.message.reply_text(f"👥 نتایج جستجو ({len(items)} مورد):",
                                         reply_markup=list_keyboard(items, "adm:users"))
         return True
 
