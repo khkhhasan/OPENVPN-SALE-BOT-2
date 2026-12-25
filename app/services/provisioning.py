@@ -70,6 +70,8 @@ def _result(acc: UserAccount, server: MikroTikServer, password: str) -> dict:
         "expires_at": acc.expires_at,
         "volume_limit_bytes": acc.volume_limit_bytes,
         "concurrent_limit": acc.concurrent_limit,
+        "is_imported": bool(getattr(acc, "is_imported", False)),
+        "renewals_count": int(getattr(acc, "renewals_count", 0) or 0),
     }
 
 
@@ -197,6 +199,18 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
     acc.volume_used_bytes = 0
     acc.download_used_bytes = 0
     acc.upload_used_bytes = 0
+    acc.renewals_count = int(getattr(acc, "renewals_count", 0) or 0) + 1
+    if getattr(acc, "is_imported", False) and acc.renewals_count >= 2 and not acc.password_encrypted:
+        # تمدید دوم اکانت ایمپورت‌شده: از اینجا کاربر کانفیگ و یوزر/پسورد هم می‌گیرد؛
+        # رمز تازه روی MikroTik تنظیم و در DB ذخیره می‌شود (تا قبلش رمز قدیمی دست نخورده می‌ماند).
+        _new_pw = _gen_password()
+        try:
+            um.set_user_password(server.id, acc.username, _new_pw)
+        except MikroTikClientError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise MikroTikClientError(f"تنظیم رمز جدید روی MikroTik ناموفق بود: {e}") from e
+        acc.password_encrypted = encrypt(_new_pw)
     acc.concurrent_limit = product.concurrent_connections or 3
     if order.seller_id:
         acc.seller_id = order.seller_id
@@ -420,7 +434,8 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
                 server_id=server_id, product_id=None,
                 status="disabled" if item.get("disabled") else "active",
                 concurrent_limit=max(1, shared),
-                volume_limit_bytes=0, volume_used_bytes=0, is_extra=False))
+                volume_limit_bytes=0, volume_used_bytes=0, is_extra=False,
+                is_imported=True))
             imported += 1
         db.add(AuditLog(
             actor_type="admin" if actor_id else "system", actor_id=actor_id,
@@ -460,6 +475,7 @@ def claim_account(user_id: int, username: str, code: str,
         if not acc:
             raise ValueError("نام کاربری یا کد ثبت مالکیت نامعتبر است")
         acc.user_id = user_id
+        acc.is_imported = True
         acc.claim_code = None
         db.add(AuditLog(
             actor_type="user", actor_id=user_id, action="account_claimed",
@@ -468,6 +484,28 @@ def claim_account(user_id: int, username: str, code: str,
         db.commit()
         return {"account_id": acc.id, "username": acc.username,
                 "server_id": acc.server_id}
+
+
+def claim_unclaimed_account(user_id: int, account_id: int) -> dict:
+    """ثبت اکانت ایمپورت‌شده بدون مالک برای کاربرِ تازه‌وارد، از مسیر جستجوی نام کاربری.
+
+    برخلاف Claim با کد، اینجا کاربر اکانت را خودش در ربات پیدا و انتخاب می‌کند.
+    اکانت ثبت‌شده ایمپورت‌شده می‌ماند: کانفیگ و یوزر/پسورد تا بعد از ۲ تمدید موفق
+    تحویل داده نمی‌شود و فقط امکان تمدید فعال است.
+    """
+    with SessionLocal() as db:
+        acc = db.get(UserAccount, int(account_id))
+        if not acc or acc.user_id is not None:
+            raise ValueError("این اکانت یافت نشد یا قبلاً به حساب دیگری ثبت شده است")
+        acc.user_id = user_id
+        acc.is_imported = True
+        acc.claim_code = None
+        db.add(AuditLog(
+            actor_type="user", actor_id=user_id, action="account_claimed",
+            entity="user_account", entity_id=acc.id,
+            detail={"username": acc.username, "server_id": acc.server_id, "via": "search"}))
+        db.commit()
+        return {"account_id": acc.id, "username": acc.username, "server_id": acc.server_id}
 
 
 def account_config_result(account_id: int, user_id: int) -> dict:

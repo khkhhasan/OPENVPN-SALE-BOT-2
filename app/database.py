@@ -60,6 +60,8 @@ def _ensure_added_columns() -> None:
         "user_accounts": {
             "download_used_bytes": "BIGINT",
             "upload_used_bytes": "BIGINT",
+            "is_imported": "BOOLEAN",
+            "renewals_count": "INTEGER",
         },
     }
     wanted_pg = {
@@ -91,6 +93,8 @@ def _ensure_added_columns() -> None:
         "user_accounts": {
             "download_used_bytes": "BIGINT",
             "upload_used_bytes": "BIGINT",
+            "is_imported": "BOOLEAN",
+            "renewals_count": "INTEGER",
         },
     }
     try:
@@ -115,6 +119,15 @@ def _ensure_added_columns() -> None:
             with engine.begin() as conn:
                 for stmt in stmts:
                     conn.execute(text(stmt))
+        # بک‌فیل اکانت‌های ایمپورت‌شده قبلی (رمز ذخیره‌شده ندارند) تا قفل تحویل
+        # کانفیگ/رمز تا ۲ تمدید روی آن‌ها هم اعمال شود.
+        if "user_accounts" in tables:
+            _true = "true" if engine.dialect.name == "postgresql" else "1"
+            with engine.begin() as conn:
+                conn.execute(text(
+                    "UPDATE user_accounts SET is_imported = " + _true +
+                    " WHERE (password_encrypted IS NULL OR password_encrypted = '')"
+                    " AND is_imported IS NOT " + _true))
     except Exception:  # noqa: BLE001 — مهاجرت نباید جلوی استارت ربات را بگیرد
         pass
 

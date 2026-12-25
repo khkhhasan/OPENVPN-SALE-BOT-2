@@ -18,7 +18,7 @@ from app.services import admin_service
 from app.services.orders import create_order, create_wallet_charge_order, mark_paid
 from app.services.provisioning import (
     account_config_result, add_extra_account, delete_extra_account, provision_order,
-    claim_account,
+    claim_account, claim_unclaimed_account,
 )
 from app.mikrotik import user_manager as um
 from app.mikrotik.client import MikroTikClientError
@@ -255,6 +255,15 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
     mark_paid(order_id)
 
     expiry = fmt_dt(result["expires_at"])
+    if common.credentials_locked(result):
+        # تمدید اکانت ایمپورت‌شده (قبل از تمدید دوم): کانفیگ/رمز تحویل نمی‌شود، فقط تمدید انجام شده است.
+        await safe_edit(q, f"✅ تمدید انجام شد!\n👤 {result['username']}\n"
+                           f"سرور: {result['server_name']}\nانقضا: {expiry}\n"
+                           "🔒 کانفیگ و رمز عبور پس از تمدید دوم تحویل داده می‌شود؛ "
+                           "فعلاً فقط امکان تمدید فعال است.",
+                        reply_markup=back_only("main"))
+        await common.deliver_account(context.bot, tg_id, result, with_credentials=False)
+        return
     await safe_edit(q, ACCOUNT_READY.format(username=result["username"],
                                             server=result["server_name"], expiry=expiry),
                     reply_markup=back_only("main"))
@@ -367,9 +376,12 @@ async def _show_account_detail(update: Update, tg_id: int, acc_id: int):
             f"مصرف: {fmt_bytes(card['volume_used_bytes'])} از {fmt_bytes(card['volume_limit_bytes'])}\n"
             f"اتصال همزمان مجاز: {card['concurrent_limit']}\n"
             + ("نوع: اکانت اضافی\n" if card["is_extra"] else "")
-            + ("نوع: اکانت تست\n" if card["is_test"] else ""))
+            + ("نوع: اکانت تست\n" if card["is_test"] else "")
+            + (f"🔒 کانفیگ و رمز عبور پس از تمدید دوم فعال می‌شود "
+               f"(تمدید انجام‌شده: {card.get('renewals_count', 0)} از ۲)\n"
+               if common.credentials_locked(card) else ""))
     rows: list[list[tuple[str, str]]] = []
-    if card["has_password"]:
+    if card["has_password"] and not common.credentials_locked(card):
         rows.append([("📄 دریافت کانفیگ", f"accfg:{acc_id}")])
     rows.append([("🔄 تمدید", f"renewacc:{acc_id}")])
     if card["is_extra"]:
@@ -717,6 +729,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _show_accounts(update, tg_id)
     elif data.startswith("accfg:"):
         acc_id = int(data.split(":")[1])
+        _acc_card = admin_service.get_account_card(acc_id)
+        if _acc_card and common.credentials_locked(_acc_card):
+            await safe_edit(q, "🔒 کانفیگ و رمز عبور این اکانت پس از تمدید دوم تحویل داده می‌شود؛ "
+                               "فعلاً فقط امکان تمدید آن فعال است.",
+                            reply_markup=back_only(f"acc:{acc_id}"))
+            return True
         try:
             result = await asyncio.to_thread(account_config_result, acc_id, user_id_by_tg(tg_id))
         except ValueError as e:
@@ -799,10 +817,22 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         reply_markup=result_keyboard(tg_id, f"myticket:{_tid}"))
     elif data.startswith("myticket:"):
         await _show_ticket(update, tg_id, int(data.split(":")[1]))
+    elif data.startswith("claimpick:"):
+        _uid = user_id_by_tg(tg_id)
+        try:
+            _r = claim_unclaimed_account(_uid, int(data.split(":")[1]))
+        except ValueError as e:
+            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("main"))
+            return True
+        await safe_edit(q, f"✅ اکانت {_r['username']} به حساب شما ثبت شد.\n"
+                           "🔒 تا انجام ۲ تمدید، کانفیگ و رمز عبور نمایش داده نمی‌شود و فقط امکان تمدید فعال است.\n"
+                           "از بخش «اکانت‌های من» می‌توانید اکانت را تمدید کنید.",
+                        reply_markup=result_keyboard(tg_id, "accounts"))
     elif data == "claim":
         set_state(context, "claim_username")
         await safe_edit(q,
-                        "🔑 ثبت اکانت قبلی\n\nنام کاربری OpenVPN قبلی خود را ارسال کنید:",
+                        "🔑 ثبت اکانت قبلی\n\nبخشی از نام کاربری OpenVPN قبلی خود را ارسال کنید تا اکانتتان جستجو شود:\n"
+                        "(کانفیگ و رمز عبور تا بعد از ۲ بار تمدید تحویل داده نمی‌شود؛ فقط امکان تمدید فعال است.)",
                         reply_markup=back_only("main"))
     elif data == "help":
         await safe_edit(q, common.help_text(), reply_markup=back_only("main"))
@@ -909,11 +939,22 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return True
 
     if kind == "claim_username":
-        set_state(context, "claim_code", username=text.strip())
+        # کاربر تازه‌وارد اکانت قبلی‌اش را با بخشی از نام کاربری جستجو می‌کند؛
+        # اکانت‌های بدون مالک ایمپورت‌شده پیدا و برای انتخاب نشان داده می‌شوند.
+        clear_state(context)
+        _found = admin_service.search_unclaimed_accounts(text.strip())
+        if not _found:
+            await update.message.reply_text(
+                "⚠️ اکانت بدون مالکی با این نام کاربری پیدا نشد. "
+                "بخش دیگری از نام کاربری را امتحان کنید یا دوباره از «ثبت اکانت قبلی» شروع کنید.",
+                reply_markup=result_keyboard(tg_id, "main"))
+            return True
+        _items = [(f"👤 {a['username']} — {a['server_name']}", f"claimpick:{a['id']}")
+                  for a in _found]
         await update.message.reply_text(
-            "🔑 کد ثبت مالکیت را از مدیر دریافت و ارسال کنید "
-            "(مدیر آن را در پنل مدیریت برای اکانت شما تولید می‌کند):",
-            reply_markup=result_keyboard(tg_id, "main"))
+            "🔍 اکانت خود را از لیست زیر انتخاب کنید:\n"
+            "🔒 پس از ثبت، تا انجام ۲ تمدید کانفیگ و رمز عبور تحویل داده نمی‌شود و فقط امکان تمدید فعال است.",
+            reply_markup=list_keyboard(_items, "main"))
         return True
 
     if kind == "claim_code":

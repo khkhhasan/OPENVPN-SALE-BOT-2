@@ -237,7 +237,8 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
     # برای کاربر فرستاده می‌شود؛ خطای ارسال هرکدام مانع بقیه نمی‌شود.
     await common.deliver_account(
         context.bot, user_tg, result,
-        intro_text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry))
+        intro_text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry),
+        with_credentials=not common.credentials_locked(result))
 
 
 # ---------------------------------------------------------------------------
@@ -434,6 +435,10 @@ def _acc_admin_text(c: dict) -> str:
             f"وضعیت: {status_fa(c['status'])}\nسرور: {c['server_name']}\n"
             f"انقضا: {fmt_dt(c['expires_at'])}\n"
             f"مصرف: {fmt_bytes(c['volume_used_bytes'])} از {fmt_bytes(c['volume_limit_bytes'])}\n"
+            f"⬇️ دانلود: {fmt_bytes(c.get('download_used_bytes', 0), '0 B')} — "
+            f"⬆️ آپلود: {fmt_bytes(c.get('upload_used_bytes', 0), '0 B')}\n"
+            f"📦 حجم باقی‌مانده: {fmt_bytes(max(int(c['volume_limit_bytes'] or 0) - int(c['volume_used_bytes'] or 0), 0), '0 B') if c['volume_limit_bytes'] else 'نامحدود'}"
+            f" — ⏳ مدت باقی‌مانده: {common._remaining_time_label(c['expires_at'])}\n"
             f"🔗 اتصال همزمان مجاز: {c['concurrent_limit']}\n"
             f"نوع: {'اضافی' if c['is_extra'] else ('تست' if c['is_test'] else 'اصلی')}")
 
@@ -460,6 +465,15 @@ async def _show_user_card(update: Update, tg_id: int, user_id: int):
     for a in card["accounts"]:
         lines.append(f"• {a['username']} — {status_fa(a['status'])} — "
                      f"اتصال همزمان: {a['concurrent_limit']} — انقضا: {fmt_dt(a['expires_at'])}")
+        _dl = int(a.get("download_used_bytes") or 0)
+        _ul = int(a.get("upload_used_bytes") or 0)
+        _tot = _dl + _ul or int(a.get("volume_used_bytes") or 0)
+        _lim = int(a.get("volume_limit_bytes") or 0)
+        lines.append(
+            f"   ⬇️ دانلود: {fmt_bytes(_dl, '0 B')} | ⬆️ آپلود: {fmt_bytes(_ul, '0 B')} | "
+            f"📊 مجموع: {fmt_bytes(_tot, '0 B')}" + (f" از {fmt_bytes(_lim)}" if _lim else " (نامحدود)") +
+            f" | 📦 باقی‌مانده حجم: {fmt_bytes(max(_lim - _tot, 0), '0 B') if _lim else 'نامحدود'}"
+            f" | ⏳ مدت باقی‌مانده: {common._remaining_time_label(a['expires_at'])}")
     rows = [
         [("⛔ مسدود/رفع مسدود", f"adm:userblock:{user_id}")],
         [("💰 اصلاح موجودی کیف پول", f"adm:userwallet:{user_id}")],

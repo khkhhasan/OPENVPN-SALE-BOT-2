@@ -433,15 +433,28 @@ def result_keyboard(tg_id: int, back: str = "main"):
     return result_nav(back, is_admin=is_admin(tg_id))
 
 
+def credentials_locked(acc: dict) -> bool:
+    """آیا تحویل کانفیگ/یوزر/پسورد این اکانت هنوز قفل است؟
+
+    اکانت ایمپورت‌شده از MikroTik (ثبت‌شده با جستجو توسط کاربر تازه‌وارد) تا قبل از
+    انجام ۲ تمدید موفق، کانفیگ و رمز عبور تحویل نمی‌گیرد و فقط امکان تمدید دارد.
+    """
+    if not acc:
+        return False
+    return bool(acc.get("is_imported")) and int(acc.get("renewals_count") or 0) < 2
+
+
 async def deliver_account(bot, tg_id: int, result: dict, *, back: str = "main",
                           caption: str = "📄 فایل کانفیگ OpenVPN شما",
-                          intro_text: Optional[str] = None) -> dict:
+                          intro_text: Optional[str] = None,
+                          with_credentials: bool = True) -> dict:
     """تحویل اکانت تازه‌ساخته به کاربر: پیام تأیید (اختیاری) + یوزر/پسورد جدا + فایل کانفیگ.
 
     ترتیب ارسال: ۱) پیام تأیید (در صورت وجود intro_text) ۲) یوزر/پسورد در پیام جدا و
     قابل کپی ۳) فایل .ovpn. هر ارسال جدا انجام می‌شود تا خطای یکی مانع بقیه نشود و
     «خطایی رخ داد» عمومی نمایش داده نشود؛ اگر ارسال فایل ممکن نشود، متن کانفیگ
     ساخته‌شده به‌جای آن فرستاده می‌شود. خروجی، وضعیت هر ارسال را برمی‌گرداند.
+    با with_credentials=False فقط پیام تأیید می‌رود (اکانت ایمپورت قفل‌شده تا ۲ تمدید).
     """
     sent = {"intro": False, "credentials": False, "document": False, "fallback_text": False}
     kb = result_keyboard(tg_id, back)
@@ -451,6 +464,8 @@ async def deliver_account(bot, tg_id: int, result: dict, *, back: str = "main",
             sent["intro"] = True
         except Exception:  # noqa: BLE001
             logger.exception("ارسال پیام تأیید اکانت ناموفق بود (tg=%s)", tg_id)
+    if not with_credentials:
+        return sent
     try:
         await bot.send_message(chat_id=tg_id, text=credentials_text(result),
                                parse_mode="HTML", reply_markup=kb)

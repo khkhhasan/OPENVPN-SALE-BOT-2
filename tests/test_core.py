@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.13 است", APP_VERSION == "1.3.13")
+check("نسخه ربات 1.3.14 است", APP_VERSION == "1.3.14")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.13" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.14" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.13" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.14" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1713,5 +1713,120 @@ check("در جستجوی مدیر اصلی، اکانت ایمپورت‌شده 
 _iu_btns_mgr = _iu_search_reply(2001, "vpnimported9")
 check("مدیر عادی (دارای پشتیبان فروش) اکانت‌های ایمپورت‌شده بدون مالک را در جستجو نمی‌بیند",
       all(b.callback_data != f"adm:acc:{_iu_id}" for b in _iu_btns_mgr))
+
+print("== جستجوی اکانت قبلی توسط کاربر تازه‌وارد + قفل کانفیگ تا ۲ تمدید + مصرف در پنل مدیر (نسخه 1.3.14) ==")
+with SessionLocal() as db:
+    db.add(User(telegram_id=888030, first_name="Newcomer"))
+    db.commit()
+    _nc_uid = db.query(User).filter_by(telegram_id=888030).first().id
+    _nc_acc1 = UserAccount(user_id=None, username="vpnfound1", password_encrypted="",
+                           server_id=server_id, status="active", is_imported=True,
+                           expires_at=_dt.now(_tz.utc) + _td(days=2, hours=3, minutes=30),
+                           volume_limit_bytes=10 * 1024 ** 3,
+                           download_used_bytes=1024 ** 3,
+                           upload_used_bytes=512 * 1024 ** 2,
+                           volume_used_bytes=1024 ** 3 + 512 * 1024 ** 2)
+    _nc_acc2 = UserAccount(user_id=None, username="vpnfound2", password_encrypted="",
+                           server_id=server_id, status="active", is_imported=True,
+                           volume_limit_bytes=0)
+    db.add_all([_nc_acc1, _nc_acc2]); db.commit()
+    _nc_id1, _nc_id2 = _nc_acc1.id, _nc_acc2.id
+# ب) کاربر تازه‌وارد با بخشی از نام کاربری اکانت قبلی‌اش را جستجو می‌کند
+_upd, _q = _fake_cb("claim", tg=888030)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_text(_upd, _ctx, {"kind": "claim_username"}, "vpnfound"))
+_nc_kb = _upd.message.reply_text.call_args.kwargs.get("reply_markup")
+_nc_cbs = _markup_cbs(_nc_kb)
+check("کاربر تازه‌وارد اکانت قبلی‌اش را با جستجو پیدا می‌کند",
+      f"claimpick:{_nc_id1}" in _nc_cbs and f"claimpick:{_nc_id2}" in _nc_cbs)
+# پ) انتخاب اکانت آن را ثبت می‌کند؛ ثبت دوباره توسط دیگری ممکن نیست
+_upd, _q = _fake_cb(f"claimpick:{_nc_id1}", tg=888030)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, f"claimpick:{_nc_id1}", 888030))
+_nc_claim_txt = str(_q.edit_message_text.call_args.args[0])
+_nc_again = ""
+try:
+    provisioning.claim_unclaimed_account(_nc_uid, _nc_id1)
+except ValueError as e:
+    _nc_again = str(e)
+with SessionLocal() as db:
+    _nc_row = db.get(UserAccount, _nc_id1)
+    check("اکانت با جستجو ثبت شد (بدون کانفیگ/رمز تا ۲ تمدید) و ثبت مجدد آن رد می‌شود",
+          "به حساب شما ثبت شد" in _nc_claim_txt and "۲ تمدید" in _nc_claim_txt
+          and _nc_row.user_id == _nc_uid and _nc_row.is_imported and "ثبت شده" in _nc_again)
+# ت) جزئیات اکانت قفل‌شده: دکمه کانفیگ نیست، دکمه تمدید هست + یادداشت قفل
+_upd, _q = _fake_cb(f"acc:{_nc_id1}", tg=888030)
+_asyncio.run(_usr_h._show_account_detail(_upd, 888030, _nc_id1))
+_nc_detail = str(_q.edit_message_text.call_args.args[0])
+_nc_dcbs = _markup_cbs(_q.edit_message_text.call_args.kwargs.get("reply_markup"))
+check("اکانت قفل‌شده در جزئیات: بدون دکمه کانفیگ، فقط تمدید + توضیح قفل",
+      "کانفیگ و رمز عبور پس از تمدید دوم" in _nc_detail
+      and f"renewacc:{_nc_id1}" in _nc_dcbs and f"accfg:{_nc_id1}" not in _nc_dcbs)
+# ث) حتی با زدن مستقیم کانفیگ هم چیزی فرستاده نمی‌شود
+_upd, _q = _fake_cb(f"accfg:{_nc_id1}", tg=888030)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, f"accfg:{_nc_id1}", 888030))
+check("دریافت کانفیگ اکانت قفل‌شده مسدود است و هیچ فایلی ارسال نمی‌شود",
+      "پس از تمدید دوم" in str(_q.edit_message_text.call_args.args[0])
+      and _ctx.bot.send_document.await_count == 0)
+# ج) مصرف دانلود/آپلود در کارت کاربر و صفحه اکانتِ پنل مدیریت هم نمایش داده می‌شود
+_upd, _q = _fake_cb(f"adm:user:{_nc_uid}")
+_asyncio.run(_adm_h._show_user_card(_upd, 111, _nc_uid))
+_nc_ucard = str(_q.edit_message_text.call_args.args[0])
+_upd2, _q2 = _fake_cb(f"adm:acc:{_nc_id1}")
+_asyncio.run(_adm_h._show_account_admin(_upd2, 111, _nc_id1))
+_nc_acard = str(_q2.edit_message_text.call_args.args[0])
+check("پنل مدیریت: مصرف دانلود/آپلود/مجموع و باقی‌مانده در کارت کاربر و صفحه اکانت نمایش داده می‌شود",
+      all(s in _nc_ucard for s in ("⬇️ دانلود: 1.0 GB", "⬆️ آپلود: 512.0 MB",
+                                   "📊 مجموع: 1.5 GB از 10.0 GB", "📦 باقی‌مانده حجم: 8.5 GB",
+                                   "⏳ مدت باقی‌مانده: 2 روز و 3 ساعت"))
+      and "⬇️ دانلود: 1.0 GB" in _nc_acard and "⬆️ آپلود: 512.0 MB" in _nc_acard
+      and "حجم باقی‌مانده: 8.5 GB" in _nc_acard)
+# د) تحویل با قفل: deliver_account فقط پیام تأیید می‌فرستد
+_nc_bot = _AMock()
+_nc_sent = _asyncio.run(_common.deliver_account(
+    _nc_bot, 888030, {"username": "vpnfound1", "password": "Whatever1", "server_id": server_id,
+                      "host": "127.0.0.1", "ovpn_port": 1194, "ovpn_proto": "tcp"},
+    intro_text="INTRO-ONLY", with_credentials=False))
+check("با قفل تحویل، فقط پیام تأیید می‌رود (نه یوزر/پسورد، نه کانفیگ)",
+      _nc_sent["intro"] and not _nc_sent["credentials"] and not _nc_sent["document"]
+      and _nc_bot.send_message.await_count == 1 and _nc_bot.send_document.await_count == 0)
+# هـ) تمدید اول: شمارنده ۱ می‌شود و هنوز قفل است و رمز دست نخورده
+_nc_pw_calls = []
+_orig_nc_renew = um.renew_user
+_orig_nc_setpw = um.set_user_password
+_orig_nc_ens = um.ensure_profile_and_limitation
+um.renew_user = lambda *a, **k: None  # type: ignore
+um.set_user_password = lambda sid, uname, pw: _nc_pw_calls.append((uname, pw))  # type: ignore
+um.ensure_profile_and_limitation = lambda *a, **k: "vpn-profile"  # type: ignore
+_nc_o1 = orders.create_order(_nc_uid, product_id, "wallet", server_id=server_id,
+                             account_id=_nc_id1, idempotency_key="v114-renew1")
+orders.mark_paid(_nc_o1.id)
+_nc_r1 = provisioning.provision_order(_nc_o1.id)
+with SessionLocal() as db:
+    _nc_after1 = db.get(UserAccount, _nc_id1)
+    check("تمدید اول اکانت ایمپورت‌شده: شمارنده ۱، هنوز قفل، رمز تازه تنظیم نشده",
+          _nc_r1["renewals_count"] == 1 and _common.credentials_locked(_nc_r1)
+          and _nc_after1.renewals_count == 1 and not _nc_after1.password_encrypted
+          and _nc_pw_calls == [])
+# و) تمدید دوم: رمز تازه روی MikroTik تنظیم و تحویل کانفیگ/رمز باز می‌شود
+_nc_o2 = orders.create_order(_nc_uid, product_id, "wallet", server_id=server_id,
+                             account_id=_nc_id1, idempotency_key="v114-renew2")
+orders.mark_paid(_nc_o2.id)
+_nc_r2 = provisioning.provision_order(_nc_o2.id)
+um.renew_user = _orig_nc_renew  # type: ignore
+um.set_user_password = _orig_nc_setpw  # type: ignore
+um.ensure_profile_and_limitation = _orig_nc_ens  # type: ignore
+with SessionLocal() as db:
+    _nc_after2 = db.get(UserAccount, _nc_id1)
+    check("تمدید دوم: رمز تازه تنظیم شد، قفل باز شد و یوزر/پسورد+کانفیگ قابل تحویل است",
+          _nc_r2["renewals_count"] == 2 and not _common.credentials_locked(_nc_r2)
+          and _nc_after2.password_encrypted and _nc_r2["password"]
+          and len(_nc_pw_calls) == 1 and _nc_pw_calls[0][0] == "vpnfound1"
+          and _nc_pw_calls[0][1] == _nc_r2["password"])
+_upd, _q = _fake_cb(f"acc:{_nc_id1}", tg=888030)
+_asyncio.run(_usr_h._show_account_detail(_upd, 888030, _nc_id1))
+check("بعد از ۲ تمدید دکمه دریافت کانفیگ در جزئیات اکانت ظاهر می‌شود",
+      f"accfg:{_nc_id1}" in _markup_cbs(_q.edit_message_text.call_args.kwargs.get("reply_markup")))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

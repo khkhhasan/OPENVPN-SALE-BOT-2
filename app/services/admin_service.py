@@ -736,6 +736,8 @@ def _account_dict(db, a: UserAccount) -> dict:
         "upload_used_bytes": int(a.upload_used_bytes or 0),
         "volume_limit_bytes": int(a.volume_limit_bytes or 0),
         "is_test": bool(a.is_test), "is_extra": bool(a.is_extra),
+        "is_imported": bool(getattr(a, "is_imported", False)),
+        "renewals_count": int(getattr(a, "renewals_count", 0) or 0),
         "has_password": bool(a.password_encrypted),
         "user_id": a.user_id, "created_at": _aware(a.created_at),
         "last_connected_at": _aware(a.last_connected_at),

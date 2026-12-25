@@ -195,6 +195,18 @@ def set_concurrent_limit(server_id: int, username: str, concurrent: int) -> None
         })
 
 
+def set_user_password(server_id: int, username: str, password: str) -> None:
+    """تنظیم رمز عبور کاربر UM موجود (برای تحویل رمز تازه پس از تمدید دوم اکانت ایمپورت‌شده)."""
+    with get_api(server_id) as api:
+        users = _find_um_user(api, username)
+        if not users:
+            raise MikroTikClientError("کاربر یافت نشد")
+        _exec(api, "/user-manager/user/set", **{
+            ".id": users[0][".id"],
+            "password": password,
+        })
+
+
 def enable_user(server_id: int, username: str) -> None:
     with get_api(server_id) as api:
         users = _find_um_user(api, username)
