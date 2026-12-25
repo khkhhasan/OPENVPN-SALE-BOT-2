@@ -52,6 +52,9 @@ async def show_main(update: Update, tg_id: int):
         with SessionLocal() as db:
             first = db.scalar(select(User.first_name).where(User.telegram_id == tg_id))
         text = common.welcome_text(first)
+        _summary = common.user_accounts_summary(tg_id)
+        if _summary:
+            text = f"{text}\n\n{_summary}"
     if update.callback_query:
         await safe_edit(update.callback_query, text, reply_markup=kb)
     elif update.message:

@@ -197,6 +197,8 @@ class UserAccount(Base):
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
     volume_limit_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     volume_used_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    download_used_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    upload_used_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     concurrent_limit: Mapped[int] = mapped_column(Integer, default=3)
     seller_id: Mapped[Optional[int]] = mapped_column(ForeignKey("sellers.id"))
     referrer_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"))

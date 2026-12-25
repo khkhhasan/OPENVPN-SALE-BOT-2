@@ -77,6 +77,8 @@ def sync_usage_job():
             if not acc:
                 continue
             acc.volume_used_bytes = used
+            acc.download_used_bytes = dl
+            acc.upload_used_bytes = ul
             if limit and used >= limit:
                 try:
                     um.disable_user(server_id, username)

@@ -708,6 +708,8 @@ def _account_dict(db, a: UserAccount) -> dict:
         "product_id": a.product_id, "expires_at": _aware(a.expires_at),
         "concurrent_limit": a.concurrent_limit,
         "volume_used_bytes": int(a.volume_used_bytes or 0),
+        "download_used_bytes": int(a.download_used_bytes or 0),
+        "upload_used_bytes": int(a.upload_used_bytes or 0),
         "volume_limit_bytes": int(a.volume_limit_bytes or 0),
         "is_test": bool(a.is_test), "is_extra": bool(a.is_extra),
         "has_password": bool(a.password_encrypted),

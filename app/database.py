@@ -57,6 +57,10 @@ def _ensure_added_columns() -> None:
         "test_account_config": {
             "um_profile_name": "VARCHAR(120)",
         },
+        "user_accounts": {
+            "download_used_bytes": "BIGINT",
+            "upload_used_bytes": "BIGINT",
+        },
     }
     wanted_pg = {
         "mikrotik_servers": {
@@ -83,6 +87,10 @@ def _ensure_added_columns() -> None:
         },
         "test_account_config": {
             "um_profile_name": "VARCHAR(120)",
+        },
+        "user_accounts": {
+            "download_used_bytes": "BIGINT",
+            "upload_used_bytes": "BIGINT",
         },
     }
     try:

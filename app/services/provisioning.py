@@ -195,6 +195,8 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
     acc.status = "active"
     acc.volume_limit_bytes = product.volume_bytes
     acc.volume_used_bytes = 0
+    acc.download_used_bytes = 0
+    acc.upload_used_bytes = 0
     acc.concurrent_limit = product.concurrent_connections or 3
     if order.seller_id:
         acc.seller_id = order.seller_id

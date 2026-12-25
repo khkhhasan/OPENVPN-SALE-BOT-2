@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.11 است", APP_VERSION == "1.3.11")
+check("نسخه ربات 1.3.12 است", APP_VERSION == "1.3.12")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.11" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.12" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.11" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.12" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1602,5 +1602,75 @@ check("خطای فایل هنگام تأیید، تأیید رسید و ارسا
       _da_status == "approved"
       and any(pm == "HTML" and "<code>vpnapprove1</code>" in t for t, pm in _da_texts2)
       and any("<auth-user-pass>" in t and "متن کانفیگ شما" in t for t, _pm in _da_texts2))
+
+print("== نمایش مصرف (دانلود/آپلود/مجموع + باقی‌مانده) در صفحه اول کاربر (نسخه 1.3.12) ==")
+_GIB = 1024 ** 3
+_mp_now = _dt.now(_tz.utc)
+with SessionLocal() as db:
+    db.add(User(telegram_id=888020, first_name="MainPage"))
+    db.commit()
+    _mp_uid = db.query(User).filter_by(telegram_id=888020).first().id
+    db.add_all([
+        UserAccount(user_id=_mp_uid, username="vpnmain1", password_encrypted="x",
+                    server_id=server_id, status="active",
+                    expires_at=_mp_now + _td(days=2, hours=3, minutes=30),
+                    volume_limit_bytes=10 * _GIB, download_used_bytes=_GIB,
+                    upload_used_bytes=_GIB // 2, volume_used_bytes=_GIB + _GIB // 2),
+        UserAccount(user_id=_mp_uid, username="vpnmaintest", password_encrypted="x",
+                    server_id=server_id, status="active", expires_at=None,
+                    volume_limit_bytes=0, download_used_bytes=0,
+                    upload_used_bytes=0, volume_used_bytes=0, is_test=True),
+        UserAccount(user_id=_mp_uid, username="vpnold1", password_encrypted="x",
+                    server_id=server_id, status="expired",
+                    expires_at=_mp_now - _td(days=1),
+                    volume_limit_bytes=5 * _GIB, download_used_bytes=5 * _GIB,
+                    upload_used_bytes=0, volume_used_bytes=5 * _GIB),
+        UserAccount(user_id=_mp_uid, username="vpndisabled1", password_encrypted="x",
+                    server_id=server_id, status="disabled",
+                    volume_limit_bytes=0, download_used_bytes=_GIB,
+                    upload_used_bytes=_GIB, volume_used_bytes=2 * _GIB),
+    ])
+    db.commit()
+_mp_sum = _common.user_accounts_summary(888020)
+check("صفحه اول: دانلود و آپلود جدا + مجموع دستی + حجم و مدت باقی‌مانده هر اکانت",
+      "وضعیت مصرف اکانت‌های شما" in _mp_sum
+      and "👤 vpnmain1 — فعال" in _mp_sum
+      and "⬇️ دانلود: 1.0 GB" in _mp_sum and "⬆️ آپلود: 512.0 MB" in _mp_sum
+      and "📊 مجموع (دانلود+آپلود): 1.5 GB از 10.0 GB" in _mp_sum
+      and "📦 حجم باقی‌مانده: 8.5 GB" in _mp_sum
+      and "⏳ مدت باقی‌مانده: 2 روز و 3 ساعت" in _mp_sum)
+check("اکانت تست نامحدود در خلاصه صفحه اول درست نمایش داده می‌شود",
+      "vpnmaintest (تست)" in _mp_sum and "⬇️ دانلود: 0 B" in _mp_sum
+      and "(حجم نامحدود)" in _mp_sum and "⏳ مدت باقی‌مانده: نامحدود" in _mp_sum)
+check("اکانت منقضی‌شده مدت باقی‌مانده صفر دارد و اکانت disabled نمایش داده نمی‌شود",
+      "vpnold1" in _mp_sum and "منقضی شده (0 روز)" in _mp_sum
+      and "📦 حجم باقی‌مانده: 0 B" in _mp_sum and "vpndisabled1" not in _mp_sum)
+_upd, _q = _fake_cb("main", tg=888020)
+_asyncio.run(_usr_h.show_main(_upd, 888020))
+_mp_main = str(_q.edit_message_text.call_args.args[0])
+check("صفحه اول ربات (show_main) خلاصه مصرف همه اکانت‌ها را نشان می‌دهد",
+      "وضعیت مصرف اکانت‌های شما" in _mp_main and "vpnmain1" in _mp_main
+      and "مجموع (دانلود+آپلود): 1.5 GB" in _mp_main and "vpnmaintest (تست)" in _mp_main)
+# همگام‌سازی مصرف: دانلود/آپلود جدا از MikroTik ذخیره و جمع زده می‌شوند (آخر اجرا شود؛ روی همه اکانت‌های فعال دیگر اثر نمی‌گذارد)
+from app.scheduler import jobs as _jobs
+with SessionLocal() as db:
+    db.add(User(telegram_id=888021, first_name="SyncDlUl"))
+    db.commit()
+    _sy_uid = db.query(User).filter_by(telegram_id=888021).first().id
+    _sy_acc = UserAccount(user_id=_sy_uid, username="vpnsync1", password_encrypted="x",
+                          server_id=server_id, status="active",
+                          volume_limit_bytes=0, download_used_bytes=0,
+                          upload_used_bytes=0, volume_used_bytes=0)
+    db.add(_sy_acc); db.commit(); _sy_id = _sy_acc.id
+_orig_stats = _jobs.um.get_user_stats
+_jobs.um.get_user_stats = lambda sid, uname: (  # type: ignore
+    {"total-download": str(2 * _GIB), "total-upload": str(_GIB)} if uname == "vpnsync1" else {})
+_jobs.sync_usage_job()
+_jobs.um.get_user_stats = _orig_stats  # type: ignore
+with SessionLocal() as db:
+    _sy_row = db.get(UserAccount, _sy_id)
+    check("sync مصرف دانلود و آپلود را جدا ذخیره می‌کند و مجموع = دانلود+آپلود است",
+          _sy_row.download_used_bytes == 2 * _GIB and _sy_row.upload_used_bytes == _GIB
+          and _sy_row.volume_used_bytes == 3 * _GIB)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

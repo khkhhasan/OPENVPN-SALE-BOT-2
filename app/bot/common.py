@@ -18,7 +18,7 @@ from telegram.error import BadRequest
 from app.config import settings
 from app.database import SessionLocal
 from app.models import (Admin, BotButton, BotMessage, MikroTikServer, Seller,
-                          SystemSetting, TestAccountConfig, User)
+                          SystemSetting, TestAccountConfig, User, UserAccount)
 from app.bot import i18n as texts
 from app.bot.keyboards import dynamic_menu, main_menu, result_nav
 
@@ -135,10 +135,10 @@ def rial(n) -> str:
     return f"{int(n or 0):,} ریال"
 
 
-def fmt_bytes(n) -> str:
+def fmt_bytes(n, zero_label: str = "نامحدود") -> str:
     n = int(n or 0)
     if n == 0:
-        return "نامحدود"
+        return zero_label
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if n < 1024:
             return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
@@ -203,6 +203,69 @@ def welcome_text(first_name: Optional[str] = None) -> str:
 
 def help_text() -> str:
     return get_text("help", texts.HELP_TITLE + "\n\n" + texts.HELP_TEXT)
+
+
+def _remaining_time_label(expires_at) -> str:
+    """برچسب مدت باقی‌مانده اکانت: روز (و ساعت)، یا نامحدود/منقضی‌شده."""
+    exp = aware(expires_at)
+    if not exp:
+        return "نامحدود"
+    delta = exp - datetime.now(timezone.utc)
+    if delta.total_seconds() <= 0:
+        return "منقضی شده (0 روز)"
+    days = delta.days
+    hours = delta.seconds // 3600
+    if days > 0:
+        return f"{days} روز" + (f" و {hours} ساعت" if hours else "")
+    if hours > 0:
+        return f"{hours} ساعت"
+    return "کمتر از یک ساعت"
+
+
+def user_accounts_summary(tg_id: int) -> str:
+    """خلاصه مصرف اکانت‌های کاربر برای صفحه اول ربات.
+
+    دانلود و آپلود هر اکانت جدا نمایش داده می‌شود و مجموعشان هم دستی جمع زده می‌شود؛
+    حجم باقی‌مانده و مدت باقی‌مانده (روز) هر اکانت هم کنارش می‌آید. اکانت‌های
+    غیرفعال/حذف‌شده (disabled) نمایش داده نمی‌شوند. اگر کاربر اکانتی نداشته باشد رشته خالی برمی‌گردد.
+    """
+    with SessionLocal() as db:
+        uid = db.scalar(select(User.id).where(User.telegram_id == int(tg_id)))
+        if not uid:
+            return ""
+        accounts = (db.query(UserAccount)
+                    .filter(UserAccount.user_id == uid,
+                            UserAccount.status != "disabled")
+                    .order_by(UserAccount.id).all())
+        if not accounts:
+            return ""
+        shown = accounts[:10]
+        hidden = len(accounts) - len(shown)
+        blocks = []
+        for a in shown:
+            dl = int(a.download_used_bytes or 0)
+            ul = int(a.upload_used_bytes or 0)
+            total = dl + ul  # مجموع دستی دانلود + آپلود
+            if total == 0 and int(a.volume_used_bytes or 0):
+                # اکانت قدیمی قبل از ذخیره مصرف جدا: مجموع از فیلد کل برداشته می‌شود
+                total = int(a.volume_used_bytes or 0)
+            limit = int(a.volume_limit_bytes or 0)
+            kind = " (تست)" if a.is_test else (" (اضافی)" if a.is_extra else "")
+            lines = [
+                f"👤 {a.username}{kind} — {status_fa(a.status)}",
+                f"⬇️ دانلود: {fmt_bytes(dl, '0 B')}",
+                f"⬆️ آپلود: {fmt_bytes(ul, '0 B')}",
+                f"📊 مجموع (دانلود+آپلود): {fmt_bytes(total, '0 B')}"
+                + (f" از {fmt_bytes(limit)}" if limit else " (حجم نامحدود)"),
+            ]
+            if limit:
+                lines.append(f"📦 حجم باقی‌مانده: {fmt_bytes(max(limit - total, 0), '0 B')}")
+            lines.append(f"⏳ مدت باقی‌مانده: {_remaining_time_label(a.expires_at)}")
+            blocks.append("\n".join(lines))
+        text = "📊 وضعیت مصرف اکانت‌های شما:\n\n" + "\n\n".join(blocks)
+        if hidden:
+            text += f"\n\n… و {hidden} اکانت دیگر در بخش «👤 اکانت‌های من»"
+        return text
 
 
 def referral_enabled() -> bool:
