@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.5 است", APP_VERSION == "1.3.5")
+check("نسخه ربات 1.3.6 است", APP_VERSION == "1.3.6")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.5" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.6" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.5" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.6" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1183,5 +1183,17 @@ with SessionLocal() as db:
     _trow = db.query(_BB).filter_by(action="test").first()
     _trow.is_active = True
     db.commit()
+
+
+print("== حذف دکمه تعلیق/تغییر لوکیشن از اکانت کاربر (نسخه 1.3.6) ==")
+_upd, _q = _fake_cb(f"acc:{_r_bound['account_id']}", tg=3004)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, f"acc:{_r_bound['account_id']}", 3004))
+_acc_kb = _q.edit_message_text.call_args.kwargs.get("reply_markup")
+_acc_cbs = _markup_cbs(_acc_kb)
+check("دکمه‌های تعلیق و تغییر لوکیشن در صفحه اکانت کاربر نیستند",
+      not any(c.startswith(("accsusp:", "accres:", "accloc:")) for c in _acc_cbs)
+      and any(c.startswith("accfg:") for c in _acc_cbs)
+      and any(c.startswith("renewacc:") for c in _acc_cbs))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

@@ -18,7 +18,7 @@ from app.services import admin_service
 from app.services.orders import create_order, create_wallet_charge_order, mark_paid
 from app.services.provisioning import (
     account_config_result, add_extra_account, delete_extra_account, provision_order,
-    resume_account, suspend_account, transfer_account, claim_account,
+    claim_account,
 )
 from app.mikrotik import user_manager as um
 from app.mikrotik.client import MikroTikClientError
@@ -352,15 +352,10 @@ async def _show_account_detail(update: Update, tg_id: int, acc_id: int):
     if card["has_password"]:
         rows.append([("📄 دریافت کانفیگ", f"accfg:{acc_id}")])
     rows.append([("🔄 تمدید", f"renewacc:{acc_id}")])
-    if card["status"] == "active":
-        rows.append([("⏸ تعلیق موقت", f"accsusp:{acc_id}")])
-    elif card["status"] == "suspended":
-        rows.append([("▶️ فعال‌سازی", f"accres:{acc_id}")])
     if card["is_extra"]:
         rows.append([("🗑 حذف اکانت اضافی", f"accextradel:{acc_id}")])
     elif not card["is_test"]:
         rows.append([("➕ افزودن اکانت اضافی", f"accextra:{acc_id}")])
-    rows.append([("🌐 تغییر لوکیشن/سرور", f"accloc:{acc_id}")])
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "accounts"))
 
 
@@ -669,50 +664,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"acc:{acc_id}"))
             return True
         await safe_edit(q, "✅ اکانت اضافی حذف شد.", reply_markup=back_only("accounts"))
-    elif data.startswith("accloc:"):
-        acc_id = int(data.split(":")[1])
-        context.user_data["transfer_acc_id"] = acc_id
-        card = admin_service.get_account_card(acc_id)
-        with SessionLocal() as db:
-            servers = db.scalars(select(MikroTikServer).where(
-                MikroTikServer.is_active.is_(True))).all()
-            items = [(f"🌐 {s.name}", f"acclo2:{s.id}") for s in servers
-                     if card and s.id != card["server_id"]]
-        if not items:
-            await safe_edit(q, "⚠️ سرور دیگری برای انتقال وجود ندارد.",
-                            reply_markup=back_only(f"acc:{acc_id}"))
-            return True
-        await safe_edit(q, "🌐 سرور مقصد را انتخاب کنید:",
-                        reply_markup=list_keyboard(items, f"acc:{acc_id}"))
-    elif data.startswith("acclo2:"):
-        acc_id = context.user_data.get("transfer_acc_id")
-        new_sid = int(data.split(":")[1])
-        if not acc_id:
-            await safe_edit(q, "⚠️ ابتدا اکانت را انتخاب کنید.", reply_markup=back_only("accounts"))
-            return True
-        try:
-            result = await asyncio.to_thread(
-                transfer_account, acc_id, new_sid, user_id_by_tg(tg_id))
-        except (ValueError, MikroTikClientError) as e:
-            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"acc:{acc_id}"))
-            return True
-        await _account_action_done(update, context, tg_id, acc_id,
-                                   "✅ اکانت به سرور جدید منتقل شد و کانفیگ جدید ارسال می‌شود.",
-                                   doc_result=result)
-    elif data.startswith("accsusp:"):
-        acc_id = int(data.split(":")[1])
-        try:
-            await asyncio.to_thread(suspend_account, acc_id, user_id_by_tg(tg_id))
-            await _show_account_detail(update, tg_id, acc_id)
-        except (ValueError, MikroTikClientError) as e:
-            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"acc:{acc_id}"))
-    elif data.startswith("accres:"):
-        acc_id = int(data.split(":")[1])
-        try:
-            await asyncio.to_thread(resume_account, acc_id, user_id_by_tg(tg_id))
-            await _show_account_detail(update, tg_id, acc_id)
-        except (ValueError, MikroTikClientError) as e:
-            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"acc:{acc_id}"))
     elif data.startswith("acc:"):
         await _show_account_detail(update, tg_id, int(data.split(":")[1]))
     elif data == "referral":
