@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.26 است", APP_VERSION == "1.3.26")
+check("نسخه ربات 1.3.27 است", APP_VERSION == "1.3.27")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.26" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.27" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.26" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.27" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2392,5 +2392,22 @@ check("رد درخواست توسط مدیر اصلی: قفل با همان ۲ �
       _created2 and _rev2["status"] == "rejected" and _req2_db.status == "rejected"
       and _idv2_db.identity_verified is False
       and _common.credentials_locked(admin_service.get_account_card(_idv2_id)))
+
+print("== مهاجرت جدول تأیید هویت روی دیتابیس قدیمی؛ پنل مدیریت نباید خطا بدهد (نسخه 1.3.27) ==")
+from sqlalchemy import inspect as _sa_inspect, text as _sa_text
+from app.database import engine as _mig_engine, _ensure_added_columns as _ensure_cols
+with _mig_engine.begin() as _conn:
+    _conn.execute(_sa_text("DROP TABLE IF EXISTS identity_verification_requests"))
+check("سناریوی دیتابیس قدیمی بدون جدول جدید بازسازی شد",
+      "identity_verification_requests" not in _sa_inspect(_mig_engine).get_table_names())
+_ensure_cols()
+check("مهاجرت خودکار جدول غایب را می‌سازد و خواندن درخواست‌های در انتظار خطا نمی‌دهد",
+      "identity_verification_requests" in _sa_inspect(_mig_engine).get_table_names()
+      and provisioning.list_pending_identity_requests() == [])
+_upd, _q = _fake_cb("admin", tg=111)
+_ctx_home = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx_home, "admin", 111))
+check("بعد از مهاجرت، صفحه اصلی پنل مدیریت بدون خطا باز می‌شود",
+      "پنل مدیریت" in str(_q.edit_message_text.call_args.args[0]))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

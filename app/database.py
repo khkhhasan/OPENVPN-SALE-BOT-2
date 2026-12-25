@@ -123,6 +123,45 @@ def _ensure_added_columns() -> None:
             with engine.begin() as conn:
                 for stmt in stmts:
                     conn.execute(text(stmt))
+        # جدول درخواست‌های تأیید هویت (۱.۳.۲۶): روی دیتابیس قبلی create_all آن را
+        # نمی‌سازد و فقط init_db آن را ایجاد می‌کرد؛ اگر سرور فقط با main اجرا شود
+        # جدول غایب می‌ماند و صفحه اصلی پنل مدیریت (خواندن شمارنده درخواست‌ها) خطا می‌داد.
+        if ("identity_verification_requests" not in tables
+                and {"user_accounts", "users", "admins"} <= tables):
+            if engine.dialect.name == "postgresql":
+                _ct = (
+                    "CREATE TABLE IF NOT EXISTS identity_verification_requests ("
+                    "id SERIAL PRIMARY KEY, "
+                    "account_id INTEGER NOT NULL REFERENCES user_accounts(id), "
+                    "user_id INTEGER NOT NULL REFERENCES users(id), "
+                    "requested_to_admin_id INTEGER REFERENCES admins(id), "
+                    "status VARCHAR(20) NOT NULL, "
+                    "reviewed_by_tg BIGINT, "
+                    "created_at TIMESTAMP NOT NULL, "
+                    "reviewed_at TIMESTAMP)"
+                )
+            elif engine.dialect.name == "sqlite":
+                _ct = (
+                    "CREATE TABLE IF NOT EXISTS identity_verification_requests ("
+                    "id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, "
+                    "account_id INTEGER NOT NULL REFERENCES user_accounts(id), "
+                    "user_id INTEGER NOT NULL REFERENCES users(id), "
+                    "requested_to_admin_id INTEGER REFERENCES admins(id), "
+                    "status VARCHAR(20) NOT NULL, "
+                    "reviewed_by_tg BIGINT, "
+                    "created_at DATETIME NOT NULL, "
+                    "reviewed_at DATETIME)"
+                )
+            else:
+                _ct = None
+            if _ct:
+                with engine.begin() as conn:
+                    conn.execute(text(_ct))
+                    for _col in ("account_id", "user_id", "requested_to_admin_id"):
+                        conn.execute(text(
+                            f"CREATE INDEX IF NOT EXISTS ix_identity_verification_requests_{_col} "
+                            f"ON identity_verification_requests ({_col})"))
+                tables.add("identity_verification_requests")
         # بک‌فیل اکانت‌های ایمپورت‌شده قبلی (رمز ذخیره‌شده ندارند) تا قفل تحویل
         # کانفیگ/رمز تا ۲ تمدید روی آن‌ها هم اعمال شود.
         if "user_accounts" in tables:

@@ -110,10 +110,13 @@ async def _show_admin_home(update: Update, tg_id: int):
     items = [(label, cb) for label, cb, perm in SECTIONS if has_perm(tg_id, perm)]
     items.append(("🧾 رسیدهای در انتظار بررسی", "adm_receipts"))
     if has_perm(tg_id, "users"):
-        _scope_home = _support_scope_id(tg_id)
-        _pending_idv = [r for r in list_pending_identity_requests()
-                        if _scope_home is None
-                        or r.get("requested_to_admin_id") == _scope_home]
+        try:
+            _scope_home = _support_scope_id(tg_id)
+            _pending_idv = [r for r in list_pending_identity_requests()
+                            if _scope_home is None
+                            or r.get("requested_to_admin_id") == _scope_home]
+        except Exception:  # noqa: BLE001 — شمارنده اختیاری نباید باز شدن پنل را خراب کند
+            _pending_idv = []
         if _pending_idv:
             items.append((f"🪪 تأیید هویت‌های در انتظار ({len(_pending_idv)})",
                           "adm:idvs"))
@@ -165,8 +168,15 @@ async def _show_identity_requests(update: Update, tg_id: int):
     if await _deny(update, tg_id, "users"):
         return
     _scope = _support_scope_id(tg_id)
-    _pending = [r for r in list_pending_identity_requests()
-                if _scope is None or r.get("requested_to_admin_id") == _scope]
+    try:
+        _pending = [r for r in list_pending_identity_requests()
+                    if _scope is None or r.get("requested_to_admin_id") == _scope]
+    except Exception:  # noqa: BLE001
+        await safe_edit(update.callback_query,
+                        "⚠️ جدول درخواست‌های تأیید هویت در دیتابیس موجود نیست؛ "
+                        "ربات را یک‌بار ری‌استارت کنید تا ساخته شود.",
+                        reply_markup=back_only("admin"))
+        return
     if not _pending:
         await safe_edit(update.callback_query,
                         "✅ درخواست تأیید هویت در انتظاری وجود ندارد.",
