@@ -436,12 +436,14 @@ def result_keyboard(tg_id: int, back: str = "main"):
 def credentials_locked(acc: dict) -> bool:
     """آیا تحویل کانفیگ/یوزر/پسورد این اکانت هنوز قفل است؟
 
-    اکانت ایمپورت‌شده از MikroTik (ثبت‌شده با جستجو توسط کاربر تازه‌وارد) تا قبل از
-    انجام ۲ تمدید موفق، کانفیگ و رمز عبور تحویل نمی‌گیرد و فقط امکان تمدید دارد.
+    هر اکانتی که کاربر با جستجو پیدا و در ربات ثبت کرده باشد (ایمپورت‌شده از MikroTik
+    یا اکانت ساخته‌شده قبلی) و نیز اکانت ایمپورت‌شده قدیمی، تا قبل از انجام ۲ تمدید
+    موفق از زمان ثبت، کانفیگ و رمز عبور تحویل نمی‌گیرد و فقط امکان تمدید دارد.
     """
     if not acc:
         return False
-    return bool(acc.get("is_imported")) and int(acc.get("renewals_count") or 0) < 2
+    _found_by_search = bool(acc.get("is_imported") or acc.get("search_claimed"))
+    return _found_by_search and int(acc.get("renewals_count") or 0) < 2
 
 
 async def deliver_account(bot, tg_id: int, result: dict, *, back: str = "main",

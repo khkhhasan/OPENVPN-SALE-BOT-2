@@ -71,6 +71,7 @@ def _result(acc: UserAccount, server: MikroTikServer, password: str) -> dict:
         "volume_limit_bytes": acc.volume_limit_bytes,
         "concurrent_limit": acc.concurrent_limit,
         "is_imported": bool(getattr(acc, "is_imported", False)),
+        "search_claimed": bool(getattr(acc, "search_claimed", False)),
         "renewals_count": int(getattr(acc, "renewals_count", 0) or 0),
     }
 
@@ -487,23 +488,31 @@ def claim_account(user_id: int, username: str, code: str,
 
 
 def claim_unclaimed_account(user_id: int, account_id: int) -> dict:
-    """ثبت اکانت ایمپورت‌شده بدون مالک برای کاربرِ تازه‌وارد، از مسیر جستجوی نام کاربری.
+    """ثبت اکانتی که کاربر با جستجوی نام کاربری پیدا کرده، برای همان کاربر.
 
-    برخلاف Claim با کد، اینجا کاربر اکانت را خودش در ربات پیدا و انتخاب می‌کند.
-    اکانت ثبت‌شده ایمپورت‌شده می‌ماند: کانفیگ و یوزر/پسورد تا بعد از ۲ تمدید موفق
-    تحویل داده نمی‌شود و فقط امکان تمدید فعال است.
+    هر اکانتی که از مسیر جستجو ثبت شود (چه ایمپورت‌شده بدون مالک از MikroTik، چه
+    اکانت ساخته‌شده قبلی ربات که به حساب تلگرام دیگری بوده) تا انجام ۲ تمدید موفق
+    از زمان ثبت، کانفیگ و یوزر/پسورد تحویل نمی‌گیرد و فقط امکان تمدید فعال است؛
+    شمارنده تمدید در لحظه ثبت صفر می‌شود.
     """
     with SessionLocal() as db:
         acc = db.get(UserAccount, int(account_id))
-        if not acc or acc.user_id is not None:
-            raise ValueError("این اکانت یافت نشد یا قبلاً به حساب دیگری ثبت شده است")
+        if not acc:
+            raise ValueError("این اکانت یافت نشد")
+        if acc.user_id == user_id:
+            raise ValueError("این اکانت قبلاً به حساب شما ثبت شده است")
+        _prev_owner = acc.user_id
         acc.user_id = user_id
-        acc.is_imported = True
+        acc.search_claimed = True
+        acc.renewals_count = 0
+        if _prev_owner is None:
+            acc.is_imported = True
         acc.claim_code = None
         db.add(AuditLog(
             actor_type="user", actor_id=user_id, action="account_claimed",
             entity="user_account", entity_id=acc.id,
-            detail={"username": acc.username, "server_id": acc.server_id, "via": "search"}))
+            detail={"username": acc.username, "server_id": acc.server_id,
+                    "via": "search", "previous_user_id": _prev_owner}))
         db.commit()
         return {"account_id": acc.id, "username": acc.username, "server_id": acc.server_id}
 

@@ -940,16 +940,17 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if kind == "claim_username":
         # کاربر تازه‌وارد اکانت قبلی‌اش را با بخشی از نام کاربری جستجو می‌کند؛
-        # اکانت‌های بدون مالک ایمپورت‌شده پیدا و برای انتخاب نشان داده می‌شوند.
+        # اکانت‌های پیدا‌شده (به‌جز اکانت‌های خود کاربر) برای انتخاب نشان داده می‌شوند و
+        # تحویل کانفیگ/رمز آن‌ها تا ۲ تمدید موفق بعد از ثبت قفل می‌ماند.
         clear_state(context)
-        _found = admin_service.search_unclaimed_accounts(text.strip())
+        _found = admin_service.search_accounts_for_claim(text.strip(), tg_id)
         if not _found:
             await update.message.reply_text(
-                "⚠️ اکانت بدون مالکی با این نام کاربری پیدا نشد. "
+                "⚠️ اکانتی با این نام کاربری پیدا نشد. "
                 "بخش دیگری از نام کاربری را امتحان کنید یا دوباره از «ثبت اکانت قبلی» شروع کنید.",
                 reply_markup=result_keyboard(tg_id, "main"))
             return True
-        _items = [(f"👤 {a['username']} — {a['server_name']}", f"claimpick:{a['id']}")
+        _items = [(f"👤 {a['username']} — {a['server_name']}", f"claimpick:{a['account_id']}")
                   for a in _found]
         await update.message.reply_text(
             "🔍 اکانت خود را از لیست زیر انتخاب کنید:\n"

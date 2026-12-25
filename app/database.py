@@ -62,6 +62,7 @@ def _ensure_added_columns() -> None:
             "upload_used_bytes": "BIGINT",
             "is_imported": "BOOLEAN",
             "renewals_count": "INTEGER",
+            "search_claimed": "BOOLEAN",
         },
     }
     wanted_pg = {
@@ -95,6 +96,7 @@ def _ensure_added_columns() -> None:
             "upload_used_bytes": "BIGINT",
             "is_imported": "BOOLEAN",
             "renewals_count": "INTEGER",
+            "search_claimed": "BOOLEAN",
         },
     }
     try:

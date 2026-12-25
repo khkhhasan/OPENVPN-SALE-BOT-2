@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.14 است", APP_VERSION == "1.3.14")
+check("نسخه ربات 1.3.15 است", APP_VERSION == "1.3.15")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.14" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.15" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.14" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.15" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1828,5 +1828,85 @@ _upd, _q = _fake_cb(f"acc:{_nc_id1}", tg=888030)
 _asyncio.run(_usr_h._show_account_detail(_upd, 888030, _nc_id1))
 check("بعد از ۲ تمدید دکمه دریافت کانفیگ در جزئیات اکانت ظاهر می‌شود",
       f"accfg:{_nc_id1}" in _markup_cbs(_q.edit_message_text.call_args.kwargs.get("reply_markup")))
+
+print("== قفل کانفیگ برای هر اکانت پیدا‌شده با جستجو در ربات (نسخه 1.3.15) ==")
+with SessionLocal() as db:
+    db.add(User(telegram_id=888031, first_name="OldOwner"))
+    db.add(User(telegram_id=888032, first_name="Searcher"))
+    db.commit()
+    _sc_a_uid = db.query(User).filter_by(telegram_id=888031).first().id
+    _sc_b_uid = db.query(User).filter_by(telegram_id=888032).first().id
+    _sc_acc = UserAccount(user_id=_sc_a_uid, username="vpnclaimed1",
+                          password_encrypted=encrypt("OldPw12345"),
+                          server_id=server_id, status="active",
+                          expires_at=_dt.now(_tz.utc) + _td(days=2, hours=3, minutes=30),
+                          volume_limit_bytes=10 * 1024 ** 3,
+                          download_used_bytes=1024 ** 3,
+                          upload_used_bytes=512 * 1024 ** 2,
+                          volume_used_bytes=1024 ** 3 + 512 * 1024 ** 2)
+    db.add(_sc_acc); db.commit(); _sc_id = _sc_acc.id
+# الف) کاربر جستجوکننده اکانتِ مالک دیگر را پیدا می‌کند؛ مالک فعلی اکانت خودش را در جستجو نمی‌بیند
+_upd, _q = _fake_cb("claim", tg=888032)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_text(_upd, _ctx, {"kind": "claim_username"}, "vpnclaimed"))
+_sc_cbs = _markup_cbs(_upd.message.reply_text.call_args.kwargs.get("reply_markup"))
+check("هر اکانت پیدا‌شده با جستجو (حتی دارای مالک دیگر) قابل انتخاب است، اکانت خود کاربر نه",
+      f"claimpick:{_sc_id}" in _sc_cbs
+      and any(r["account_id"] == _sc_id
+              for r in admin_service.search_accounts_for_claim("vpnclaimed", 888032))
+      and admin_service.search_accounts_for_claim("vpnclaimed", 888031) == [])
+# ب) ثبت با جستجو: مالک عوض می‌شود، قفل فعال، رمز ذخیره‌شده دست‌نخورده
+_upd, _q = _fake_cb(f"claimpick:{_sc_id}", tg=888032)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, f"claimpick:{_sc_id}", 888032))
+with SessionLocal() as db:
+    _sc_row = db.get(UserAccount, _sc_id)
+    _sc_card = admin_service.get_account_card(_sc_id)
+    check("اکانت با جستجو به کاربر جدید ثبت و کانفیگ/رمز تا ۲ تمدید قفل شد",
+          _sc_row.user_id == _sc_b_uid and _sc_row.search_claimed
+          and _sc_row.renewals_count == 0
+          and decrypt(_sc_row.password_encrypted) == "OldPw12345"
+          and _common.credentials_locked(_sc_card))
+# پ) جزئیات + دریافت مستقیم کانفیگ برای کاربر جدید مسدود است (با اینکه رمز در DB هست)
+_upd, _q = _fake_cb(f"acc:{_sc_id}", tg=888032)
+_asyncio.run(_usr_h._show_account_detail(_upd, 888032, _sc_id))
+_sc_dcbs = _markup_cbs(_q.edit_message_text.call_args.kwargs.get("reply_markup"))
+_upd, _q = _fake_cb(f"accfg:{_sc_id}", tg=888032)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, f"accfg:{_sc_id}", 888032))
+check("کاربر جدید نه دکمه کانفیگ می‌بیند نه با زدن مستقیم فایل می‌گیرد (فقط تمدید)",
+      f"accfg:{_sc_id}" not in _sc_dcbs and f"renewacc:{_sc_id}" in _sc_dcbs
+      and "پس از تمدید دوم" in str(_q.edit_message_text.call_args.args[0])
+      and _ctx.bot.send_document.await_count == 0)
+# ت) تمدید اول: هنوز قفل، رمز عوض نشده؛ تمدید دوم: قفل باز
+_sc_pw_calls = []
+_orig_sc_renew = um.renew_user
+_orig_sc_setpw = um.set_user_password
+_orig_sc_ens = um.ensure_profile_and_limitation
+um.renew_user = lambda *a, **k: None  # type: ignore
+um.set_user_password = lambda sid, uname, pw: _sc_pw_calls.append((uname, pw))  # type: ignore
+um.ensure_profile_and_limitation = lambda *a, **k: "vpn-profile"  # type: ignore
+_sc_o1 = orders.create_order(_sc_b_uid, product_id, "wallet", server_id=server_id,
+                             account_id=_sc_id, idempotency_key="v115-renew1")
+orders.mark_paid(_sc_o1.id)
+_sc_r1 = provisioning.provision_order(_sc_o1.id)
+_sc_o2 = orders.create_order(_sc_b_uid, product_id, "wallet", server_id=server_id,
+                             account_id=_sc_id, idempotency_key="v115-renew2")
+orders.mark_paid(_sc_o2.id)
+_sc_r2 = provisioning.provision_order(_sc_o2.id)
+um.renew_user = _orig_sc_renew  # type: ignore
+um.set_user_password = _orig_sc_setpw  # type: ignore
+um.ensure_profile_and_limitation = _orig_sc_ens  # type: ignore
+with SessionLocal() as db:
+    _sc_after = db.get(UserAccount, _sc_id)
+    check("تا تمدید دوم قفل است؛ بعد از آن کانفیگ/رمز تحویل داده می‌شود (رمز قبلی سالم)",
+          _sc_r1["renewals_count"] == 1 and _common.credentials_locked(_sc_r1)
+          and _sc_r2["renewals_count"] == 2 and not _common.credentials_locked(_sc_r2)
+          and decrypt(_sc_after.password_encrypted) == "OldPw12345" and _sc_pw_calls == [])
+_upd, _q = _fake_cb(f"acc:{_sc_id}", tg=888032)
+_asyncio.run(_usr_h._show_account_detail(_upd, 888032, _sc_id))
+check("بعد از ۲ تمدید، دکمه کانفیگ اکانت پیدا‌شده با جستجو ظاهر می‌شود",
+      f"accfg:{_sc_id}" in _markup_cbs(_q.edit_message_text.call_args.kwargs.get("reply_markup"))
+      and admin_service.search_accounts_for_claim("vpnclaimed", 888032) == [])
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

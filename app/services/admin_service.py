@@ -724,6 +724,36 @@ def search_unclaimed_accounts(query: str, limit: int = 20) -> list[dict]:
         return out[:max(1, int(limit or 20))]
 
 
+def search_accounts_for_claim(query: str, telegram_id: int, limit: int = 20) -> list[dict]:
+    """جستجوی اکانت OpenVPN توسط کاربر تازه‌وارد (بخش «ثبت اکانت قبلی»).
+
+    با بخشی از نام کاربری، همه اکانت‌ها جز اکانت‌های خودِ همین کاربر پیدا می‌شوند
+    (بدون مالکِ ایمپورت‌شده یا متعلق به حساب تلگرام دیگر) تا کاربر اکانتش را انتخاب و
+    ثبت کند؛ تحویل کانفیگ/رمز برای اکانت ثبت‌شده با جستجو تا ۲ تمدید قفل می‌ماند.
+    فقط نام کاربری و نام سرور برگردانده می‌شود، نه مالک یا رمز.
+    """
+    raw = (query or "").strip()
+    if not raw:
+        return []
+    q_norm = _search_norm(raw)
+    q_nospace = q_norm.replace(" ", "")
+    if not q_norm:
+        return []
+    with SessionLocal() as db:
+        uid = db.scalar(select(User.id).where(User.telegram_id == int(telegram_id)))
+        rows = db.scalars(select(UserAccount).order_by(UserAccount.id)).all()
+        out = []
+        for a in rows:
+            if uid is not None and a.user_id == uid:
+                continue
+            n = _search_norm(a.username)
+            if n and (q_norm in n or (q_nospace and q_nospace in n.replace(" ", ""))):
+                srv = db.get(MikroTikServer, a.server_id)
+                out.append({"account_id": a.id, "username": a.username,
+                            "server_name": srv.name if srv else "—", "status": a.status})
+        return out[:max(1, int(limit or 20))]
+
+
 def _account_dict(db, a: UserAccount) -> dict:
     srv = db.get(MikroTikServer, a.server_id)
     return {
@@ -737,6 +767,7 @@ def _account_dict(db, a: UserAccount) -> dict:
         "volume_limit_bytes": int(a.volume_limit_bytes or 0),
         "is_test": bool(a.is_test), "is_extra": bool(a.is_extra),
         "is_imported": bool(getattr(a, "is_imported", False)),
+        "search_claimed": bool(getattr(a, "search_claimed", False)),
         "renewals_count": int(getattr(a, "renewals_count", 0) or 0),
         "has_password": bool(a.password_encrypted),
         "user_id": a.user_id, "created_at": _aware(a.created_at),

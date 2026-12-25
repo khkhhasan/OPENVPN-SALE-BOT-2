@@ -201,6 +201,7 @@ class UserAccount(Base):
     upload_used_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     is_imported: Mapped[bool] = mapped_column(Boolean, default=False)  # ایمپورت‌شده از MikroTik (بدون رمز ذخیره‌شده)
     renewals_count: Mapped[int] = mapped_column(Integer, default=0)  # تعداد تمدید موفق (تحویل کانفیگ اکانت ایمپورت‌شده بعد از ۲ تمدید)
+    search_claimed: Mapped[bool] = mapped_column(Boolean, default=False)  # با جستجوی کاربر پیدا و ثبت شده: کانفیگ/رمز تا ۲ تمدید بعد از ثبت تحویل نمی‌شود
     concurrent_limit: Mapped[int] = mapped_column(Integer, default=3)
     seller_id: Mapped[Optional[int]] = mapped_column(ForeignKey("sellers.id"))
     referrer_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"))
