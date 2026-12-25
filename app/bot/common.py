@@ -8,8 +8,13 @@ import logging
 import random
 import re
 import string
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
+
+try:
+    from zoneinfo import ZoneInfo
+except Exception:  # noqa: BLE001 - پایتون‌های خیلی قدیمی
+    ZoneInfo = None  # type: ignore[assignment]
 
 from sqlalchemy import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -124,6 +129,22 @@ def aware(dt: Optional[datetime]) -> Optional[datetime]:
     return dt
 
 
+# همه تاریخ/ساعت‌های نمایشی ربات به وقت ایران (Asia/Tehran) نشان داده می‌شوند.
+# اگر tzdata روی سرور نبود، اختلاف ثابت فعلی ایران (+03:30) استفاده می‌شود.
+try:
+    _DISPLAY_TZ = ZoneInfo("Asia/Tehran") if ZoneInfo is not None else None
+except Exception:  # noqa: BLE001
+    _DISPLAY_TZ = None
+if _DISPLAY_TZ is None:
+    _DISPLAY_TZ = timezone(timedelta(hours=3, minutes=30), name="Asia/Tehran")
+
+
+def _to_display_dt(dt) -> Optional[datetime]:
+    """تبدیل datetime ذخیره‌شده (UTC) به وقت ایران برای نمایش."""
+    dt = aware(dt) if dt else None
+    return dt.astimezone(_DISPLAY_TZ) if dt else None
+
+
 # --- تبدیل تاریخ میلادی به هجری شمسی ---
 # _NOWRUZ_ORDINALS: شماره روز میلادی (toordinal) فروردینِ یک هر سال شمسی از ۱۳۰۰ تا ۱۵۰۰؛
 # خارج از این بازه طول سال با قاعده چرخه ۳۳ساله برآورد می‌شود.
@@ -190,23 +211,27 @@ def gregorian_to_jalali(gy: int, gm: int, gd: int) -> tuple[int, int, int]:
 
 
 def jalali_today_text(dt=None) -> str:
-    """تاریخ امروز به هجری شمسی با نام ماه، مثل «4 دی 1405»."""
-    dt = aware(dt) or datetime.now(timezone.utc)
-    jy, jm, jd = gregorian_to_jalali(dt.year, dt.month, dt.day)
-    return f"{jd} {_JALALI_MONTHS[jm - 1]} {jy}"
+    """تاریخ و ساعت امروز به وقت ایران، مثل «4 دی 1405، ساعت 12:00:15 (به وقت ایران)»."""
+    local = _to_display_dt(dt) or datetime.now(_DISPLAY_TZ)
+    jy, jm, jd = gregorian_to_jalali(local.year, local.month, local.day)
+    return (f"{jd} {_JALALI_MONTHS[jm - 1]} {jy}، ساعت "
+            f"{local:%H:%M:%S} (به وقت ایران)")
 
 
-def fmt_dt(dt, date_only: bool = True, with_seconds: bool = False) -> str:
-    """قالب‌بندی تاریخ به هجری شمسی، مثل 1405/10/04 (و در صورت نیاز ساعت)."""
-    dt = aware(dt) if dt else None
-    if not dt:
+def fmt_dt(dt, date_only: bool = False, with_seconds: bool = True) -> str:
+    """قالب‌بندی تاریخ به هجری شمسی و ساعت به وقت ایران، مثل 1405/10/04 12:00:15.
+
+    پیش‌فرض نمایش، تاریخ + ساعت تا ثانیه است؛ با date_only=True فقط تاریخ برمی‌گردد.
+    """
+    local = _to_display_dt(dt)
+    if not local:
         return "—"
-    jy, jm, jd = gregorian_to_jalali(dt.year, dt.month, dt.day)
+    jy, jm, jd = gregorian_to_jalali(local.year, local.month, local.day)
     out = f"{jy:04d}/{jm:02d}/{jd:02d}"
     if not date_only:
-        out += dt.strftime(" %H:%M")
+        out += local.strftime(" %H:%M")
         if with_seconds:
-            out += dt.strftime(":%S")
+            out += local.strftime(":%S")
     return out
 
 

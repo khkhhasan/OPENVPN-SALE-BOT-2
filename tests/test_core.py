@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.18 است", APP_VERSION == "1.3.18")
+check("نسخه ربات 1.3.19 است", APP_VERSION == "1.3.19")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.18" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.19" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.18" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.19" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1918,14 +1918,17 @@ check("تبدیل میلادی به هجری شمسی برای تاریخ‌ها
       and _common.gregorian_to_jalali(2024, 2, 29) == (1402, 12, 10)
       and _common.gregorian_to_jalali(2000, 1, 1) == (1378, 10, 11))
 _jdt = _dt(2026, 12, 25, 8, 30, 15, tzinfo=_tz.utc)
-check("fmt_dt تاریخ را شمسی نشان می‌دهد (با ساعت و ثانیه در گزارش‌ها)",
-      _common.fmt_dt(_jdt) == "1405/10/04"
-      and _common.fmt_dt(_jdt, False) == "1405/10/04 08:30"
-      and _common.fmt_dt(_jdt, False, with_seconds=True) == "1405/10/04 08:30:15"
+check("fmt_dt تاریخ را شمسی و ساعت را به وقت ایران با ثانیه نشان می‌دهد",
+      _common.fmt_dt(_jdt) == "1405/10/04 12:00:15"
+      and _common.fmt_dt(_jdt, False) == "1405/10/04 12:00:15"
+      and _common.fmt_dt(_jdt, False, with_seconds=False) == "1405/10/04 12:00"
+      and _common.fmt_dt(_jdt, True) == "1405/10/04"
       and _common.fmt_dt(None) == "—")
-check("متن تاریخ امروز شمسی با نام ماه ساخته می‌شود",
-      _common.jalali_today_text(_dt(2026, 12, 25, tzinfo=_tz.utc)) == "4 دی 1405"
-      and _common.jalali_today_text(_dt(2026, 3, 21, tzinfo=_tz.utc)) == "1 فروردین 1405")
+check("متن تاریخ امروز شمسی با نام ماه و ساعت ایران ساخته می‌شود",
+      _common.jalali_today_text(_dt(2026, 12, 25, tzinfo=_tz.utc))
+      == "4 دی 1405، ساعت 03:30:00 (به وقت ایران)"
+      and _common.jalali_today_text(_dt(2026, 3, 21, tzinfo=_tz.utc))
+      == "1 فروردین 1405، ساعت 03:30:00 (به وقت ایران)")
 _upd, _q = _fake_cb("main", tg=888020)
 _asyncio.run(_usr_h.show_main(_upd, 888020))
 _jmain = str(_q.edit_message_text.call_args.args[0])
@@ -1935,8 +1938,8 @@ check("پایین صفحه اول ربات تاریخ امروز شمسی درج
       and any(_mn in _jmain for _mn in
               ("فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
                "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند")))
-check("تاریخ‌های خروجی Excel (گزارش‌ها) هم شمسی‌اند",
-      export_svc._fmt_dt(_jdt) == "1405/10/04 08:30:15" and export_svc._fmt_dt(None) == "")
+check("تاریخ‌های خروجی Excel (گزارش‌ها) هم شمسی و به وقت ایران‌اند",
+      export_svc._fmt_dt(_jdt) == "1405/10/04 12:00:15" and export_svc._fmt_dt(None) == "")
 with open(os.path.join(os.path.dirname(__file__), "..", "app", "scheduler", "jobs.py"),
           encoding="utf-8") as _f:
     _jobs_src = _f.read()
@@ -1986,5 +1989,18 @@ check("اگر دکمه main در منوی پویا باشد، دکمه شروع 
 with SessionLocal() as db:
     db.query(_BB).filter_by(action="main").delete()
     db.commit()
+
+print("== ساعت به وقت ایران کنار تاریخ، تا ثانیه (نسخه 1.3.19) ==")
+check("تبدیل به وقت ایران مرز نیمه‌شب را درست جابه‌جا می‌کند (UTC 21:30 = ایران 01:00 فردا)",
+      _common.fmt_dt(_dt(2026, 12, 25, 21, 30, tzinfo=_tz.utc)) == "1405/10/05 01:00:00"
+      and _common.jalali_today_text(_dt(2026, 12, 25, 21, 30, tzinfo=_tz.utc))
+      == "5 دی 1405، ساعت 01:00:00 (به وقت ایران)")
+check("datetime بدون تایم‌زون مثل UTC ذخیره‌شده تفسیر و به وقت ایران نمایش داده می‌شود",
+      _common.fmt_dt(_dt(2026, 12, 25, 8, 30, 15)) == "1405/10/04 12:00:15")
+_upd, _q = _fake_cb("main", tg=888020)
+_asyncio.run(_usr_h.show_main(_upd, 888020))
+_now_main = str(_q.edit_message_text.call_args.args[0])
+check("پایین صفحه اول کنار تاریخ، ساعت ایران با ثانیه درج شده است",
+      bool(_re.search(r"ساعت \d\d:\d\d:\d\d \(به وقت ایران\)", _now_main)))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
