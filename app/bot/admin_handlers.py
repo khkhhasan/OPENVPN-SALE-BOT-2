@@ -1,16 +1,19 @@
 """پنل مدیریت داخل ربات (callbackهای adm: و رسیدها) با کنترل سطح دسترسی مدیران واسط."""
 from __future__ import annotations
 import asyncio
+import os
+import sys
 from pathlib import Path
 
 from sqlalchemy import select
-from telegram import Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from app.config import settings
 from app.database import SessionLocal
 from app.models import Admin, Order, PaymentReceipt, User, WalletTransaction
-from app.services import admin_service, wallet as wallet_svc
+from app.version import APP_VERSION
+from app.services import admin_service, updater, wallet as wallet_svc
 from app.services import export as export_svc
 from app.services.orders import archive_old_orders, mark_paid
 from app.services.provisioning import (
@@ -22,11 +25,16 @@ from app.mikrotik.client import MikroTikClientError
 from app.scheduler.jobs import backup_job
 from app.bot import common
 from app.bot.common import (
-    clear_state, config_text, fmt_bytes, fmt_dt, has_perm, is_admin, rial,
+    clear_state, config_text, ovpn_document_bytes, fmt_bytes, fmt_dt, has_perm, is_admin, rial,
     safe_edit, set_state, status_fa,
 )
 from app.bot.i18n import NOT_AUTHORIZED, PAYMENT_APPROVED
-from app.bot.keyboards import back_only, list_keyboard, menu, two_col
+from app.bot.keyboards import back_only as _kb_back_only, list_keyboard, menu, result_nav, two_col
+
+
+def back_only(back: str):
+    """کیبورد صفحات مدیریت: بازگشت + شروع مجدد + پنل مدیریت (بیننده مدیر است)."""
+    return result_nav(back, is_admin=True)
 
 SECTIONS = [
     ("📦 محصولات", "adm:products", "products"),
@@ -43,6 +51,7 @@ SECTIONS = [
     ("📊 گزارش‌ها", "adm:reports", "reports"),
     ("🖥 مانیتورینگ", "adm:monitor", "monitoring"),
     ("⚙️ تنظیمات", "adm:settings", "settings"),
+    ("🔄 آپدیت ربات", "adm:update", "settings"),
     ("💾 بکاپ", "adm:backup", "backup"),
     ("📤 خروجی Excel", "adm:exports", "reports"),
 ]
@@ -73,7 +82,8 @@ async def _show_admin_home(update: Update, tg_id: int):
             f"👥 کاربران: {c['users']}\n✅ اکانت فعال: {c['active_accounts']}\n"
             f"🧾 سفارش امروز: {c['orders_today']}\n"
             f"⏳ رسیدهای در انتظار: {c['pending_receipts']}\n"
-            f"🎫 تیکت‌های باز: {c['open_tickets']}")
+            f"🎫 تیکت‌های باز: {c['open_tickets']}\n"
+            f"🤖 نسخه ربات: {APP_VERSION}")
     items = [(label, cb) for label, cb, perm in SECTIONS if has_perm(tg_id, perm)]
     items.append(("🧾 رسیدهای در انتظار بررسی", "adm_receipts"))
     await safe_edit(update.callback_query, text,
@@ -180,7 +190,7 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
         chat_id=user_tg,
         text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry))
     await context.bot.send_document(
-        chat_id=user_tg, document=config_text(result).encode(),
+        chat_id=user_tg, document=ovpn_document_bytes(result),
         filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما")
 
 
@@ -238,9 +248,8 @@ async def _show_product_detail(update: Update, tg_id: int, pid: int):
 # ---------------------------------------------------------------------------
 SRV_FIELD_FA = {
     "name": "نام سرور", "host": "IP/هاست میکروتیک", "api_port": "پورت API معمولی",
-    "api_ssl_port": "پورت API-SSL", "use_ssl": "اتصال امن SSL (بله/خیر)",
+    "api_ssl_port": "پورت API-SSL", "use_ssl": "اتصال امن SSL",
     "username": "نام کاربری API", "password": "رمز عبور API",
-    "ovpn_port": "پورت OpenVPN", "ovpn_proto": "پروتکل OpenVPN (tcp/udp)",
     "location_id": "شماره لوکیشن", "notes": "یادداشت",
 }
 SRV_NEW_STEPS = [
@@ -249,20 +258,23 @@ SRV_NEW_STEPS = [
     ("api_port", "🔌 پورت API معمولی روی میکروتیک را ارسال کنید (پیش‌فرض 8728):"),
     ("api_ssl_port", "🔒 پورت API-SSL روی میکروتیک را ارسال کنید (پیش‌فرض 8729):\n"
                      "این دو پورت را هر وقت خواستید از همین پنل قابل تغییر است."),
-    ("use_ssl", "🛡 اتصال امن باشد؟ «بله» (API-SSL) یا «خیر» (API معمولی):"),
+    ("use_ssl", "🛡 اتصال امن باشد؟ با دکمه‌های زیر انتخاب کنید:"),
     ("username", "👤 نام کاربری اتصال API را ارسال کنید:"),
     ("password", "🔑 رمز عبور اتصال API را ارسال کنید (رمزنگاری‌شده ذخیره می‌شود):"),
-    ("ovpn_port", "📡 پورت سرویس OpenVPN روی میکروتیک را ارسال کنید (پیش‌فرض 1194):"),
-    ("ovpn_proto", "📶 پروتکل OpenVPN را ارسال کنید: tcp یا udp"),
     ("location_id", "📍 شماره لوکیشن را ارسال کنید (1=آلمان، 2=هلند؛ برای بدون لوکیشن «-»):"),
 ]
 
 
 def _srv_detail_text(s) -> str:
     ssl_fa = "فعال (API-SSL)" if s.use_ssl else "غیرفعال (API معمولی)"
+    ovpn_data = getattr(s, "ovpn_file_data", None)
+    if ovpn_data:
+        ovpn_line = f"📎 فایل .ovpn: {s.ovpn_file_name or 'config.ovpn'} ({fmt_bytes(len(ovpn_data))})"
+    else:
+        ovpn_line = "📎 فایل .ovpn: ثبت نشده (ساخت خودکار توسط ربات)"
     return (f"🖥 {s.name}\n\n🌐 هاست: {s.host}\n🔌 پورت API: {s.api_port}\n"
             f"🔒 پورت API-SSL: {s.api_ssl_port}\n🛡 SSL: {ssl_fa}\n"
-            f"👤 کاربر API: {s.username}\n📡 OpenVPN: {s.ovpn_proto} روی پورت {s.ovpn_port}\n"
+            f"👤 کاربر API: {s.username}\n{ovpn_line}\n"
             f"📍 لوکیشن: {s.location_id or '—'}\n"
             f"وضعیت: {'فعال' if s.is_active else 'غیرفعال'}\n"
             f"آخرین مشاهده: {fmt_dt(s.last_seen, False)}")
@@ -289,8 +301,13 @@ async def _show_server_detail(update: Update, tg_id: int, sid: int):
         return
     rows = [
         [("🧪 تست اتصال", f"adm:srvtest:{s.id}"), ("📥 Import کاربران", f"adm:srvimport:{s.id}")],
-    ] + [[(f"✏️ {SRV_FIELD_FA[f]}", f"adm:srvedit:{s.id}:{f}")] for f in SRV_FIELD_FA]
+        [("📎 آپلود/جایگزینی فایل .ovpn", f"adm:srvovpn:{s.id}")],
+    ]
+    if getattr(s, "ovpn_file_data", None):
+        rows.append([("🗑 حذف فایل .ovpn", f"adm:srvovpndel:{s.id}")])
+    rows += [[(f"✏️ {SRV_FIELD_FA[f]}", f"adm:srvedit:{s.id}:{f}")] for f in SRV_FIELD_FA]
     rows.append([("⏯ فعال/غیرفعال", f"adm:srvtoggle:{s.id}")])
+    rows.append([("🗑 حذف سرور", f"adm:srvdel:{s.id}")])
     await safe_edit(update.callback_query, _srv_detail_text(s),
                     reply_markup=menu(rows, "adm:servers"))
 
@@ -629,6 +646,44 @@ async def _show_exports_admin(update: Update, tg_id: int):
                     reply_markup=list_keyboard(items, "admin", cols=2))
 
 
+def _is_super_admin(tg_id: int) -> bool:
+    if tg_id in (settings.super_admin_ids or []):
+        return True
+    a = common.get_admin_row(tg_id)
+    return bool(a and a.is_super)
+
+
+async def _restart_after_update() -> None:
+    """راه‌اندازی مجدد نرم پس از آپدیت: جایگزینی پروسس جاری با کد جدید (همان PID)."""
+    await asyncio.sleep(2)
+    try:
+        os.chdir(str(updater.REPO_DIR))
+        os.environ["PYTHONPATH"] = str(updater.REPO_DIR)
+        os.execv(sys.executable, [sys.executable, "-m", "app.main"])
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def _show_update_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "settings"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(update.callback_query,
+                        "⛔ آپدیت ربات فقط برای مدیر اصلی (Super Admin) مجاز است.",
+                        reply_markup=back_only("admin"))
+        return
+    info = await asyncio.to_thread(updater.repo_info)
+    text = ("🔄 آپدیت ربات از GitHub\n\n"
+            f"🤖 نسخه فعلی: {info['version']}\n"
+            f"📌 کامیت: {info['commit']}\n"
+            f"🌿 شعبه: {info['branch']}\n"
+            f"📁 وضعیت فایل‌ها: {'تغییرات ذخیره‌نشده دارد' if info['dirty'] else 'تمیز'}\n\n"
+            "با دکمه زیر آخرین نسخه از GitHub دریافت و نصب می‌شود و ربات "
+            "به‌صورت خودکار راه‌اندازی مجدد خواهد شد.")
+    kb = menu([[("🔄 دریافت و نصب آپدیت", "adm:updateNow")]], "admin")
+    await safe_edit(update.callback_query, text, reply_markup=kb)
+
+
 # ---------------------------------------------------------------------------
 # روتر Callback مدیریت
 # ---------------------------------------------------------------------------
@@ -680,6 +735,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _, sid, field = route.split(":")
         if await _deny(update, tg_id, "servers"):
             return True
+        if field == "use_ssl":
+            kb = InlineKeyboardMarkup([[
+                InlineKeyboardButton("✅ بله — اتصال امن (API-SSL)", callback_data=f"adm:srvsslset:{sid}:1"),
+                InlineKeyboardButton("❌ خیر — API معمولی", callback_data=f"adm:srvsslset:{sid}:0"),
+            ]])
+            await safe_edit(q, "🛡 اتصال امن SSL فعال باشد؟ با دکمه انتخاب کنید:",
+                            reply_markup=kb)
+            return True
         set_state(context, "adm_srv_edit", sid=int(sid), field=field)
         await safe_edit(q, f"✏️ مقدار جدید «{SRV_FIELD_FA.get(field, field)}» را ارسال کنید:",
                         reply_markup=back_only(f"adm:srv:{sid}"))
@@ -697,17 +760,96 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         msg = ("✅ اتصال به MikroTik برقرار شد." if ok else "❌ اتصال ناموفق بود؛ IP/پورت/API-SSL و رمز را بررسی کنید.")
         await safe_edit(q, msg + (f"\n\n{_srv_detail_text(s)}" if s else ""),
                         reply_markup=back_only(f"adm:srv:{sid}"))
+    elif route.startswith("srvsslset:"):
+        _, sid, val = route.split(":")
+        if await _deny(update, tg_id, "servers"):
+            return True
+        ok, msg = admin_service.update_server_field(int(sid), "use_ssl", "true" if val == "1" else "false")
+        s = admin_service.get_server(int(sid))
+        txt = ("✅ " if ok else "⚠️ ") + msg + (f"\n\n{_srv_detail_text(s)}" if s else "")
+        await safe_edit(q, txt, reply_markup=back_only(f"adm:srv:{sid}"))
+    elif route.startswith("srvsslnew:"):
+        val = route.split(":")[1]
+        if await _deny(update, tg_id, "servers"):
+            return True
+        st = common.get_state(context)
+        if not st or st.get("kind") != "adm_srv_new":
+            await safe_edit(q, "⚠️ این مرحله منقضی شده است؛ ساخت سرور را از ابتدا شروع کنید.",
+                            reply_markup=back_only("adm:servers"))
+            return True
+        buf = dict(st.get("buf") or {})
+        buf["use_ssl"] = "true" if val == "1" else "false"
+        set_state(context, "adm_srv_new", step=5, buf=buf)
+        await safe_edit(q, SRV_NEW_STEPS[5][1], reply_markup=back_only("adm:servers"))
+    elif route.startswith("srvdelok:"):
+        sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "servers"):
+            return True
+        try:
+            admin_service.delete_server(sid)
+        except ValueError as e:
+            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"adm:srv:{sid}"))
+            return True
+        await _show_servers_admin(update, tg_id)
+    elif route.startswith("srvdel:"):
+        sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "servers"):
+            return True
+        s = admin_service.get_server(sid)
+        if not s:
+            await safe_edit(q, "⚠️ سرور یافت نشد.", reply_markup=back_only("adm:servers"))
+            return True
+        kb = menu([
+            [("✅ بله، حذف کن", f"adm:srvdelok:{sid}"),
+             ("❌ انصراف", f"adm:srv:{sid}")],
+        ])
+        await safe_edit(q, f"🗑 مطمئن هستید سرور «{s.name}» ({s.host}) حذف شود؟\n"
+                        "اکانت‌های این سرور ابتدا باید منتقل/حذف شوند.",
+                        reply_markup=kb)
+    elif route.startswith("srvovpndelyes:"):
+        sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "servers"):
+            return True
+        try:
+            admin_service.clear_server_ovpn_file(sid)
+            txt = "✅ فایل .ovpn سرور حذف شد؛ از این پس کانفیگ خودکار ساخته می‌شود."
+        except ValueError as e:
+            txt = f"⚠️ {e}"
+        await safe_edit(q, txt, reply_markup=back_only(f"adm:srv:{sid}"))
+    elif route.startswith("srvovpndel:"):
+        sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "servers"):
+            return True
+        kb = menu([
+            [("✅ بله، حذف کن", f"adm:srvovpndelyes:{sid}"),
+             ("❌ انصراف", f"adm:srv:{sid}")],
+        ])
+        await safe_edit(q, "🗑 فایل .ovpn این سرور حذف شود؟", reply_markup=kb)
+    elif route.startswith("srvovpn:"):
+        sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "servers"):
+            return True
+        set_state(context, "adm_srv_ovpn", sid=sid)
+        await safe_edit(q, "📎 فایل .ovpn این سرور را همینجا ارسال کنید (به‌صورت فایل/Document).\n"
+                        "در صورت وجود جای خالی‌های {{USERNAME}} و {{PASSWORD}} یا بلوک "
+                        "<auth-user-pass>، اعتبار هر کاربر هنگام ارسال کانفیگ تزریق می‌شود.",
+                        reply_markup=back_only(f"adm:srv:{sid}"))
     elif route.startswith("srvimport:"):
         sid = int(route.split(":")[1])
         if await _deny(update, tg_id, "servers"):
             return True
+        await safe_edit(q, "📥 در حال خواندن کاربران از MikroTik… لطفاً صبر کنید.")
         try:
             r = await asyncio.to_thread(import_server_users, sid, tg_id)
             txt = (f"📥 Import کاربران سرور انجام شد.\nواردشده: {r['imported']} | "
                    f"تکراری/ردشده: {r['skipped']} | مجموع روی سرور: {r['total']}\n"
                    "کاربران واردشده بدون مالک هستند و با کد Claim ثبت می‌شوند.")
+            if r.get("errors"):
+                txt += "\n\n⚠️ خطای منبع:\n" + "\n".join(f"• {e}" for e in r["errors"])
         except MikroTikClientError as e:
             txt = f"⚠️ خطا در خواندن کاربران سرور: {e}"
+        except Exception as e:  # noqa: BLE001 — هیچ خطایی نباید بی‌صدا گم شود
+            txt = f"⚠️ خطای غیرمنتظره در Import: {e}"
         await safe_edit(q, txt, reply_markup=back_only(f"adm:srv:{sid}"))
     elif route == "srvnew":
         if await _deny(update, tg_id, "servers"):
@@ -886,9 +1028,23 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if not tut:
             await safe_edit(q, "⚠️ آموزش یافت نشد.", reply_markup=back_only("adm:tutorials"))
             return True
-        await safe_edit(q, f"📘 {tut['title']}\n\n{tut['text']}",
-                        reply_markup=menu([[("🗑 حذف آموزش", f"adm:tutdel:{tid}")]],
-                                          f"adm:tut:{tut['os_type']}"))
+        kb = menu([[("🗑 حذف آموزش", f"adm:tutdel:{tid}")]], f"adm:tut:{tut['os_type']}")
+        if tut.get("file_id") and tut.get("media_type") in ("video", "animation"):
+            await safe_edit(q, f"📘 {tut['title']}\n\n🎬 پیش‌نمایش ویدئو در پیام بعدی ارسال می‌شود…")
+            caption = (f"📘 {tut['title']}\n\n{tut['text'] or ''}")[:1024]
+            try:
+                if tut["media_type"] == "animation":
+                    await context.bot.send_animation(
+                        chat_id=update.effective_chat.id, animation=tut["file_id"],
+                        caption=caption, reply_markup=kb)
+                else:
+                    await context.bot.send_video(
+                        chat_id=update.effective_chat.id, video=tut["file_id"],
+                        caption=caption, reply_markup=kb)
+                return True
+            except Exception:  # noqa: BLE001 — فایل نامعتبر؛ سقوط به نمایش متنی
+                pass
+        await safe_edit(q, f"📘 {tut['title']}\n\n{tut['text']}", reply_markup=kb)
     elif route.startswith("tut:"):
         await _show_tutorials_os_admin(update, tg_id, route.split(":", 1)[1])
     elif route == "buttons":
@@ -947,6 +1103,36 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         set_state(context, "adm_set_card", field=field)
         await safe_edit(q, "مقدار جدید را ارسال کنید:", reply_markup=back_only("adm:settings"))
+    elif route == "update":
+        await _show_update_admin(update, tg_id)
+    elif route == "updateNow":
+        if await _deny(update, tg_id, "settings"):
+            return True
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ آپدیت ربات فقط برای مدیر اصلی (Super Admin) مجاز است.",
+                            reply_markup=back_only("admin"))
+            return True
+        await safe_edit(q, "🔄 در حال دریافت آپدیت از GitHub و نصب وابستگی‌ها…\n"
+                        "ممکن است تا یک دقیقه طول بکشد.")
+        try:
+            res = await asyncio.to_thread(updater.pull_and_install_deps)
+        except Exception as e:  # noqa: BLE001
+            await safe_edit(q, f"⚠️ آپدیت انجام نشد:\n{str(e)[-1500:]}",
+                            reply_markup=back_only("adm:update"))
+            return True
+        if not res["updated"]:
+            await safe_edit(q, f"✅ ربات به‌روز است و آپدیت جدیدی پیدا نشد.\n"
+                            f"🤖 نسخه: {res['after']['version']} | کامیت: {res['after']['commit']}",
+                            reply_markup=back_only("adm:update"))
+            return True
+        await safe_edit(q,
+                        f"✅ آپدیت دریافت شد.\n"
+                        f"🤖 نسخه جدید: {res['after']['version']}\n"
+                        f"📌 کامیت: {res['after']['commit']}\n"
+                        f"📦 {res['deps']}\n\n"
+                        "🔄 ربات در حال راه‌اندازی مجدد است؛ چند ثانیه بعد در دسترس خواهد بود.",
+                        reply_markup=back_only("admin"))
+        asyncio.create_task(_restart_after_update())
     elif route == "backup":
         await _show_backup_admin(update, tg_id)
     elif route == "backupnow":
@@ -1010,7 +1196,13 @@ async def _finish_step(update, context, steps, state, text, next_prompt_reply):
         set_state(context, state["kind"], step=step, buf=buf,
                   **{k: v for k, v in state.items()
                      if k not in ("kind", "step", "buf")})
-        await update.message.reply_text(steps[step][1])
+        markup = None
+        if state.get("kind") == "adm_srv_new" and steps[step][0] == "use_ssl":
+            markup = InlineKeyboardMarkup([[
+                InlineKeyboardButton("✅ بله — اتصال امن (API-SSL)", callback_data="adm:srvsslnew:1"),
+                InlineKeyboardButton("❌ خیر — API معمولی", callback_data="adm:srvsslnew:0"),
+            ]])
+        await update.message.reply_text(steps[step][1], reply_markup=markup)
         return None
     clear_state(context)
     return buf
@@ -1028,6 +1220,84 @@ def _float(raw: str, fa: str) -> float:
         return float(str(raw).replace(",", "").strip())
     except ValueError:
         raise ValueError(f"«{fa}» باید عدد باشد")
+
+
+async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                          state: dict) -> bool:
+    """دریافت فایل .ovpn آپلودی مدیر برای سرور (state: adm_srv_ovpn)."""
+    if not state or state.get("kind") != "adm_srv_ovpn":
+        return False
+    tg_id = update.effective_user.id
+    doc = update.message.document if update.message else None
+    if not doc:
+        return False
+    if not is_admin(tg_id) or not has_perm(tg_id, "servers"):
+        clear_state(context)
+        await update.message.reply_text(NOT_AUTHORIZED)
+        return True
+    sid = int(state.get("sid") or 0)
+    filename = doc.file_name or ""
+    if not filename.lower().endswith(".ovpn"):
+        await update.message.reply_text("⚠️ لطفاً فقط فایل با پسوند .ovpn ارسال کنید.")
+        return True
+    if doc.file_size and doc.file_size > admin_service.OVPN_FILE_MAX_BYTES:
+        await update.message.reply_text("⚠️ حجم فایل بیش از حد مجاز است (حداکثر ۱ مگابایت).")
+        return True
+    try:
+        tg_file = await context.bot.get_file(doc.file_id)
+        data = bytes(await tg_file.download_as_bytearray())
+        admin_service.set_server_ovpn_file(sid, filename, data)
+    except ValueError as e:
+        await update.message.reply_text(f"⚠️ {e}")
+        return True
+    except Exception as e:  # noqa: BLE001
+        await update.message.reply_text(f"⚠️ دریافت فایل ناموفق بود: {e}")
+        return True
+    clear_state(context)
+    await update.message.reply_text(
+        f"✅ فایل «{filename}» برای سرور ثبت شد و از این پس کانفیگ کاربران همین فایل خواهد بود.",
+        reply_markup=back_only(f"adm:srv:{sid}"))
+    return True
+
+
+async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                       state: dict) -> bool:
+    """دریافت ویدئوی آموزش در مرحله ساخت آموزش (state: adm_tut_new, step=2)."""
+    if not state or state.get("kind") != "adm_tut_new":
+        return False
+    tg_id = update.effective_user.id
+    if not is_admin(tg_id) or not has_perm(tg_id, "tutorials"):
+        clear_state(context)
+        await update.message.reply_text(NOT_AUTHORIZED)
+        return True
+    if int(state.get("step") or 0) != 2:
+        await update.message.reply_text(
+            "🎬 الان مرحله ویدئو نیست. برای ویدئو باید در مرحله ساخت آموزش، "
+            "بعد از متن، فایل ویدئو بفرستید یا «-» بفرستید.")
+        return True
+    msg = update.message
+    file_id, media_type = None, None
+    if getattr(msg, "video", None):
+        file_id, media_type = msg.video.file_id, "video"
+    elif getattr(msg, "animation", None):
+        file_id, media_type = msg.animation.file_id, "animation"
+    elif getattr(msg, "document", None):
+        doc = msg.document
+        mime = (doc.mime_type or "").lower()
+        fname = (doc.file_name or "").lower()
+        if mime.startswith("video/") or fname.endswith((".mp4", ".mov", ".mkv", ".webm", ".avi")):
+            file_id, media_type = doc.file_id, "video"
+    if not file_id:
+        await update.message.reply_text(
+            "⚠️ فایل ارسالی ویدئو نیست. یک فایل ویدئو (مثلاً mp4) بفرستید یا «-» بفرستید.")
+        return True
+    buf = dict(state.get("buf") or {})
+    buf["file_id"] = file_id
+    buf["media_type"] = media_type
+    set_state(context, "adm_tut_new", os=state.get("os") or "android", step=3, buf=buf)
+    await update.message.reply_text(
+        "✅ ویدئو دریافت شد.\n⬇️ لینک دانلود نرم‌افزار را ارسال کنید («-» یعنی بدون لینک):")
+    return True
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
@@ -1128,6 +1398,17 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return True
 
     if kind == "adm_srv_new":
+        # مرحله SSL با دکمه شیشه‌ای انتخاب می‌شود؛ متن فقط به‌عنوان جایگزین پشتیبانی می‌شود
+        if int(state.get("step") or 0) == 4:
+            try:
+                admin_service._parse_bool(text)  # noqa: SLF001
+            except ValueError:
+                kb = InlineKeyboardMarkup([[
+                    InlineKeyboardButton("✅ بله — اتصال امن (API-SSL)", callback_data="adm:srvsslnew:1"),
+                    InlineKeyboardButton("❌ خیر — API معمولی", callback_data="adm:srvsslnew:0"),
+                ]])
+                await update.message.reply_text("🛡 لطفاً با دکمه‌ها انتخاب کنید:", reply_markup=kb)
+                return True
         buf = await _finish_step(update, context, SRV_NEW_STEPS, state, text, None)
         if buf is None:
             return True
@@ -1139,8 +1420,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 "api_ssl_port": _num(buf["api_ssl_port"], "پورت API-SSL"),
                 "use_ssl": use_ssl, "username": buf["username"],
                 "password": buf["password"],
-                "ovpn_port": _num(buf["ovpn_port"], "پورت OpenVPN"),
-                "ovpn_proto": buf["ovpn_proto"].strip().lower(),
                 "location_id": None if buf["location_id"].strip() in ("-", "0")
                                else _num(buf["location_id"], "لوکیشن"),
             }
@@ -1208,15 +1487,43 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return True
 
     if kind == "adm_tut_new":
-        steps = [("title", ""), ("text", "📘 متن آموزش را ارسال کنید:"),
-                 ("download_url", "⬇️ لینک دانلود نرم‌افزار را ارسال کنید («-» یعنی بدون لینک):")]
-        buf = await _finish_step(update, context, steps, state, text, None)
-        if buf is None:
+        step = int(state.get("step") or 0)
+        buf = dict(state.get("buf") or {})
+        os_type = state.get("os") or "android"
+        if step == 0:
+            buf["title"] = text.strip()
+            set_state(context, "adm_tut_new", os=os_type, step=1, buf=buf)
+            await update.message.reply_text("📘 متن/توضیح آموزش را ارسال کنید:")
             return True
-        url = buf["download_url"].strip()
-        admin_service.create_tutorial(state["os"], buf["title"], buf["text"],
-                                      None if url in ("-", "") else url)
-        await update.message.reply_text("✅ آموزش ثبت شد.")
+        if step == 1:
+            buf["text"] = text
+            set_state(context, "adm_tut_new", os=os_type, step=2, buf=buf)
+            await update.message.reply_text(
+                "🎬 حالا ویدئوی آموزشی را همینجا ارسال کنید (به‌صورت Video یا فایل ویدئو).\n"
+                "برای آموزش متنی، «-» بفرستید:")
+            return True
+        if step == 2:
+            if text.strip() == "-":
+                buf["media_type"] = "text"
+                buf["file_id"] = None
+                set_state(context, "adm_tut_new", os=os_type, step=3, buf=buf)
+                await update.message.reply_text(
+                    "⬇️ لینک دانلود نرم‌افزار را ارسال کنید («-» یعنی بدون لینک):")
+                return True
+            await update.message.reply_text(
+                "🎬 برای افزودن ویدئو، فایل ویدئو را ارسال کنید؛ "
+                "برای آموزش متنی «-» بفرستید:")
+            return True
+        # step == 3: لینک دانلود
+        clear_state(context)
+        url = text.strip()
+        admin_service.create_tutorial(
+            os_type, buf.get("title", ""), buf.get("text", ""),
+            None if url in ("-", "") else url,
+            media_type=buf.get("media_type") or "text",
+            file_id=buf.get("file_id"))
+        await update.message.reply_text(
+            "✅ آموزش ثبت شد.", reply_markup=back_only(f"adm:tut:{os_type}"))
         return True
 
     if kind == "adm_btn_edit":

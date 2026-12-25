@@ -1,22 +1,22 @@
-# Core
-python-telegram-bot[job-queue]==21.7
-SQLAlchemy==2.0.35
-psycopg2-binary==2.9.10
-alembic==1.14.0
-pydantic==2.9.2
-python-dotenv==1.0.1
+# Core — محدوده‌های سازگار (نصب روی Python 3.11 تا 3.14)
+python-telegram-bot[job-queue]>=21.7,<23
+SQLAlchemy>=2.0.35
+psycopg2-binary>=2.9.10
+alembic>=1.14.0
+pydantic>=2.9.2
+python-dotenv>=1.0.1
 
 # MikroTik
 librouteros==3.4.3
 
 # Scheduler
-APScheduler==3.10.4
+APScheduler>=3.10.4,<4
 
 # Security / crypto
-cryptography==43.0.1
+cryptography>=43.0.1
 
 # Exports
-openpyxl==3.1.5
+openpyxl>=3.1.5
 
 # Remote backup (optional)
-requests==2.32.3
+requests>=2.32.3

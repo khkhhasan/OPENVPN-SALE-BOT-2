@@ -20,3 +20,6 @@ venv/
 # آرشیوهای محلی
 *.zip
 *.tar.gz
+.venv/
+*.log
+run-bot.sh

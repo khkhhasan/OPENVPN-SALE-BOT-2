@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 import random
+import re
 import string
 from datetime import datetime, timezone
 from typing import Optional
@@ -14,9 +15,9 @@ from telegram.error import BadRequest
 
 from app.config import settings
 from app.database import SessionLocal
-from app.models import Admin, BotButton, BotMessage, Seller, SystemSetting, User
+from app.models import Admin, BotButton, BotMessage, MikroTikServer, Seller, SystemSetting, User
 from app.bot import i18n as texts
-from app.bot.keyboards import dynamic_menu, main_menu
+from app.bot.keyboards import dynamic_menu, main_menu, result_nav
 
 DATA_DIR = settings.data_dir
 
@@ -245,15 +246,78 @@ verb 3
 """
 
 
+def _server_ovpn_template(server_id) -> Optional[bytes]:
+    """فایل .ovpn آپلودشده مدیر برای این سرور (در صورت وجود)."""
+    if not server_id:
+        return None
+    with SessionLocal() as db:
+        row = db.execute(
+            select(MikroTikServer.ovpn_file_data).where(MikroTikServer.id == int(server_id))
+        ).first()
+    return row[0] if row and row[0] else None
+
+
+def _inject_credentials(template: str, result: dict) -> str:
+    """تزریق یوزر/پسورد کاربر جاری به فایل .ovpn آپلودشده مدیر."""
+    username = str(result.get("username") or "")
+    password = str(result.get("password") or "")
+    host = str(result.get("host") or "")
+    port = str(result.get("ovpn_port") or 1194)
+    proto = str(result.get("ovpn_proto") or "tcp")
+    out = template
+    for key, val in (
+        ("{{USERNAME}}", username), ("__USERNAME__", username),
+        ("{{PASSWORD}}", password), ("__PASSWORD__", password),
+        ("{{HOST}}", host), ("{{PORT}}", port), ("{{PROTO}}", proto),
+    ):
+        out = out.replace(key, val)
+        out = out.replace(key.lower(), val)
+    if "<auth-user-pass>" in out.lower():
+        # جایگزینی محتوای بلوک auth-user-pass موجود با اعتبار کاربر جاری
+        out = re.sub(
+            r"<auth-user-pass>.*?</auth-user-pass>",
+            f"<auth-user-pass>\n{username}\n{password}\n</auth-user-pass>",
+            out, flags=re.IGNORECASE | re.DOTALL,
+        )
+    elif "auth-user-pass" not in out.lower():
+        # قالب بدون بلوک ورود: اعتبار همین کاربر را به‌صورت داخلی اضافه کن
+        out = out.rstrip() + f"\n<auth-user-pass>\n{username}\n{password}\n</auth-user-pass>\n"
+    return out
+
+
+def ovpn_document_bytes(result: dict) -> bytes:
+    """بایت‌های فایل .ovpn نهایی کاربر.
+
+    اگر مدیر برای سرور فایل .ovpn آپلود کرده باشد همان فایل (با اعتبار همین
+    کاربر) فرستاده می‌شود؛ در غیر این صورت کانفیگ به‌صورت خودکار ساخته می‌شود.
+    """
+    template = _server_ovpn_template(result.get("server_id"))
+    if template:
+        text = template.decode("utf-8", errors="replace")
+        return _inject_credentials(text, result).encode("utf-8")
+    generated = build_ovpn_config(
+        result.get("host") or "",
+        int(result.get("ovpn_port") or 1194),
+        result.get("ovpn_proto") or "tcp",
+        int(result.get("server_id") or 0),
+        result.get("username") or "",
+        result.get("password") or "",
+    )
+    return generated.encode("utf-8")
+
+
 def config_text(result: dict) -> str:
-    return build_ovpn_config(
-        result["host"], result["ovpn_port"], result["ovpn_proto"],
-        result["server_id"], result["username"], result["password"])
+    return ovpn_document_bytes(result).decode("utf-8", errors="replace")
 
 
 # ---------------------------------------------------------------------------
 # منوی اصلی و ویرایش امن پیام
 # ---------------------------------------------------------------------------
+def result_keyboard(tg_id: int, back: str = "main"):
+    """کیبورد نتیجه برای کاربر جاری: بازگشت + شروع مجدد (+ پنل مدیریت اگر مدیر باشد)."""
+    return result_nav(back, is_admin=is_admin(tg_id))
+
+
 def build_main_keyboard(tg_id: int):
     with SessionLocal() as db:
         buttons = db.scalars(select(BotButton).where(

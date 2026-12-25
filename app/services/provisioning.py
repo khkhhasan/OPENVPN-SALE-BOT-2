@@ -349,7 +349,10 @@ def transfer_account(account_id: int, new_server_id: int,
 
 def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
     """وارد کردن کاربران موجود MikroTik به DB به‌صورت بدون مالک (Claim بعدی)."""
-    raw = um.import_existing_users(server_id)
+    if hasattr(um, "fetch_existing_users"):
+        raw, fetch_errors = um.fetch_existing_users(server_id)
+    else:  # سازگاری با Mockهای قدیمی
+        raw, fetch_errors = um.import_existing_users(server_id), []
     with SessionLocal() as db:
         existing = {u for (u,) in db.execute(
             select(UserAccount.username).where(UserAccount.server_id == server_id)).all()}
@@ -375,9 +378,11 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
         db.add(AuditLog(
             actor_type="admin" if actor_id else "system", actor_id=actor_id,
             action="users_imported", entity="mikrotik_server", entity_id=server_id,
-            detail={"imported": imported, "skipped": skipped, "total": len(raw)}))
+            detail={"imported": imported, "skipped": skipped, "total": len(raw),
+                    "errors": fetch_errors}))
         db.commit()
-        return {"imported": imported, "skipped": skipped, "total": len(raw)}
+        return {"imported": imported, "skipped": skipped, "total": len(raw),
+                "errors": fetch_errors}
 
 
 def generate_claim_code(account_id: int, actor_id: Optional[int] = None) -> str:

@@ -213,11 +213,13 @@ with SessionLocal() as db:
     check("انتقال اکانت به سرور دیگر", db.get(UserAccount, ex2["account_id"]).server_id == server2_id)
 
 print("== فاز ۲: Import کاربران قدیمی و Claim مالکیت ==")
-um.import_existing_users = lambda sid: [  # type: ignore
+_imp_list = [
     {"username": "olduser1", "disabled": False, "shared_users": "2"},
     {"username": r1["username"], "disabled": False, "shared_users": "3"},
     {"username": "olduser1", "disabled": True, "shared_users": "1"},
 ]
+um.import_existing_users = lambda sid: list(_imp_list)  # type: ignore
+um.fetch_existing_users = lambda sid: (list(_imp_list), [])  # type: ignore
 imp = provisioning.import_server_users(server_id, 111)
 check("Import بدون تکرار انجام شد", imp["imported"] == 1 and imp["skipped"] == 2)
 with SessionLocal() as db:
@@ -276,5 +278,236 @@ with SessionLocal() as db:
 n_arch = orders.archive_old_orders(90)
 with SessionLocal() as db:
     check("آرشیو سفارش قدیمی بدون حذف سوابق مالی", n_arch >= 1 and db.get(Order, o1.id).archived is True)
+
+print("== فاز ۳ (نسخه 1.1): حذف سرور، فایل ovpn، ویدئو، ناوبری، Import واقعی ROS7 ==")
+from app.version import APP_VERSION
+from app.bot.keyboards import back_only, result_nav
+from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
+from app.bot import common as bot_common
+from contextlib import contextmanager as _cm
+
+check("نسخه ربات 1.1.0 است", APP_VERSION == "1.1.0")
+check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
+      "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
+      and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
+_cbs = [b.callback_data for row in back_only("adm:servers").inline_keyboard for b in row]
+check("دکمه بازگشت+شروع مجدد+پنل مدیریت در صفحات مدیریت",
+      "adm:servers" in _cbs and "main" in _cbs and "admin" in _cbs)
+_cbs2 = [b.callback_data for row in result_nav("wallet", is_admin=True).inline_keyboard for b in row]
+check("دکمه‌های نتیجه برای مدیر (بازگشت/شروع مجدد/پنل)",
+      "wallet" in _cbs2 and "main" in _cbs2 and "admin" in _cbs2)
+_cbs3 = [b.callback_data for row in result_nav("wallet", is_admin=False).inline_keyboard for b in row]
+check("دکمه‌های نتیجه برای کاربر عادی (بدون پنل مدیریت)",
+      "wallet" in _cbs3 and "main" in _cbs3 and "admin" not in _cbs3)
+
+# --- Import روی ROS7: فیلد name + جدایی خطای PPP از UM ---
+import importlib as _importlib
+_importlib.reload(um)  # برگرداندن توابع واقعی UM (Mockهای فاز قبل حذف شوند)
+class _FakeApi:
+    def __init__(self, mode):
+        self.mode = mode
+    def __call__(self, path, **kw):  # generator واقعی (مثل librouteros)
+        if path == "/user-manager/user/print":
+            yield {"name": "ros7user", "disabled": "no", "shared-users": "4", ".id": "*1"}
+            yield {"username": "legacyuser", "disabled": "yes", "shared-users": "1", ".id": "*2"}
+        elif path == "/ppp/secret/print":
+            if self.mode == "ppp_fail":
+                raise RuntimeError("ppp unavailable")
+            yield {"name": "pppuser", "service": "ovpn", "disabled": "no"}
+
+@_cm
+def _fake_get_api(sid):
+    yield _FakeApi(_state.get("mode", "ok"))
+_state = {"mode": "ok"}
+_orig_get_api = um.get_api
+um.get_api = _fake_get_api  # type: ignore
+_users, _errs = um.fetch_existing_users(server_id)
+check("Import از ROS7 با فیلد name کار می‌کند",
+      {u["username"] for u in _users} == {"ros7user", "legacyuser", "pppuser"} and _errs == [])
+check("Import تعداد اتصال همزمان را از shared-users می‌خواند",
+      next(u for u in _users if u["username"] == "ros7user")["shared_users"] == "4")
+_state["mode"] = "ppp_fail"
+_users2, _errs2 = um.fetch_existing_users(server_id)
+check("خطای PPP نتیجه UM را پاک نمی‌کند",
+      {u["username"] for u in _users2} == {"ros7user", "legacyuser"} and len(_errs2) == 1)
+um.get_api = _orig_get_api  # type: ignore
+
+# --- اجرای واقعی فراخوانی‌های تغییردهنده (رگرسیون generator تنبل librouteros) ---
+_um_state = {"users": [], "calls": []}
+class _FakeUMApi:
+    def __call__(self, path, **kw):  # generator: فقط با مصرف اجرا می‌شود
+        _um_state["calls"].append((path, kw))
+        if path == "/user-manager/user/print":
+            where = kw.get("where") or ()
+            prop, val = (where[0], where[2]) if len(where) == 3 else (None, None)
+            for u in _um_state["users"]:
+                if prop is None or str(u.get(prop)) == str(val):
+                    yield dict(u)
+        elif path == "/user-manager/user/add":
+            _um_state["users"].append({
+                "name": kw.get("name") or kw.get("username"),
+                "shared-users": kw.get("shared-users"), ".id": "*9"})
+            yield {".id": "*9"}
+        elif path in ("/user-manager/user-profile/add",
+                      "/user-manager/user-profile/activate-user-profile",
+                      "/user-manager/user/set"):
+            yield {}
+        else:
+            yield {}
+@_cm
+def _fake_um_get_api(sid):
+    yield _FakeUMApi()
+um.get_api = _fake_um_get_api  # type: ignore
+um.create_user(server_id, "newros7user", "pw", "vpn-profile", 2)
+um.set_concurrent_limit(server_id, "newros7user", 7)
+_paths = [c[0] for c in _um_state["calls"]]
+check("ساخت کاربر ROS7 واقعاً روی API اجرا شد (name= و user-profile)",
+      "/user-manager/user/add" in _paths and "/user-manager/user-profile/add" in _paths
+      and len(_um_state["users"]) == 1 and _um_state["users"][0]["name"] == "newros7user")
+check("تنظیم اتصال همزمان روی کاربر ROS7 با name پیدا و اعمال شد",
+      "/user-manager/user/set" in _paths
+      and _um_state["calls"][-1][1].get("shared-users") == 7)
+um.get_api = _orig_get_api  # type: ignore
+
+# --- فایل .ovpn آپلودی مدیر + تزریق اعتبار و حذف سرور ---
+srv_del = admin_service.create_server({
+    "name": "DEL-1", "host": "10.9.9.9", "api_port": 8728, "api_ssl_port": 8729,
+    "use_ssl": True, "username": "admin", "password": "pw", "location_id": 1})
+admin_service.set_server_ovpn_file(
+    srv_del.id, "server.ovpn",
+    b"client\nproto {{PROTO}}\nremote {{HOST}} {{PORT}}\n<auth-user-pass>\nold\nold\n</auth-user-pass>\n")
+check("فایل ovpn سرور ذخیره شد", admin_service.get_server(srv_del.id).ovpn_file_name == "server.ovpn")
+_doc = bot_common.ovpn_document_bytes({
+    "server_id": srv_del.id, "username": "alice1", "password": "secret1",
+    "host": "203.0.113.5", "ovpn_port": 1194, "ovpn_proto": "tcp"}).decode()
+check("تزریق اعتبار کاربر به فایل ovpn آپلودی",
+      "alice1" in _doc and "secret1" in _doc and "old" not in _doc
+      and "{{HOST}}" not in _doc and "203.0.113.5 1194" in _doc)
+try:
+    admin_service.delete_server(server_id)
+    check("حذف سرور دارای اکانت رد می‌شود", False)
+except ValueError:
+    check("حذف سرور دارای اکانت رد می‌شود", True)
+check("حذف سرور بدون اکانت انجام شد", admin_service.delete_server(srv_del.id) is True
+      and admin_service.get_server(srv_del.id) is None)
+
+# --- آموزش ویدئویی ---
+tut_v = admin_service.create_tutorial("android", "ویدئو تست", "متن آموزشی",
+                                      media_type="video", file_id="VIDFILE123")
+_tut = next(t for t in admin_service.list_tutorials("android") if t["id"] == tut_v.id)
+check("آموزش ویدئویی با file_id ذخیره و خوانده می‌شود",
+      _tut["media_type"] == "video" and _tut["file_id"] == "VIDFILE123")
+admin_service.delete_tutorial(tut_v.id)
+
+# --- شروع تازه با /start: پاک‌شدن user_data ---
+import asyncio as _asyncio
+from types import SimpleNamespace as _NS
+from unittest.mock import AsyncMock as _AM
+from app.bot import main as _bot_main
+_ctx = _NS(user_data={"state": {"kind": "adm_srv_new"}, "buy_pid": 5})
+_upd = _NS(
+    callback_query=None,
+    effective_user=_NS(id=1001, first_name="Ali", last_name=None, username="ali"),
+    message=_NS(text="/start", reply_text=_AM()),
+)
+_asyncio.run(_bot_main.start(_upd, _ctx))
+check("/start وضعیت و داده قبلی کاربر را کامل پاک می‌کند", _ctx.user_data == {})
+
+# --- اطلاعات آپدیت ---
+from app.services import updater as _updater
+_info = _updater.repo_info()
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.1.0" and bool(_info["commit"]))
+
+print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
+from unittest.mock import AsyncMock as _AMock
+from app.bot import admin_handlers as _adm_h, user_handlers as _usr_h
+
+def _fake_cb(data, tg=111):
+    q = _NS(data=data, from_user=_NS(id=tg),
+            message=_NS(chat=_NS(id=tg)),
+            edit_message_text=_AMock(), answer=_AMock(), bot=_AMock())
+    upd = _NS(callback_query=q, effective_user=_NS(id=tg),
+              effective_chat=_NS(id=tg),
+              message=_NS(reply_text=_AMock(), video=None, document=None, animation=None))
+    return upd, q
+
+def _markup_cbs(markup):
+    return [b.callback_data for row in markup.inline_keyboard for b in row]
+
+srv_ui = admin_service.create_server({
+    "name": "UI-1", "host": "10.9.9.10", "api_port": 8728, "api_ssl_port": 8729,
+    "use_ssl": True, "username": "admin", "password": "pw", "location_id": 1})
+
+# دکمه SSL در ویرایش سرور
+_upd, _q = _fake_cb(f"adm:srvedit:{srv_ui.id}:use_ssl")
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, f"adm:srvedit:{srv_ui.id}:use_ssl", 111))
+check("ویرایش SSL با دکمه شیشه‌ای انجام می‌شود",
+      f"adm:srvsslset:{srv_ui.id}:1" in _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"]))
+
+# انتخاب SSL در ساخت سرور
+_ctx = _NS(user_data={"state": {"kind": "adm_srv_new", "step": 4, "buf": {"name": "X"}}}, bot=_AMock())
+_upd, _q = _fake_cb("adm:srvsslnew:0")
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:srvsslnew:0", 111))
+check("انتخاب SSL در ساخت سرور با دکمه، فلو را جلو می‌برد",
+      _ctx.user_data["state"]["buf"].get("use_ssl") == "false"
+      and _ctx.user_data["state"]["step"] == 5)
+
+# ست‌کردن SSL از دکمه ویرایش
+_upd, _q = _fake_cb(f"adm:srvsslset:{srv_ui.id}:0")
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, f"adm:srvsslset:{srv_ui.id}:0", 111))
+check("دکمه SSL مقدار سرور را تغییر می‌دهد", admin_service.get_server(srv_ui.id).use_ssl is False)
+
+# تأیید حذف سرور
+_upd, _q = _fake_cb(f"adm:srvdel:{srv_ui.id}")
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, f"adm:srvdel:{srv_ui.id}", 111))
+check("حذف سرور صفحه تأیید با دکمه دارد",
+      f"adm:srvdelok:{srv_ui.id}" in _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"]))
+
+# آپلود فایل ovpn از پیام تلگرام
+_upd, _q = _fake_cb(f"adm:srvovpn:{srv_ui.id}")
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, f"adm:srvovpn:{srv_ui.id}", 111))
+check("دکمه آپلود ovpn حالت دریافت فایل را فعال می‌کند",
+      _ctx.user_data.get("state", {}).get("kind") == "adm_srv_ovpn")
+_upd.message.document = _NS(file_id="F1", file_name="my.ovpn", file_size=13)
+_ctx.bot.get_file = _AMock(return_value=_NS(
+    download_as_bytearray=_AMock(return_value=b"client\nremote x")))
+_asyncio.run(_adm_h.handle_document(_upd, _ctx, _ctx.user_data["state"]))
+check("فایل ovpn ارسالی مدیر ذخیره شد",
+      admin_service.get_server(srv_ui.id).ovpn_file_name == "my.ovpn"
+      and "state" not in _ctx.user_data)
+
+# ویدئوی آموزش: دریافت فایل + تکمیل ساخت آموزش
+_ctx = _NS(user_data={"state": {"kind": "adm_tut_new", "os": "android", "step": 2,
+                                 "buf": {"title": "ویدئو هندلر", "text": "توضیح"}}}, bot=_AMock())
+_upd, _q = _fake_cb("x")
+_upd.message.video = _NS(file_id="VID9")
+_asyncio.run(_adm_h.handle_media(_upd, _ctx, _ctx.user_data["state"]))
+check("ویدئوی آموزش دریافت و مرحله بعد فعال شد",
+      _ctx.user_data["state"]["buf"].get("file_id") == "VID9"
+      and _ctx.user_data["state"]["step"] == 3)
+_upd.message.reply_text = _AMock()
+_asyncio.run(_adm_h.handle_text(_upd, _ctx, _ctx.user_data["state"], "-"))
+_tut2 = next((t for t in admin_service.list_tutorials("android") if t["title"] == "ویدئو هندلر"), None)
+check("آموزش ویدئویی از فلو کامل ساخته شد", _tut2 is not None and _tut2["file_id"] == "VID9")
+if _tut2:
+    admin_service.delete_tutorial(_tut2["id"])
+
+# نمایش آموزش ویدئویی به کاربر
+_tut3 = admin_service.create_tutorial("android", "نمایش ویدئو", "متن", media_type="video", file_id="VIDSHOW")
+_upd, _q = _fake_cb("tutshow:1", tg=1002)
+_asyncio.run(_usr_h._show_tutorial(_upd, _tut3.id))
+check("ارسال ویدئو به کاربر در آموزش انجام می‌شود", _q.bot.send_video.await_count == 1)
+admin_service.delete_tutorial(_tut3.id)
+
+# صفحه آپدیت ربات
+_upd, _q = _fake_cb("adm:update")
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
+check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
+      "1.1.0" in str(_q.edit_message_text.call_args.args[0]))
+admin_service.delete_server(srv_ui.id)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

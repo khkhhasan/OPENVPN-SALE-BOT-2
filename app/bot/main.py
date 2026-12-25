@@ -10,14 +10,20 @@
 فراخوانی‌های MikroTik با asyncio.to_thread اجرا می‌شوند تا Event Loop بلاک نشود.
 """
 from __future__ import annotations
+import logging
+
 from sqlalchemy import select
 from telegram import Update
+from telegram.error import Conflict
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes,
     MessageHandler, filters,
 )
 
 from app.config import settings
+from app.version import APP_VERSION
+
+logger = logging.getLogger(__name__)
 from app.database import SessionLocal
 from app.models import Admin, Order, PaymentReceipt, User
 from app.bot import admin_handlers, common, user_handlers
@@ -29,6 +35,8 @@ __all__ = ["build_application", "build_ovpn_config", "get_or_create_user", "main
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # هر بار ورود با /start یا /menu: شروع کاملاً تازه (بدون حالت/مرحله قبلی)
+    context.user_data.clear()
     user = get_or_create_user(update)
     if user.status == "blocked":
         await update.message.reply_text("⛔ حساب کاربری شما مسدود است.")
@@ -41,6 +49,9 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer()
     data = q.data or ""
     tg_id = q.from_user.id
+    if data in ("main", "admin"):
+        # بازگشت به خانه = شروع تازه (پاک‌شدن هر مرحله ورودی متنی باقی‌مانده)
+        context.user_data.clear()
     if data == "admin" or data == "adm_receipts" or data.startswith(("adm:", "receipt:")):
         await admin_handlers.handle_callback(update, context, data, tg_id)
     else:
@@ -94,6 +105,35 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             continue
 
 
+async def media_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """مسیر فایل/ویدئوی ارسالی مدیر: آپلود .ovpn سرور یا ویدئوی آموزش."""
+    state = common.get_state(context)
+    if not state or not update.message:
+        return
+    kind = state.get("kind") or ""
+    if kind == "adm_srv_ovpn":
+        await admin_handlers.handle_document(update, context, state)
+    elif kind == "adm_tut_new":
+        await admin_handlers.handle_media(update, context, state)
+
+
+async def _error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    err = context.error
+    if isinstance(err, Conflict):
+        logger.warning("Telegram Conflict: فقط یک نمونه ربات با این توکن اجرا شود.")
+        return
+    if err is not None:
+        logger.error("Unhandled error", exc_info=(type(err), err, err.__traceback__))
+    try:
+        msg = update.effective_message if update else None
+        if msg:
+            await msg.reply_text(
+                "⚠️ خطایی رخ داد. اگر مشکل ادامه داشت، با پشتیبانی در تماس باشید.\n"
+                "برای بازگشت به منوی اصلی /start را بزنید.")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def _reminder_callback(context: ContextTypes.DEFAULT_TYPE):
     await send_expiry_reminders(context.bot)
 
@@ -101,9 +141,13 @@ async def _reminder_callback(context: ContextTypes.DEFAULT_TYPE):
 def build_application() -> Application:
     app = Application.builder().token(settings.telegram_bot_token).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("menu", start))
     app.add_handler(CallbackQueryHandler(button))
     app.add_handler(MessageHandler(filters.PHOTO, receipt_handler))
+    app.add_handler(MessageHandler(
+        filters.Document.ALL | filters.VIDEO | filters.ANIMATION, media_router))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
+    app.add_error_handler(_error_handler)
     if app.job_queue:
         app.job_queue.run_repeating(_reminder_callback, interval=6 * 3600, first=60,
                                     name="expiry_reminders")
@@ -116,7 +160,7 @@ def main():
         return
     app = build_application()
     start_scheduler()
-    print("🤖 ربات در حال اجراست...")
+    print(f"🤖 ربات در حال اجراست... (نسخه {APP_VERSION})")
     app.run_polling(allowed_updates=["message", "callback_query"])
 
 

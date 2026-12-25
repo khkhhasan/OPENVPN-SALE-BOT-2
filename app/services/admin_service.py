@@ -11,14 +11,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import delete as sa_delete, func, select, update as sa_update
 
 from app.database import SessionLocal
 from app.models import (
     Admin, Backup, BotButton, BotMessage, Commission, Coupon, Expense, MikroTikServer,
     Notification, Order, PaymentReceipt, Product, Seller, ServerLocation,
-    SupportTicket, SystemSetting, TestAccountConfig, TicketMessage, Tutorial, User,
-    UserAccount, WalletTransaction,
+    ServerSyncLog, SupportTicket, SystemSetting, TestAccountConfig, TicketMessage,
+    Tutorial, User, UserAccount, WalletTransaction,
 )
 from app.security.crypto import encrypt
 from app.services import wallet as wallet_svc
@@ -313,6 +313,71 @@ def toggle_server(server_id: int) -> bool:
         s.is_active = not s.is_active
         db.commit()
         return bool(s.is_active)
+
+
+# حداکثر حجم فایل .ovpn آپلودشده توسط مدیر (بایت)
+OVPN_FILE_MAX_BYTES = 1_000_000
+
+
+def set_server_ovpn_file(server_id: int, filename: str, data: bytes) -> MikroTikServer:
+    """ذخیره فایل .ovpn آپلودشده مدیر برای یک سرور."""
+    raw = bytes(data or b"")
+    if not raw:
+        raise ValueError("فایل خالی است")
+    if len(raw) > OVPN_FILE_MAX_BYTES:
+        raise ValueError("حجم فایل بیش از حد مجاز است (حداکثر ۱ مگابایت)")
+    with SessionLocal() as db:
+        s = db.get(MikroTikServer, server_id)
+        if not s:
+            raise ValueError("سرور یافت نشد")
+        s.ovpn_file_name = (filename or "config.ovpn")[:255]
+        s.ovpn_file_data = raw
+        db.commit()
+        db.refresh(s)
+        db.expunge(s)
+        return s
+
+
+def clear_server_ovpn_file(server_id: int) -> bool:
+    with SessionLocal() as db:
+        s = db.get(MikroTikServer, server_id)
+        if not s:
+            raise ValueError("سرور یافت نشد")
+        s.ovpn_file_name = None
+        s.ovpn_file_data = None
+        db.commit()
+        return True
+
+
+def delete_server(server_id: int) -> bool:
+    """حذف کامل سرور از پنل مدیریت.
+
+    اگر روی سرور اکانت ثبت‌شده باشد حذف انجام نمی‌شود (ابتدا اکانت‌ها را
+    منتقل/حذف کنید). ارجاع سفارش‌ها و تنظیمات تست خنثی می‌شود تا سوابق
+    مالی حفظ شوند و سرور از فهرست محصولات هم حذف می‌گردد.
+    """
+    with SessionLocal() as db:
+        s = db.get(MikroTikServer, server_id)
+        if not s:
+            raise ValueError("سرور یافت نشد")
+        acc_count = db.scalar(
+            select(func.count(UserAccount.id)).where(UserAccount.server_id == server_id)) or 0
+        if acc_count:
+            raise ValueError(
+                f"این سرور {acc_count} اکانت ثبت‌شده دارد و قابل حذف نیست؛ "
+                "ابتدا اکانت‌ها را منتقل یا حذف کنید.")
+        db.execute(sa_update(Order).where(Order.server_id == server_id)
+                   .values(server_id=None))
+        db.execute(sa_update(TestAccountConfig).where(TestAccountConfig.server_id == server_id)
+                   .values(server_id=None))
+        db.execute(sa_delete(ServerSyncLog).where(ServerSyncLog.server_id == server_id))
+        for p in db.scalars(select(Product)).all():
+            ids = [int(x) for x in (p.server_ids or [])]
+            if server_id in ids:
+                p.server_ids = [x for x in ids if x != server_id]
+        db.delete(s)
+        db.commit()
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -702,12 +767,18 @@ def os_types_with_tutorials() -> list[str]:
 
 
 def create_tutorial(os_type: str, title: str, text: str,
-                    download_url: Optional[str] = None) -> Tutorial:
+                    download_url: Optional[str] = None,
+                    media_type: str = "text", file_id: Optional[str] = None) -> Tutorial:
     if os_type not in TUTORIAL_OS:
         raise ValueError("سیستم‌عامل نامعتبر است")
+    media_type = (media_type or "text").strip().lower()
+    if media_type not in ("text", "video", "animation", "image", "file"):
+        raise ValueError("نوع رسانه نامعتبر است")
+    if file_id:
+        media_type = media_type if media_type != "text" else "video"
     with SessionLocal() as db:
-        t = Tutorial(os_type=os_type, title=title.strip()[:160], media_type="text",
-                     text=text, download_url=(download_url or None))
+        t = Tutorial(os_type=os_type, title=title.strip()[:160], media_type=media_type,
+                     file_id=file_id, text=text, download_url=(download_url or None))
         db.add(t)
         db.commit()
         db.refresh(t)

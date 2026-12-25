@@ -3,14 +3,38 @@ from __future__ import annotations
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 
-def menu(buttons: list[list[tuple[str, str]]], back: str | None = None) -> InlineKeyboardMarkup:
-    """buttons: لیست ردیف‌ها؛ هر ردیف لیستی از (متن، callback_data)."""
+def menu(buttons: list[list[tuple[str, str]]], back: str | None = None,
+         is_admin: bool = False) -> InlineKeyboardMarkup:
+    """buttons: لیست ردیف‌ها؛ هر ردیف لیستی از (متن، callback_data).
+
+    اگر back داده شود، ردیف ناوبری «🔙 بازگشت + 🏠 شروع مجدد» اضافه می‌شود؛
+    برای صفحات مدیریت (back از جنس admin/adm:) دکمه «🛠 پنل مدیریت» هم می‌آید
+    (مگر اینکه خودِ back همان پنل مدیریت باشد).
+    """
     kb = []
     for row in buttons:
         kb.append([InlineKeyboardButton(text, callback_data=data) for text, data in row])
     if back:
-        kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data=back)])
+        kb.append([
+            InlineKeyboardButton("🔙 بازگشت", callback_data=back),
+            InlineKeyboardButton("🏠 شروع مجدد", callback_data="main"),
+        ])
+        if is_admin or back == "admin" or back.startswith("adm:"):
+            if back != "admin":
+                kb.append([InlineKeyboardButton("🛠 پنل مدیریت", callback_data="admin")])
     return InlineKeyboardMarkup(kb)
+
+
+def result_nav(back: str = "main", is_admin: bool = False,
+               extra_rows: list[list[tuple[str, str]]] | None = None) -> InlineKeyboardMarkup:
+    """کیبورد استاندارد صفحه نتیجه/گزارش: بازگشت + شروع مجدد (+ پنل مدیریت برای مدیر)."""
+    rows: list[list[tuple[str, str]]] = []
+    if extra_rows:
+        rows.extend(extra_rows)
+    rows.append([("🔙 بازگشت", back), ("🏠 شروع مجدد", "main")])
+    if is_admin and back != "admin":
+        rows.append([("🛠 پنل مدیریت", "admin")])
+    return menu(rows)
 
 
 def list_keyboard(items: list[tuple[str, str]], back: str | None = None,

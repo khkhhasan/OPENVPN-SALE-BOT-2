@@ -5,20 +5,60 @@
   لذا محدودیت‌ها روی کاربرهای UM اعمال می‌شود.
 - محدودیت حجم: transfer-limit (بایت). وقتی به سقف رسید، UM سشن را قطع و
   ورود بعدی را رد می‌کند.
-- انقضا: validity با starts-when=assigned (شروع از زمان فعال‌سازی = پرداخت)
-  یا first-auth (اولین اتصال).
-- اتصال همزمان: shared-users روی کاربر UM (پیش‌فرض ۱). only-one روی پروفایل
-  PPP برای کاربرهای RADIUS کار نمی‌کند.
-- اعمال آنی نیازمند RADIUS Accounting + /radius incoming accept=yes روی NAS است.
+- انقضا: validity روی پروفایل UM.
+- اتصال همزمان: shared-users روی کاربر UM (پیش‌فرض ۱).
+- در RouterOS 7 نام کاربر UM فیلد `name` است (در UM قدیمی v6 فیلد `username`
+  و پارامتر `customer`)؛ این لایه هر دو را پشتیبانی می‌کند.
+- در librouteros فراخوانی api(...) یک generator تنبل است و تا وقتی iterate
+  نشود هیچ دستوری روی روتر اجرا نمی‌شود؛ برای همین همه فراخوانی‌های تغییردهنده
+  حتماً با list(...) اجرا می‌شوند (تابع _exec).
 
 فرض: روی میکروتیک `/ppp aaa set use-radius=yes` و User Manager به‌عنوان
-RADIUS تنظیم شده (طبق گفته کاربر قبلاً راه‌اندازی شده).
+RADIUS تنظیم شده است.
 """
 from __future__ import annotations
-from datetime import timedelta
 from typing import Optional
 
 from app.mikrotik.client import get_api, MikroTikClientError
+
+
+def _exec(api, path: str, **kwargs) -> list:
+    """اجرای اجباری یک فرمان API (مصرف generator) و برگرداندن ردیف‌ها."""
+    return list(api(path, **kwargs))
+
+
+def _find_um_user(api, username: str) -> list:
+    """یافتن کاربر UM با هر دو نام فیلد ممکن (name در ROS7 ،username در قدیمی)."""
+    for prop in ("name", "username"):
+        try:
+            rows = list(api("/user-manager/user/print", where=(prop, "==", username)))
+        except Exception:  # noqa: BLE001 — فیلد نامعتبر در این نسخه
+            continue
+        if rows:
+            return rows
+    return []
+
+
+def _activate_profile(api, username: str, profile_name: str, customer: str = "admin") -> None:
+    """فعال‌کردن پروفایل برای کاربر: مسیر جدید ROS7 و در صورت خطا مسیر قدیمی v6."""
+    try:
+        _exec(api, "/user-manager/user-profile/add",
+              **{"user": username, "profile": profile_name})
+    except Exception:  # noqa: BLE001 — سرور قدیمی (UM v6)
+        try:
+            _exec(api, "/user-manager/user/create-and-activate-profile",
+                  **{"username": username, "profile": profile_name, "customer": customer})
+            return
+        except Exception:  # noqa: BLE001
+            _exec(api, "/user-manager/user/create-and-activate-profile",
+                  **{"numbers": username, "profile": profile_name, "customer": customer})
+            return
+    # ROS7: فعال‌سازی فوری انتساب جدید (اگر سرور این فرمان را پشتیبانی کند)
+    try:
+        _exec(api, "/user-manager/user-profile/activate-user-profile",
+              where=[("user", "==", username), ("profile", "==", profile_name)])
+    except Exception:  # noqa: BLE001 — انتساب با starts-when مناسب خودکار فعال می‌شود
+        pass
 
 
 def _human_bytes(n: int) -> str:
@@ -45,7 +85,7 @@ def ensure_profile_and_limitation(
         # بررسی وجود پروفایل
         existing = list(api("/user-manager/profile/print", where=("name", "==", profile_name)))
         if not existing:
-            api("/user-manager/profile/add", **{
+            _exec(api, "/user-manager/profile/add", **{
                 "name": profile_name,
                 "validity": validity,
             })
@@ -59,11 +99,11 @@ def ensure_profile_and_limitation(
             if rate_limit_mb:
                 lim_args["rate-limit-rx"] = f"{rate_limit_mb}M"
                 lim_args["rate-limit-tx"] = f"{rate_limit_mb}M"
-            api("/user-manager/limitation/add", **lim_args)
+            _exec(api, "/user-manager/limitation/add", **lim_args)
         # اتصال پروفایل به محدودیت (همیشه فعال)
         if not list(api("/user-manager/profile-limitation/print",
                         where=("profile", "==", profile_name))):
-            api("/user-manager/profile-limitation/add", **{
+            _exec(api, "/user-manager/profile-limitation/add", **{
                 "profile": profile_name,
                 "limitation": lim_name,
                 "from-time": "0s",
@@ -80,28 +120,40 @@ def create_user(
     concurrent_connections: int = 3,
     customer: str = "admin",
 ) -> str:
-    """کاربر UM را می‌سازد، تعداد اتصال همزمان را ست می‌کند و پروفایل را فعال می‌کند."""
+    """کاربر UM را می‌سازد، تعداد اتصال همزمان را ست می‌کند و پروفایل را فعال می‌کند.
+
+    ابتدا فرم ROS7 (name=) و در صورت خطا فرم قدیمی (username=/customer=) امتحان می‌شود.
+    """
     with get_api(server_id) as api:
-        found = list(api("/user-manager/user/print", where=("username", "==", username)))
-        if found:
+        if _find_um_user(api, username):
             raise MikroTikClientError(f"نام کاربری {username} روی سرور تکراری است")
-        api("/user-manager/user/add", **{
-            "username": username,
-            "password": password,
-            "customer": customer,
-            "shared-users": int(concurrent_connections),
-        })
-        api("/user-manager/user/create-and-activate-profile",
-            **{"username": username, "profile": profile_name})
+        created = False
+        last_exc: Optional[Exception] = None
+        attempts = (
+            {"name": username, "password": password,
+             "shared-users": int(concurrent_connections)},
+            {"username": username, "password": password, "customer": customer,
+             "shared-users": int(concurrent_connections)},
+        )
+        for args in attempts:
+            try:
+                _exec(api, "/user-manager/user/add", **args)
+                created = True
+                break
+            except Exception as e:  # noqa: BLE001 — تلاش با فرم دیگر
+                last_exc = e
+        if not created:
+            raise MikroTikClientError(f"ساخت کاربر روی سرور ناموفق بود: {last_exc}")
+        _activate_profile(api, username, profile_name, customer)
     return username
 
 
 def set_concurrent_limit(server_id: int, username: str, concurrent: int) -> None:
     with get_api(server_id) as api:
-        users = list(api("/user-manager/user/print", where=("username", "==", username)))
+        users = _find_um_user(api, username)
         if not users:
             raise MikroTikClientError("کاربر یافت نشد")
-        api("/user-manager/user/set", **{
+        _exec(api, "/user-manager/user/set", **{
             ".id": users[0][".id"],
             "shared-users": int(concurrent),
         })
@@ -109,17 +161,19 @@ def set_concurrent_limit(server_id: int, username: str, concurrent: int) -> None
 
 def enable_user(server_id: int, username: str) -> None:
     with get_api(server_id) as api:
-        users = list(api("/user-manager/user/print", where=("username", "==", username)))
+        users = _find_um_user(api, username)
         if users:
-            api("/user-manager/user/set", **{".id": users[0][".id"], "disabled": "no"})
+            _exec(api, "/user-manager/user/set",
+                  **{".id": users[0][".id"], "disabled": "no"})
 
 
 def disable_user(server_id: int, username: str) -> None:
     """غیرفعال‌سازی (قطع سشن فعال نیازمند RADIUS incoming accept=yes)."""
     with get_api(server_id) as api:
-        users = list(api("/user-manager/user/print", where=("username", "==", username)))
+        users = _find_um_user(api, username)
         if users:
-            api("/user-manager/user/set", **{".id": users[0][".id"], "disabled": "yes"})
+            _exec(api, "/user-manager/user/set",
+                  **{".id": users[0][".id"], "disabled": "yes"})
 
 
 def renew_user(
@@ -128,7 +182,7 @@ def renew_user(
     profile_name: str,
     concurrent_connections: int = 3,
 ) -> None:
-    """تمدید کاربر موجود: پروفایل‌های فعال قبلی UM حذف و پروفایل جدید فعال می‌شود.
+    """تمدید کاربر موجود: انتساب‌های پروفایل قبلی حذف و پروفایل جدید فعال می‌شود.
 
     با فعال‌سازی پروفایل جدید، اعتبار (validity) و شمارنده‌های مصرف دوره جدید
     از نو محاسبه می‌شوند. کاربر از حالت disabled خارج می‌شود.
@@ -136,17 +190,16 @@ def renew_user(
     (با RADIUS incoming accept=yes معمولاً خودکار اعمال می‌شود).
     """
     with get_api(server_id) as api:
-        users = list(api("/user-manager/user/print", where=("username", "==", username)))
+        users = _find_um_user(api, username)
         if not users:
             raise MikroTikClientError("کاربر یافت نشد")
         uid = users[0][".id"]
         # حذف انتساب‌های پروفایل فعلی
         for up in list(api("/user-manager/user-profile/print", where=("user", "==", username))):
-            api("/user-manager/user-profile/remove", **{".id": up[".id"]})
+            _exec(api, "/user-manager/user-profile/remove", **{".id": up[".id"]})
         # فعال‌سازی پروفایل جدید و تنظیم اتصال همزمان
-        api("/user-manager/user/create-and-activate-profile",
-            **{"username": username, "profile": profile_name})
-        api("/user-manager/user/set", **{
+        _activate_profile(api, username, profile_name)
+        _exec(api, "/user-manager/user/set", **{
             ".id": uid,
             "shared-users": int(concurrent_connections),
             "disabled": "no",
@@ -155,44 +208,76 @@ def renew_user(
 
 def delete_user(server_id: int, username: str) -> None:
     with get_api(server_id) as api:
-        users = list(api("/user-manager/user/print", where=("username", "==", username)))
+        users = _find_um_user(api, username)
         if users:
-            api("/user-manager/user/remove", **{".id": users[0][".id"]})
+            _exec(api, "/user-manager/user/remove", **{".id": users[0][".id"]})
 
 
 def get_user_stats(server_id: int, username: str) -> Optional[dict]:
     """آمار مصرف از UM monitor (مجموع آپلود/دانلود/سشن فعال/پروفایل فعلی)."""
     try:
         with get_api(server_id) as api:
-            res = list(api("/user-manager/user/monitor", **{"username": username}))
-            if res:
-                return res[0]
-    except MikroTikClientError:
+            for param in ("username", "name"):
+                try:
+                    res = list(api("/user-manager/user/monitor", **{param: username}))
+                except Exception:  # noqa: BLE001
+                    continue
+                if res:
+                    return res[0]
+    except Exception:  # noqa: BLE001
         return None
     return None
 
 
-def import_existing_users(server_id: int) -> list[dict]:
-    """کاربران موجود روی میکروتیک را می‌خواند (برای اولین بوت‌استرپ / مهاجرت)."""
-    imported: list[dict] = []
+def fetch_existing_users(server_id: int) -> tuple[list[dict], list[str]]:
+    """خواندن کاربران موجود از هر دو منبع UM و PPP Secret، به‌صورت مستقل.
+
+    خطای یک منبع، نتیجه منبع دیگر را از بین نمی‌برد. برمی‌گرداند:
+    (users, errors) — errors لیست خطاهای متنی هر منبع است.
+    در ROS7 نام کاربر UM فیلد `name` است؛ در UM قدیمی `username` (هر دو خوانده می‌شوند).
+    """
+    users: list[dict] = []
+    errors: list[str] = []
+    # کاربران UM
     try:
         with get_api(server_id) as api:
-            # کاربرهای UM
             for u in api("/user-manager/user/print"):
-                imported.append({
+                uname = u.get("name") or u.get("username")
+                if not uname:
+                    continue
+                shared = u.get("shared-users", "1")
+                if shared == "unlimited":
+                    shared = "1"
+                users.append({
                     "source": "user-manager",
-                    "username": u.get("username"),
+                    "username": uname,
                     "disabled": u.get("disabled", "no") == "yes",
-                    "shared_users": u.get("shared-users", "1"),
+                    "shared_users": shared,
                 })
-            # یا سکرت‌های PPP محلی (اگر RADIUS غیرفعال باشد)
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"User Manager: {e}")
+    # سکرت‌های PPP محلی (اگر RADIUS غیرفعال باشد)
+    try:
+        with get_api(server_id) as api:
             for s in api("/ppp/secret/print"):
-                if s.get("service") in ("ovpn", "any", "ppp"):
-                    imported.append({
+                if s.get("service", "any") in ("ovpn", "any", "ppp"):
+                    users.append({
                         "source": "ppp-secret",
                         "username": s.get("name"),
                         "disabled": s.get("disabled", "no") == "yes",
                     })
-    except MikroTikClientError as e:
-        raise MikroTikClientError(f"خطا در خواندن کاربران: {e}")
-    return imported
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"PPP Secret: {e}")
+    users = [u for u in users if u.get("username")]
+    return users, errors
+
+
+def import_existing_users(server_id: int) -> list[dict]:
+    """Read existing MikroTik users for bootstrap/import."""
+
+
+
+    users, errors = fetch_existing_users(server_id)
+    if not users and errors:
+        raise MikroTikClientError("خطا در خواندن کاربران: " + " | ".join(errors))
+    return users

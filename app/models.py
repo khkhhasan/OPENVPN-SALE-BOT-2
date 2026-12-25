@@ -11,7 +11,7 @@ from typing import Optional
 
 from sqlalchemy import (
     String, Integer, BigInteger, Boolean, DateTime, Float, Text, ForeignKey,
-    JSON, UniqueConstraint, Index, func,
+    JSON, LargeBinary, UniqueConstraint, Index, func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -77,8 +77,12 @@ class MikroTikServer(Base):
     use_ssl: Mapped[bool] = mapped_column(Boolean, default=True)     # کدام پورت استفاده شود؟ (پیش‌فرض: SSL)
     username: Mapped[str] = mapped_column(String(80), default="admin")
     password_encrypted: Mapped[str] = mapped_column(Text)     # رمزنگاری‌شده
+    # مقادیر داخلی برای ساخت خودکار کانفیگ (از پنل مدیریت قابل مشاهده/ویرایش نیستند؛
+    # وقتی فایل .ovpn توسط مدیر آپلود شود، همان فایل مبنای کانفیگ کاربران است)
     ovpn_port: Mapped[int] = mapped_column(Integer, default=1194)   # پورت سرویس OpenVPN روی میکروتیک
     ovpn_proto: Mapped[str] = mapped_column(String(8), default="tcp")  # tcp|udp
+    ovpn_file_name: Mapped[Optional[str]] = mapped_column(String(255))        # نام فایل .ovpn آپلودشده توسط مدیر
+    ovpn_file_data: Mapped[Optional[bytes]] = mapped_column(LargeBinary)     # محتوای فایل .ovpn آپلودشده
     location_id: Mapped[Optional[int]] = mapped_column(ForeignKey("server_locations.id"))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     last_seen: Mapped[Optional[datetime]] = mapped_column(DateTime)

@@ -25,9 +25,10 @@ from app.mikrotik.client import MikroTikClientError
 from app.security.crypto import encrypt
 from app.bot import common
 from app.bot.common import (
-    card_payment_lines, clear_state, config_text, fmt_bytes, fmt_dt, gen_password,
+    card_payment_lines, clear_state, config_text, ovpn_document_bytes, fmt_bytes, fmt_dt, gen_password,
     gen_username, get_seller_row, get_setting_value, is_admin, is_maintenance,
-    maintenance_text, rial, safe_edit, set_state, stmt_user, status_fa, user_id_by_tg,
+    maintenance_text, result_keyboard, rial, safe_edit, set_state, stmt_user,
+    status_fa, user_id_by_tg,
 )
 from app.bot.i18n import (
     ACCOUNT_READY, BUY_TITLE, CURRENCY, INSUFFICIENT_BALANCE, MY_ACCOUNTS_TITLE,
@@ -212,7 +213,7 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
                                             server=result["server_name"], expiry=expiry),
                     reply_markup=back_only("main"))
     await context.bot.send_document(
-        chat_id=tg_id, document=config_text(result).encode(),
+        chat_id=tg_id, document=ovpn_document_bytes(result),
         filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما")
 
 
@@ -288,7 +289,7 @@ async def _show_wallet_tx(update: Update, tg_id: int):
                      + (f"\n  {tx['note']}" if tx["note"] else ""))
     await safe_edit(update.callback_query,
                     "🧾 آخرین تراکنش‌های کیف پول:\n\n" + "\n".join(lines),
-                    reply_markup=back_only("wallet"))
+                    reply_markup=result_keyboard(tg_id, "wallet"))
 
 
 # ---------------------------------------------------------------------------
@@ -341,9 +342,9 @@ async def _show_account_detail(update: Update, tg_id: int, acc_id: int):
 
 async def _account_action_done(update, context, tg_id, acc_id, ok_text, doc_result=None):
     if doc_result:
-        await safe_edit(update.callback_query, ok_text, reply_markup=back_only("accounts"))
+        await safe_edit(update.callback_query, ok_text, reply_markup=result_keyboard(tg_id, "accounts"))
         await context.bot.send_document(
-            chat_id=tg_id, document=config_text(doc_result).encode(),
+            chat_id=tg_id, document=ovpn_document_bytes(doc_result),
             filename=f"{doc_result['username']}.ovpn", caption="📄 فایل کانفیگ به‌روزشده")
     else:
         await _show_account_detail(update, tg_id, acc_id)
@@ -395,9 +396,9 @@ async def _give_test(update: Update, tg_id: int):
     await safe_edit(update.callback_query,
                     f"✅ اکانت تست فعال شد!\nنام کاربری: {result['username']}\n"
                     f"انقضا: {fmt_dt(result['expires_at'], False)}",
-                    reply_markup=back_only("main"))
+                    reply_markup=result_keyboard(tg_id, "main"))
     await update.callback_query.bot.send_document(
-        chat_id=tg_id, document=config_text(result).encode(),
+        chat_id=tg_id, document=ovpn_document_bytes(result),
         filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ تست")
 
 
@@ -448,19 +449,40 @@ async def _show_tutorials_list(update: Update, os_type: str):
 
 async def _show_tutorial(update: Update, tut_id: int):
     tut = next((t for t in admin_service.list_tutorials() if t["id"] == tut_id), None)
+    q = update.callback_query
     if not tut:
-        await safe_edit(update.callback_query, "⚠️ آموزش یافت نشد.",
+        await safe_edit(q, "⚠️ آموزش یافت نشد.",
                         reply_markup=back_only("tutorials"))
         return
-    text = f"📘 {tut['title']}\n\n{tut['text']}"
     kb_rows = []
     if tut.get("download_url"):
         kb_rows.append([InlineKeyboardButton("⬇️ لینک دانلود نرم‌افزار",
                                              url=tut["download_url"])])
-    kb_rows.append([InlineKeyboardButton("🔙 بازگشت",
-                                         callback_data=f"tut:{tut['os_type']}")])
-    await safe_edit(update.callback_query, text,
-                    reply_markup=InlineKeyboardMarkup(kb_rows))
+    kb_rows.append([InlineKeyboardButton("🔙 بازگشت", callback_data=f"tut:{tut['os_type']}"),
+                    InlineKeyboardButton("🏠 شروع مجدد", callback_data="main")])
+    if is_admin(q.from_user.id):
+        kb_rows.append([InlineKeyboardButton("🛠 پنل مدیریت", callback_data="admin")])
+    kb = InlineKeyboardMarkup(kb_rows)
+    text = f"📘 {tut['title']}\n\n{tut['text']}"
+    if tut.get("file_id") and tut.get("media_type") in ("video", "animation"):
+        await safe_edit(q, f"📘 {tut['title']}\n\n🎬 ویدئوی آموزشی در پیام بعدی ارسال می‌شود…")
+        caption = text[:1024]
+        try:
+            if tut["media_type"] == "animation":
+                await q.bot.send_animation(
+                    chat_id=update.effective_chat.id, animation=tut["file_id"],
+                    caption=caption, reply_markup=kb)
+            else:
+                await q.bot.send_video(
+                    chat_id=update.effective_chat.id, video=tut["file_id"],
+                    caption=caption, reply_markup=kb)
+            if len(text) > 1024:
+                await q.bot.send_message(chat_id=update.effective_chat.id, text=text,
+                                         reply_markup=kb)
+            return
+        except Exception:  # noqa: BLE001 — فایل نامعتبر است؛ به نمایش متنی برگرد
+            pass
+    await safe_edit(q, text, reply_markup=kb)
 
 
 async def _show_my_tickets(update: Update, tg_id: int):
@@ -576,7 +598,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         await q.answer("📄 کانفیگ ارسال شد")
         await context.bot.send_document(
-            chat_id=tg_id, document=config_text(result).encode(),
+            chat_id=tg_id, document=ovpn_document_bytes(result),
             filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما")
     elif data.startswith("accextra:"):
         acc_id = int(data.split(":")[1])
@@ -702,7 +724,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         order = create_wallet_charge_order(uid, amount)
         await update.message.reply_text(
             card_payment_lines(amount) + f"\n\nشماره سفارش: {order.id}\n"
-            "پس از تأیید مدیر، کیف پول شارژ می‌شود.")
+            "پس از تأیید مدیر، کیف پول شارژ می‌شود.", reply_markup=result_keyboard(tg_id, "wallet"))
         return True
 
     if kind == "coupon_code":
@@ -726,7 +748,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         t = admin_service.create_ticket(uid, subject, text)
         await _notify_admins(context, f"🎫 تیکت جدید {t['tracking_no']}\nموضوع: {subject}")
         await update.message.reply_text(
-            f"✅ تیکت شما ثبت شد.\nشماره پیگیری: {t['tracking_no']}")
+            f"✅ تیکت شما ثبت شد.\nشماره پیگیری: {t['tracking_no']}",
+            reply_markup=result_keyboard(tg_id, "tickets"))
         return True
 
     if kind == "ticket_reply":
@@ -736,7 +759,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if tk and tk["user_id"] == uid:
             admin_service.add_ticket_message(ticket_id, "user", text)
             await _notify_admins(context, f"🎫 پاسخ جدید روی تیکت {tk['tracking_no']}")
-            await update.message.reply_text("✅ پاسخ شما ارسال شد.")
+            await update.message.reply_text("✅ پاسخ شما ارسال شد.",
+                    reply_markup=result_keyboard(tg_id, f"myticket:{ticket_id}"))
         else:
             await update.message.reply_text("⚠️ تیکت یافت نشد.")
         return True
@@ -758,7 +782,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         await update.message.reply_text(
             f"✅ اکانت {r['username']} با موفقیت به حساب شما ثبت شد.\n"
-            "از بخش «اکانت‌های من» قابل مشاهده است.")
+            "از بخش «اکانت‌های من» قابل مشاهده است.", reply_markup=result_keyboard(tg_id, "accounts"))
         return True
 
     return False
