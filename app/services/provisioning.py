@@ -189,8 +189,9 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
 
     bound = _bound_profile(product)
     now = _now()
-    # در تمدید به هر پلن خریداری‌شده، shared-users برابر ۳ می‌شود (اکانت تست همیشه ۱).
-    _shared = _TEST_SHARED_USERS if getattr(acc, "is_test", False) else _BOT_CREATED_SHARED_USERS
+    # تمدید با پلن پولی است: shared-users همیشه ۳ می‌شود؛ حتی اکانت تست پس از
+    # تمدید پولی دیگر تست نیست و روی ۱ نمی‌ماند (پایین is_test=False می‌شود).
+    _shared = _BOT_CREATED_SHARED_USERS
     try:
         if bound:
             # تمدید با پروفایل متصل: انتساب قبلی حذف و همان پروفایل دوباره فعال می‌شود
@@ -231,6 +232,7 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
             raise MikroTikClientError(f"تنظیم رمز جدید روی MikroTik ناموفق بود: {e}") from e
         acc.password_encrypted = encrypt(_new_pw)
     acc.concurrent_limit = _shared
+    acc.is_test = False  # تمدید پولی: اکانت از حالت تست خارج و عادی می‌شود
     if order.seller_id:
         acc.seller_id = order.seller_id
     db.add(AuditLog(
@@ -300,26 +302,34 @@ def set_account_concurrent(account_id: int, concurrent: int,
 def repair_concurrent_limits() -> dict:
     """اصلاح shared-users اکانت‌های قبلیِ ساخته‌شده توسط ربات روی MikroTik.
 
-    فقط اکانت‌هایی که ربات ساخته است مشمول‌اند؛ اکانت تست (همیشه ۱) و اکانت‌های
-    ایمپورت‌شده از MikroTik دست نمی‌خورند (ایمپورت‌شده هنگام تمدید از طریق ربات
-    به هر پلنی shared-users=3 می‌شود). برای اکانت ربات‌ساز، مقدار دیتابیس (۳)
-    روی UM اعمال می‌شود و فقط موارد ناهماهنگ set می‌شوند؛ تنظیم دستی بعدی مدیر
-    چون در دیتابیس ذخیره می‌شود حفظ می‌گردد.
-    خروجی: {checked, fixed, missing, failed}.
+    فقط اکانت‌هایی که ربات ساخته است مشمول‌اند؛ اکانت تستِ خالص (بدون هیچ پلن
+    پولی، همیشه ۱) و اکانت‌های ایمپورت‌شده از MikroTik دست نمی‌خورند
+    (ایمپورت‌شده هنگام تمدید از طریق ربات به هر پلنی shared-users=3 می‌شود).
+    استثنا: اکانت تستی که قبلاً با پلن پولی تمدید شده ولی هنوز پرچم تست دارد
+    (product_id گرفته) — آن هم ۳ می‌شود و از حالت تست خارج می‌گردد.
+    برای اکانت ربات‌ساز، مقدار دیتابیس (۳) روی UM اعمال می‌شود و فقط موارد
+    ناهماهنگ set می‌شوند؛ تنظیم دستی بعدی مدیر چون در دیتابیس ذخیره می‌شود
+    حفظ می‌گردد. خروجی: {checked, fixed, missing, failed}.
     """
     with SessionLocal() as db:
-        rows = [(a.id, a.server_id, a.username,
-                 _concurrent_or_default(a.concurrent_limit),
-                 int(a.concurrent_limit or 0))
-                for a in db.query(UserAccount)
-                .filter(UserAccount.status != "disabled").all()
-                if not getattr(a, "is_test", False)
-                and not getattr(a, "is_imported", False)]
+        rows = []
+        for a in (db.query(UserAccount)
+                  .filter(UserAccount.status != "disabled").all()):
+            if getattr(a, "is_imported", False):
+                continue
+            converted_test = bool(getattr(a, "is_test", False)
+                                  and getattr(a, "product_id", None) is not None)
+            if getattr(a, "is_test", False) and not converted_test:
+                continue  # تست خالص: همیشه ۱ می‌ماند
+            target = (_BOT_CREATED_SHARED_USERS if converted_test
+                      else _concurrent_or_default(a.concurrent_limit))
+            rows.append((a.id, a.server_id, a.username, target,
+                         int(a.concurrent_limit or 0), converted_test))
     by_server: dict[int, list] = {}
     for row in rows:
         by_server.setdefault(row[1], []).append(row)
     checked = fixed = missing = failed = 0
-    db_fixes: list[tuple[int, int]] = []
+    db_fixes: list[tuple[int, int, bool]] = []
     for server_id, items in by_server.items():
         try:
             raw, errors = um.fetch_existing_users(server_id)
@@ -337,10 +347,10 @@ def repair_concurrent_limits() -> dict:
                 shared_map[str(u.get("username"))] = int(u.get("shared_users") or 1)
             except (TypeError, ValueError):
                 shared_map[str(u.get("username"))] = 1
-        for acc_id, _sid, username, target, db_value in items:
+        for acc_id, _sid, username, target, db_value, converted_test in items:
             checked += 1
-            if db_value != target:
-                db_fixes.append((acc_id, target))
+            if db_value != target or converted_test:
+                db_fixes.append((acc_id, target, converted_test))
             current = shared_map.get(username)
             if current is None:
                 missing += 1
@@ -354,10 +364,12 @@ def repair_concurrent_limits() -> dict:
                 failed += 1
     if db_fixes:
         with SessionLocal() as db:
-            for acc_id, target in db_fixes:
+            for acc_id, target, converted_test in db_fixes:
                 acc = db.get(UserAccount, acc_id)
                 if acc:
                     acc.concurrent_limit = target
+                    if converted_test:
+                        acc.is_test = False
             db.commit()
     return {"checked": checked, "fixed": fixed, "missing": missing, "failed": failed}
 
@@ -473,8 +485,9 @@ def transfer_account(account_id: int, new_server_id: int,
         prod_name = product.name if product else "vpn"
         profile = um.ensure_profile_and_limitation(
             new_server.id, prod_name, acc.volume_limit_bytes, _remaining_validity(acc))
-        _target_shared = (_TEST_SHARED_USERS if getattr(acc, "is_test", False)
-                          else _BOT_CREATED_SHARED_USERS)
+        _pure_test = (getattr(acc, "is_test", False)
+                      and getattr(acc, "product_id", None) is None)
+        _target_shared = _TEST_SHARED_USERS if _pure_test else _BOT_CREATED_SHARED_USERS
         um.create_user(new_server.id, acc.username, password, profile, _target_shared)
         try:
             um.delete_user(old_server_id, acc.username)
@@ -482,6 +495,8 @@ def transfer_account(account_id: int, new_server_id: int,
             pass
         acc.server_id = new_server.id
         acc.concurrent_limit = _target_shared
+        if not _pure_test:
+            acc.is_test = False
         acc.password_encrypted = encrypt(password)
         db.add(AuditLog(
             actor_type="admin" if actor_id else "user", actor_id=actor_id or user_id,

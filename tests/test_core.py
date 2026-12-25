@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.22 است", APP_VERSION == "1.3.22")
+check("نسخه ربات 1.3.23 است", APP_VERSION == "1.3.23")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.22" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.23" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.22" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.23" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2143,5 +2143,51 @@ check("خرید جدید و تمدید اکانت ایمپورت‌شده به �
       and _r_sr_new["concurrent_limit"] == 3
       and len(_sr_renew_args) == 1 and _sr_renew_args[0][3] == 3
       and _sr_imp_db.concurrent_limit == 3)
+
+print("== تمدید پولی اکانت تست: خروج از حالت تست و shared-users=3 (نسخه 1.3.23) ==")
+with SessionLocal() as db:
+    db.add(User(telegram_id=888062, first_name="TestRenew"))
+    db.commit()
+    _tr_uid = db.query(User).filter_by(telegram_id=888062).first().id
+    _tr_acc = UserAccount(user_id=_tr_uid, username="vpntestrenew", password_encrypted="x",
+                          server_id=server_id, status="expired", concurrent_limit=1,
+                          is_test=True, product_id=None,
+                          expires_at=_dt.now(_tz.utc) - _td(days=1))
+    db.add(_tr_acc); db.commit(); _tr_id = _tr_acc.id
+_tr_renew_args = []
+_orig_ens_tr = provisioning.um.ensure_profile_and_limitation
+_orig_ren_tr = provisioning.um.renew_user
+provisioning.um.ensure_profile_and_limitation = lambda *a, **k: "PROF1"
+provisioning.um.renew_user = lambda *a, **k: _tr_renew_args.append(a)
+_o_tr = orders.create_order(_u4_id, _one_prod.id, "card", server_id=server_id,
+                            account_id=_tr_id, idempotency_key="v1323-test-renew")
+provisioning.provision_order(_o_tr.id)
+provisioning.um.ensure_profile_and_limitation = _orig_ens_tr
+provisioning.um.renew_user = _orig_ren_tr
+with SessionLocal() as db:
+    _tr_db = db.get(UserAccount, _tr_id)
+check("اکانت تستِ تمام‌شده با پلن پولی تمدید شود shared=3 می‌شود و دیگر تست نیست",
+      len(_tr_renew_args) == 1 and _tr_renew_args[0][3] == 3
+      and _tr_db.concurrent_limit == 3 and _tr_db.is_test is False
+      and _tr_db.status == "active")
+with SessionLocal() as db:
+    _cv_acc = UserAccount(user_id=_tr_uid, username="vpnconverted", password_encrypted="x",
+                          server_id=server_id, status="active", concurrent_limit=1,
+                          is_test=True, product_id=_one_prod.id)
+    db.add(_cv_acc); db.commit(); _cv_id = _cv_acc.id
+_cv_calls = []
+_orig_fetch_cv = provisioning.um.fetch_existing_users
+_orig_set_cv = provisioning.um.set_concurrent_limit
+provisioning.um.fetch_existing_users = lambda sid: ([
+    {"source": "user-manager", "username": "vpnconverted", "shared_users": "1"}], [])
+provisioning.um.set_concurrent_limit = lambda sid, uname, n: _cv_calls.append((sid, uname, n))
+provisioning.repair_concurrent_limits()
+provisioning.um.fetch_existing_users = _orig_fetch_cv
+provisioning.um.set_concurrent_limit = _orig_set_cv
+with SessionLocal() as db:
+    _cv_db = db.get(UserAccount, _cv_id)
+check("تستِ قبلاً با پلن پولی تمدیدشده هم در اصلاح دوره‌ای ۳ می‌شود و تست نمی‌ماند",
+      _cv_calls == [(server_id, "vpnconverted", 3)]
+      and _cv_db.concurrent_limit == 3 and _cv_db.is_test is False)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
