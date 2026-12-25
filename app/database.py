@@ -63,6 +63,7 @@ def _ensure_added_columns() -> None:
             "is_imported": "BOOLEAN",
             "renewals_count": "INTEGER",
             "search_claimed": "BOOLEAN",
+            "identity_verified": "BOOLEAN",
         },
     }
     wanted_pg = {
@@ -97,6 +98,7 @@ def _ensure_added_columns() -> None:
             "is_imported": "BOOLEAN",
             "renewals_count": "INTEGER",
             "search_claimed": "BOOLEAN",
+            "identity_verified": "BOOLEAN",
         },
     }
     try:

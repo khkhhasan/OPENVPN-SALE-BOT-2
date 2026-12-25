@@ -17,7 +17,8 @@ from app.services import admin_service, updater, wallet as wallet_svc
 from app.services import export as export_svc
 from app.services.orders import archive_old_orders, mark_paid
 from app.services.provisioning import (
-    generate_claim_code, import_server_users, provision_order, resume_account,
+    generate_claim_code, import_server_users, list_pending_identity_requests,
+    provision_order, resume_account, review_identity_request,
     set_account_concurrent, suspend_account,
 )
 from app.mikrotik import client as mt_client
@@ -108,6 +109,14 @@ async def _show_admin_home(update: Update, tg_id: int):
             f"🤖 نسخه ربات: {APP_VERSION}")
     items = [(label, cb) for label, cb, perm in SECTIONS if has_perm(tg_id, perm)]
     items.append(("🧾 رسیدهای در انتظار بررسی", "adm_receipts"))
+    if has_perm(tg_id, "users"):
+        _scope_home = _support_scope_id(tg_id)
+        _pending_idv = [r for r in list_pending_identity_requests()
+                        if _scope_home is None
+                        or r.get("requested_to_admin_id") == _scope_home]
+        if _pending_idv:
+            items.append((f"🪪 تأیید هویت‌های در انتظار ({len(_pending_idv)})",
+                          "adm:idvs"))
     if has_perm(tg_id, "settings"):
         _chan_home = admin_service.get_setting("channel_url", "") or "—"
         items.append((f"📣 لینک کانال ({_chan_home[:28]})", "adm:setcard:channel_url"))
@@ -150,6 +159,71 @@ async def _show_pending_receipts(update: Update, tg_id: int):
     await safe_edit(update.callback_query,
                     "🧾 رسیدهای در انتظار:\n\n" + "\n".join(lines),
                     reply_markup=menu(rows, "admin"))
+
+
+async def _show_identity_requests(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "users"):
+        return
+    _scope = _support_scope_id(tg_id)
+    _pending = [r for r in list_pending_identity_requests()
+                if _scope is None or r.get("requested_to_admin_id") == _scope]
+    if not _pending:
+        await safe_edit(update.callback_query,
+                        "✅ درخواست تأیید هویت در انتظاری وجود ندارد.",
+                        reply_markup=back_only("admin"))
+        return
+    _lines, _rows = [], []
+    for _r in _pending:
+        _lines.append(f"🪪 اکانت {_r['username']} — درخواست #{_r['id']}")
+        _rows.append([(f"✅ تأیید {_r['username']}", f"adm:idvok:{_r['id']}"),
+                      (f"❌ رد {_r['username']}", f"adm:idvno:{_r['id']}")])
+    await safe_edit(update.callback_query,
+                    "🪪 درخواست‌های تأیید هویت در انتظار:\n\n" + "\n".join(_lines),
+                    reply_markup=menu(_rows, "admin"))
+
+
+async def _review_identity(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                           request_id: int, approve: bool, tg_id: int):
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    try:
+        r = await asyncio.to_thread(review_identity_request, request_id, tg_id, approve)
+    except PermissionError as e:
+        await safe_edit(q, f"⛔ {e}", reply_markup=back_only("admin"))
+        return
+    except MikroTikClientError as e:
+        await safe_edit(q, f"⚠️ خطا در تنظیم رمز روی MikroTik: {e}",
+                        reply_markup=back_only("admin"))
+        return
+    except ValueError as e:
+        await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("admin"))
+        return
+    if r.get("already"):
+        await safe_edit(q, "این درخواست قبلاً بررسی شده است.",
+                        reply_markup=back_only("admin"))
+        return
+    if approve and r.get("result") and r.get("user_telegram_id"):
+        await common.deliver_account(
+            context.bot, r["user_telegram_id"], r["result"], back="accounts",
+            caption="✅ هویت شما تأیید شد — کانفیگ اکانت شما",
+            intro_text=("✅ هویت شما توسط مدیر تأیید شد و قفل کانفیگ/یوزر/پسورد باز گردید:\n"
+                        f"👤 {r['username']}"))
+        await safe_edit(
+            q, f"✅ هویت مالک اکانت {r['username']} تأیید شد و کانفیگ/یوزر/پسورد برای کاربر ارسال گردید.",
+            reply_markup=back_only("admin"))
+        return
+    if r.get("user_telegram_id"):
+        try:
+            await context.bot.send_message(
+                chat_id=r["user_telegram_id"],
+                text=("❌ درخواست تأیید هویت شما توسط مدیر رد شد.\n"
+                      "کانفیگ و رمز پس از انجام ۲ تمدید تحویل داده می‌شود؛ فعلاً فقط امکان تمدید فعال است."),
+                reply_markup=common.result_keyboard(r["user_telegram_id"], "accounts"))
+        except Exception:  # noqa: BLE001
+            pass
+    await safe_edit(q, f"❌ درخواست تأیید هویت اکانت {r.get('username')} رد شد.",
+                    reply_markup=back_only("admin"))
 
 
 async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
@@ -949,6 +1023,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if route == "home":
         await _show_admin_home(update, tg_id)
+    elif route == "idvs":
+        await _show_identity_requests(update, tg_id)
+    elif route.startswith("idvok:"):
+        await _review_identity(update, context, int(route.split(":")[1]), True, tg_id)
+    elif route.startswith("idvno:"):
+        await _review_identity(update, context, int(route.split(":")[1]), False, tg_id)
     elif route == "products":
         await _show_products_admin(update, tg_id)
     elif route.startswith("prod:"):

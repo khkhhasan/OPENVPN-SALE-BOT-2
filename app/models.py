@@ -202,6 +202,7 @@ class UserAccount(Base):
     is_imported: Mapped[bool] = mapped_column(Boolean, default=False)  # ایمپورت‌شده از MikroTik (بدون رمز ذخیره‌شده)
     renewals_count: Mapped[int] = mapped_column(Integer, default=0)  # تعداد تمدید موفق (تحویل کانفیگ اکانت ایمپورت‌شده بعد از ۲ تمدید)
     search_claimed: Mapped[bool] = mapped_column(Boolean, default=False)  # با جستجوی کاربر پیدا و ثبت شده: کانفیگ/رمز تا ۲ تمدید بعد از ثبت تحویل نمی‌شود
+    identity_verified: Mapped[bool] = mapped_column(Boolean, default=False)  # مدیر هویت مالک را تأیید کرده: قفل کانفیگ/رمز باز است
     concurrent_limit: Mapped[int] = mapped_column(Integer, default=3)
     seller_id: Mapped[Optional[int]] = mapped_column(ForeignKey("sellers.id"))
     referrer_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"))
@@ -214,6 +215,22 @@ class UserAccount(Base):
     __table_args__ = (
         UniqueConstraint("server_id", "username", name="uq_account_server_username"),
     )
+
+
+class IdentityVerificationRequest(Base):
+    """درخواست تأیید هویت مالک اکانت قفل‌شده (پیداشده با جستجو/ایمپورت‌شده)."""
+
+    __tablename__ = "identity_verification_requests"
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("user_accounts.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    requested_to_admin_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("admins.id"), index=True)  # پشتیبان فروش مالک هنگام ثبت درخواست
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|approved|rejected
+    reviewed_by_tg: Mapped[Optional[int]] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
 
 
 # ---------------------------------------------------------------------------

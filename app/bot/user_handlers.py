@@ -17,7 +17,8 @@ from app.services import wallet as wallet_svc
 from app.services import admin_service
 from app.services.orders import create_order, create_wallet_charge_order, mark_paid
 from app.services.provisioning import (
-    account_config_result, add_extra_account, delete_extra_account, provision_order,
+    account_config_result, add_extra_account, create_identity_request,
+    delete_extra_account, get_pending_identity_request, provision_order,
     claim_account, claim_unclaimed_account,
 )
 from app.mikrotik import user_manager as um
@@ -394,6 +395,10 @@ async def _show_account_detail(update: Update, tg_id: int, acc_id: int):
     rows: list[list[tuple[str, str]]] = []
     if card["has_password"] and not common.credentials_locked(card):
         rows.append([("📄 دریافت کانفیگ", f"accfg:{acc_id}")])
+    if common.credentials_locked(card):
+        _pending_idv = get_pending_identity_request(acc_id)
+        rows.append([("⏳ درخواست تأیید هویت ارسال شد" if _pending_idv
+                      else "🪪 درخواست تأیید هویت از مدیر", f"idvreq:{acc_id}")])
     rows.append([("🔄 تمدید", f"renewacc:{acc_id}")])
     if card["is_extra"]:
         rows.append([("🗑 حذف اکانت اضافی", f"accextradel:{acc_id}")])
@@ -738,11 +743,58 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         reply_markup=back_only("wallet"))
     elif data == "accounts":
         await _show_accounts(update, tg_id)
+    elif data.startswith("idvreq:"):
+        if _maint_blocked(update, tg_id):
+            await _show_maintenance(update)
+            return True
+        acc_id = int(data.split(":")[1])
+        try:
+            _req, _created = await asyncio.to_thread(
+                create_identity_request, acc_id, user_id_by_tg(tg_id))
+        except ValueError as e:
+            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"acc:{acc_id}"))
+            return True
+        if not _created:
+            await safe_edit(
+                q, "⏳ درخواست تأیید هویت شما قبلاً ارسال شده و منتظر بررسی مدیر است.\n"
+                   "پس از تأیید، کانفیگ و یوزر/پسورد همین‌جا تحویل داده می‌شود.",
+                reply_markup=back_only(f"acc:{acc_id}"))
+            return True
+        _recipients = set()
+        if _req.get("support_admin_telegram_id"):
+            _recipients.add(int(_req["support_admin_telegram_id"]))
+        _recipients.update(int(x) for x in settings.super_admin_ids)
+        with SessionLocal() as db:
+            _recipients.update(int(t) for t in db.scalars(select(Admin.telegram_id).where(
+                Admin.is_super.is_(True), Admin.is_active.is_(True))).all())
+        _kb_idv = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ تأیید هویت و تحویل کانفیگ",
+                                 callback_data=f"adm:idvok:{_req['id']}"),
+            InlineKeyboardButton("❌ رد درخواست",
+                                 callback_data=f"adm:idvno:{_req['id']}"),
+        ]])
+        _idv_text = (
+            "🪪 درخواست تأیید هویت جدید\n"
+            f"👤 اکانت: {_req['username']}\n"
+            "این اکانت با جستجو در ربات ثبت شده و کانفیگ/یوزر/پسورد آن قفل است.\n"
+            "✅ با تأیید شما، کانفیگ و یوزر/پسورد برای کاربر ارسال می‌شود.")
+        for _rtg in _recipients:
+            try:
+                await context.bot.send_message(chat_id=_rtg, text=_idv_text,
+                                               reply_markup=_kb_idv)
+            except Exception:  # noqa: BLE001
+                continue
+        await safe_edit(
+            q, "✅ درخواست تأیید هویت شما برای مدیر ارسال شد.\n"
+               "پس از تأیید مدیر، کانفیگ و یوزر/پسورد همین‌جا تحویل داده می‌شود؛ "
+               "در غیر این صورت پس از ۲ تمدید فعال خواهد شد.",
+            reply_markup=result_keyboard(tg_id, f"acc:{acc_id}"))
+        return True
     elif data.startswith("accfg:"):
         acc_id = int(data.split(":")[1])
         _acc_card = admin_service.get_account_card(acc_id)
         if _acc_card and common.credentials_locked(_acc_card):
-            await safe_edit(q, "🔒 کانفیگ و رمز عبور این اکانت پس از تمدید دوم تحویل داده می‌شود؛ "
+            await safe_edit(q, "🔒 کانفیگ و رمز عبور این اکانت پس از تمدید دوم یا تأیید هویت توسط مدیر تحویل داده می‌شود؛ "
                                "فعلاً فقط امکان تمدید آن فعال است.",
                             reply_markup=back_only(f"acc:{acc_id}"))
             return True
@@ -836,14 +888,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("main"))
             return True
         await safe_edit(q, f"✅ اکانت {_r['username']} به حساب شما ثبت شد.\n"
-                           "🔒 تا انجام ۲ تمدید، کانفیگ و رمز عبور نمایش داده نمی‌شود و فقط امکان تمدید فعال است.\n"
-                           "از بخش «اکانت‌های من» می‌توانید اکانت را تمدید کنید.",
+                           "🔒 تا انجام ۲ تمدید یا تأیید هویت توسط مدیر، کانفیگ و رمز عبور نمایش داده نمی‌شود و فقط امکان تمدید فعال است.\n"
+                           "از بخش «اکانت‌های من» می‌توانید اکانت را تمدید کنید یا «درخواست تأیید هویت» بفرستید.",
                         reply_markup=result_keyboard(tg_id, "accounts"))
     elif data == "claim":
         set_state(context, "claim_username")
         await safe_edit(q,
                         "🔑 ثبت اکانت قبلی\n\nبخشی از نام کاربری OpenVPN قبلی خود را ارسال کنید تا اکانتتان جستجو شود:\n"
-                        "(کانفیگ و رمز عبور تا بعد از ۲ بار تمدید تحویل داده نمی‌شود؛ فقط امکان تمدید فعال است.)",
+                        "(کانفیگ و رمز عبور تا بعد از ۲ بار تمدید یا تأیید هویت توسط مدیر تحویل داده نمی‌شود؛ فقط امکان تمدید فعال است.)",
                         reply_markup=back_only("main"))
     elif data == "help":
         await safe_edit(q, common.help_text(), reply_markup=back_only("main"))

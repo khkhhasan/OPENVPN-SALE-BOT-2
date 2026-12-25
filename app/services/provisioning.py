@@ -15,7 +15,9 @@ from typing import Optional
 from sqlalchemy import func, select
 
 from app.database import SessionLocal
-from app.models import Order, Product, MikroTikServer, UserAccount, AuditLog
+from app.config import settings
+from app.models import (Admin, IdentityVerificationRequest, Order, Product,
+                        MikroTikServer, User, UserAccount, AuditLog)
 from app.mikrotik import user_manager as um
 from app.mikrotik.client import MikroTikClientError
 from app.security.crypto import encrypt, decrypt
@@ -87,6 +89,7 @@ def _result(acc: UserAccount, server: MikroTikServer, password: str) -> dict:
         "concurrent_limit": acc.concurrent_limit,
         "is_imported": bool(getattr(acc, "is_imported", False)),
         "search_claimed": bool(getattr(acc, "search_claimed", False)),
+        "identity_verified": bool(getattr(acc, "identity_verified", False)),
         "renewals_count": int(getattr(acc, "renewals_count", 0) or 0),
     }
 
@@ -624,6 +627,139 @@ def claim_unclaimed_account(user_id: int, account_id: int) -> dict:
                     "via": "search", "previous_user_id": _prev_owner}))
         db.commit()
         return {"account_id": acc.id, "username": acc.username, "server_id": acc.server_id}
+
+
+def _identity_request_dict(db, req: IdentityVerificationRequest) -> dict:
+    acc = db.get(UserAccount, req.account_id)
+    owner = db.get(User, req.user_id) if req.user_id else None
+    support_tg = None
+    if req.requested_to_admin_id:
+        _sa = db.get(Admin, req.requested_to_admin_id)
+        support_tg = _sa.telegram_id if _sa else None
+    return {
+        "id": req.id, "account_id": req.account_id,
+        "username": acc.username if acc else "",
+        "user_id": req.user_id,
+        "owner_telegram_id": owner.telegram_id if owner else None,
+        "requested_to_admin_id": req.requested_to_admin_id,
+        "support_admin_telegram_id": support_tg, "status": req.status,
+    }
+
+
+def create_identity_request(account_id: int, user_id: int) -> tuple[dict, bool]:
+    """ثبت درخواست تأیید هویت برای اکانت قفل‌شده؛ (درخواست، تازه‌بودن) برمی‌گرداند."""
+    with SessionLocal() as db:
+        acc = _owned_account(db, int(account_id), int(user_id))
+        locked = ((getattr(acc, "is_imported", False)
+                   or getattr(acc, "search_claimed", False))
+                  and int(acc.renewals_count or 0) < 2
+                  and not getattr(acc, "identity_verified", False))
+        if not locked:
+            raise ValueError("کانفیگ و رمز این اکانت قفل نیست و نیازی به تأیید هویت ندارد")
+        existing = db.scalar(
+            select(IdentityVerificationRequest)
+            .where(IdentityVerificationRequest.account_id == acc.id,
+                   IdentityVerificationRequest.status == "pending")
+            .order_by(IdentityVerificationRequest.id.desc()))
+        if existing:
+            return _identity_request_dict(db, existing), False
+        owner = db.get(User, acc.user_id)
+        from app.services.admin_service import _resolve_support_admin_id
+        support_id = _resolve_support_admin_id(db, owner) if owner else None
+        req = IdentityVerificationRequest(
+            account_id=acc.id, user_id=acc.user_id,
+            requested_to_admin_id=support_id, status="pending")
+        db.add(req)
+        db.flush()
+        db.add(AuditLog(
+            actor_type="user", actor_id=user_id,
+            action="identity_verification_requested",
+            entity="user_account", entity_id=acc.id,
+            detail={"request_id": req.id, "requested_to_admin_id": support_id}))
+        db.commit()
+        db.refresh(req)
+        return _identity_request_dict(db, req), True
+
+
+def get_pending_identity_request(account_id: int) -> Optional[dict]:
+    with SessionLocal() as db:
+        req = db.scalar(
+            select(IdentityVerificationRequest)
+            .where(IdentityVerificationRequest.account_id == int(account_id),
+                   IdentityVerificationRequest.status == "pending")
+            .order_by(IdentityVerificationRequest.id.desc()))
+        return _identity_request_dict(db, req) if req else None
+
+
+def list_pending_identity_requests(limit: int = 50) -> list[dict]:
+    with SessionLocal() as db:
+        rows = (db.query(IdentityVerificationRequest)
+                .filter(IdentityVerificationRequest.status == "pending")
+                .order_by(IdentityVerificationRequest.id.desc()).limit(limit).all())
+        return [_identity_request_dict(db, r) for r in rows]
+
+
+def review_identity_request(request_id: int, reviewer_tg: int,
+                            approve: bool = True) -> dict:
+    """بررسی درخواست تأیید هویت توسط پشتیبان اکانت یا مدیر اصلی.
+
+    با تأیید: قفل کانفیگ/رمز باز می‌شود و اگر رمز ذخیره‌شده نبود (اکانت
+    ایمپورت‌شده) رمز تازه روی MikroTik تنظیم و ذخیره می‌گردد تا تحویل داده شود.
+    خروجی شامل result آماده تحویل (مثل _result) برای حالت تأیید است.
+    """
+    reviewer_tg = int(reviewer_tg)
+    with SessionLocal() as db:
+        req = db.get(IdentityVerificationRequest, int(request_id))
+        if not req:
+            raise ValueError("درخواست تأیید هویت یافت نشد")
+        acc = db.get(UserAccount, req.account_id)
+        owner = db.get(User, req.user_id) if req.user_id else None
+        if req.status != "pending":
+            return {"status": req.status, "already": True,
+                    "username": acc.username if acc else "",
+                    "user_telegram_id": owner.telegram_id if owner else None,
+                    "result": None}
+        reviewer_admin = db.scalar(select(Admin).where(
+            Admin.telegram_id == reviewer_tg))
+        is_super = (reviewer_tg in [int(x) for x in settings.super_admin_ids]
+                    or bool(reviewer_admin and reviewer_admin.is_super
+                            and reviewer_admin.is_active))
+        support_tg = None
+        _sup_ids = [req.requested_to_admin_id,
+                    owner.support_admin_id if owner else None]
+        for _sid in _sup_ids:
+            if _sid:
+                _sa = db.get(Admin, _sid)
+                if _sa:
+                    support_tg = _sa.telegram_id
+                    break
+        if not (is_super or reviewer_tg == support_tg):
+            raise PermissionError("شما مجاز به بررسی این درخواست نیستید")
+        req.status = "approved" if approve else "rejected"
+        req.reviewed_by_tg = reviewer_tg
+        req.reviewed_at = _now()
+        result = None
+        if approve:
+            server = db.get(MikroTikServer, acc.server_id)
+            password = decrypt(acc.password_encrypted) if acc.password_encrypted else None
+            if not password:
+                password = _gen_password()
+                um.set_user_password(server.id, acc.username, password)
+                acc.password_encrypted = encrypt(password)
+            acc.identity_verified = True
+            result = _result(acc, server, password)
+        db.add(AuditLog(
+            actor_type="admin",
+            actor_id=reviewer_admin.id if reviewer_admin else None,
+            action="identity_verification_approved" if approve
+            else "identity_verification_rejected",
+            entity="user_account", entity_id=acc.id,
+            detail={"request_id": req.id, "username": acc.username}))
+        db.commit()
+        return {"status": req.status, "already": False,
+                "username": acc.username,
+                "user_telegram_id": owner.telegram_id if owner else None,
+                "result": result}
 
 
 def account_config_result(account_id: int, user_id: int) -> dict:

@@ -542,9 +542,12 @@ def credentials_locked(acc: dict) -> bool:
 
     هر اکانتی که کاربر با جستجو پیدا و در ربات ثبت کرده باشد (ایمپورت‌شده از MikroTik
     یا اکانت ساخته‌شده قبلی) و نیز اکانت ایمپورت‌شده قدیمی، تا قبل از انجام ۲ تمدید
-    موفق از زمان ثبت، کانفیگ و رمز عبور تحویل نمی‌گیرد و فقط امکان تمدید دارد.
+    موفق از زمان ثبت، کانفیگ و رمز عبور تحویل نمی‌گیرد و فقط امکان تمدید دارد؛
+    مگر اینکه مدیر هویت مالک را تأیید کرده باشد (identity_verified).
     """
     if not acc:
+        return False
+    if acc.get("identity_verified"):
         return False
     _found_by_search = bool(acc.get("is_imported") or acc.get("search_claimed"))
     return _found_by_search and int(acc.get("renewals_count") or 0) < 2

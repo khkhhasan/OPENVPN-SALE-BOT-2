@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.25 است", APP_VERSION == "1.3.25")
+check("نسخه ربات 1.3.26 است", APP_VERSION == "1.3.26")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.25" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.26" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.25" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.26" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2317,5 +2317,80 @@ _jobs.um.get_all_volume_limits = _orig_limits_125  # type: ignore
 with SessionLocal() as db:
     check("سینک دوره‌ای محدودیت حجم اکانت ایمپورت‌شده موجود را هم از پروفایل پر می‌کند",
           db.get(UserAccount, _imp124_id).volume_limit_bytes == 30 * _GIB)
+
+print("== درخواست تأیید هویت مدیر برای باز کردن قفل کانفیگ (نسخه 1.3.26) ==")
+from app.models import IdentityVerificationRequest as _IVR
+with SessionLocal() as db:
+    db.add(User(telegram_id=888070, first_name="IdvUser", support_admin_id=_akbar_id))
+    db.commit()
+    _idv_uid = db.query(User).filter_by(telegram_id=888070).first().id
+    _idv_acc = UserAccount(user_id=None, username="vpnidv1", password_encrypted="",
+                           server_id=server_id, status="active", is_imported=True,
+                           volume_limit_bytes=30 * _GIB)
+    db.add(_idv_acc); db.commit(); _idv_id = _idv_acc.id
+provisioning.claim_unclaimed_account(_idv_uid, _idv_id)
+_upd, _q = _fake_cb(f"acc:{_idv_id}", tg=888070)
+_asyncio.run(_usr_h._show_account_detail(_upd, 888070, _idv_id))
+_idv_kb = _q.edit_message_text.call_args.kwargs.get("reply_markup")
+check("اکانت قفل‌شده دکمه «درخواست تأیید هویت» دارد",
+      f"idvreq:{_idv_id}" in _markup_cbs(_idv_kb))
+_upd, _q = _fake_cb(f"idvreq:{_idv_id}", tg=888070)
+_ctx_idv = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx_idv, f"idvreq:{_idv_id}", 888070))
+_idv_sent_text = str(_q.edit_message_text.call_args.args[0])
+_idv_pend = provisioning.get_pending_identity_request(_idv_id)
+_idv_chat_ids = {c.kwargs.get("chat_id") for c in _ctx_idv.bot.send_message.call_args_list}
+_idv_has_btn = any(f"adm:idvok:{_idv_pend['id']}" in _markup_cbs(c.kwargs.get("reply_markup"))
+                   for c in _ctx_idv.bot.send_message.call_args_list) if _idv_pend else False
+check("درخواست برای پشتیبان اکانت و مدیر اصلی ارسال می‌شود (با دکمه تأیید)",
+      "برای مدیر ارسال شد" in _idv_sent_text and _idv_pend is not None
+      and 2001 in _idv_chat_ids and 111 in _idv_chat_ids and _idv_has_btn)
+_upd, _q = _fake_cb(f"idvreq:{_idv_id}", tg=888070)
+_ctx_idv2 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx_idv2, f"idvreq:{_idv_id}", 888070))
+check("ثبت دوباره درخواست تکراری نمی‌سازد و منتظر بررسی می‌ماند",
+      "قبلاً ارسال شده" in str(_q.edit_message_text.call_args.args[0])
+      and len([r for r in provisioning.list_pending_identity_requests()
+               if r["account_id"] == _idv_id]) == 1)
+_idv_perm_err = ""
+try:
+    provisioning.review_identity_request(_idv_pend["id"], 2002, True)
+except PermissionError as e:
+    _idv_perm_err = str(e)
+check("مدیر نامربوط نمی‌تواند درخواست را تأیید کند",
+      "مجاز" in _idv_perm_err
+      and provisioning.get_pending_identity_request(_idv_id) is not None)
+_idv_pw_calls = []
+_orig_spw = provisioning.um.set_user_password
+provisioning.um.set_user_password = lambda sid, uname, pw: _idv_pw_calls.append((sid, uname, pw))  # type: ignore
+_upd, _q = _fake_cb(f"adm:idvok:{_idv_pend['id']}", tg=2001)
+_ctx_idv3 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx_idv3, f"adm:idvok:{_idv_pend['id']}", 2001))
+provisioning.um.set_user_password = _orig_spw  # type: ignore
+with SessionLocal() as db:
+    _idv_db = db.get(UserAccount, _idv_id)
+    _idv_pw_ok = bool(_idv_db.password_encrypted) and decrypt(_idv_db.password_encrypted) == _idv_pw_calls[0][2]
+check("تأیید پشتیبان: رمز تازه ست و ذخیره شد، قفل باز شد، درخواست بسته شد",
+      len(_idv_pw_calls) == 1 and _idv_pw_calls[0][1] == "vpnidv1" and _idv_pw_ok
+      and _idv_db.identity_verified is True
+      and not _common.credentials_locked(admin_service.get_account_card(_idv_id))
+      and provisioning.get_pending_identity_request(_idv_id) is None)
+with SessionLocal() as db:
+    db.add(User(telegram_id=888071, first_name="IdvUser2", support_admin_id=_akbar_id))
+    db.commit()
+    _idv2_uid = db.query(User).filter_by(telegram_id=888071).first().id
+    _idv2_acc = UserAccount(user_id=None, username="vpnidv2", password_encrypted="",
+                            server_id=server_id, status="active", is_imported=True)
+    db.add(_idv2_acc); db.commit(); _idv2_id = _idv2_acc.id
+provisioning.claim_unclaimed_account(_idv2_uid, _idv2_id)
+_req2, _created2 = provisioning.create_identity_request(_idv2_id, _idv2_uid)
+_rev2 = provisioning.review_identity_request(_req2["id"], 111, False)
+with SessionLocal() as db:
+    _idv2_db = db.get(UserAccount, _idv2_id)
+    _req2_db = db.get(_IVR, _req2["id"])
+check("رد درخواست توسط مدیر اصلی: قفل با همان ۲ تمدید می‌ماند",
+      _created2 and _rev2["status"] == "rejected" and _req2_db.status == "rejected"
+      and _idv2_db.identity_verified is False
+      and _common.credentials_locked(admin_service.get_account_card(_idv2_id)))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

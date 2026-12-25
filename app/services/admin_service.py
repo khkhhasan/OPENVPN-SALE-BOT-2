@@ -768,6 +768,7 @@ def _account_dict(db, a: UserAccount) -> dict:
         "is_test": bool(a.is_test), "is_extra": bool(a.is_extra),
         "is_imported": bool(getattr(a, "is_imported", False)),
         "search_claimed": bool(getattr(a, "search_claimed", False)),
+        "identity_verified": bool(getattr(a, "identity_verified", False)),
         "renewals_count": int(getattr(a, "renewals_count", 0) or 0),
         "has_password": bool(a.password_encrypted),
         "user_id": a.user_id, "created_at": _aware(a.created_at),
