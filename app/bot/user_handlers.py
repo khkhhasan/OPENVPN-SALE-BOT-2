@@ -38,6 +38,10 @@ from app.bot.keyboards import (back_only, list_keyboard, menu, product_list,
                                  referral_prompt_keyboard, two_col)
 from app.services import referral as referral_svc
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 TX_FA = {"credit": "واریز", "debit": "برداشت", "adjust": "اصلاح موجودی"}
 
 
@@ -438,7 +442,7 @@ def _create_test_account_sync(user_id: int) -> dict:
                 "server_id": server.id, "expires_at": expiry}
 
 
-async def _give_test(update: Update, tg_id: int):
+async def _give_test(update: Update, context, tg_id: int):
     if _maint_blocked(update, tg_id):
         await _show_maintenance(update)
         return
@@ -454,19 +458,40 @@ async def _give_test(update: Update, tg_id: int):
                     f"🎁 اکانت تست رایگان فعال شد (بدون پرداخت)!\nنام کاربری: {result['username']}\n"
                     f"انقضا: {fmt_dt(result['expires_at'], False)}",
                     reply_markup=result_keyboard(tg_id, "main"))
-    await update.callback_query.bot.send_message(
-        chat_id=tg_id, text=common.credentials_text(result), parse_mode="HTML",
-        reply_markup=result_keyboard(tg_id, "main"))
-    await update.callback_query.bot.send_document(
-        chat_id=tg_id, document=ovpn_document_bytes(result),
-        filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ تست",
-        reply_markup=result_keyboard(tg_id, "main"))
+    # ارسال از context.bot (در PTB 22 اتریبیوت .bot روی آبجکت‌های تلگرام حذف شده).
+    # خطای ارسال یکی نباید به خطای عمومی منجر شود یا ارسال دیگری را خراب کند:
+    # اول پیام اطلاعات ورود، بعد فایل کانفیگ؛ اگر فایل نشد، متن کانفیگ فرستاده می‌شود.
+    bot = context.bot
+    try:
+        await bot.send_message(
+            chat_id=tg_id, text=common.credentials_text(result), parse_mode="HTML",
+            reply_markup=result_keyboard(tg_id, "main"))
+    except Exception:  # noqa: BLE001
+        logger.exception("ارسال پیام اطلاعات ورود تست ناموفق بود (tg=%s)", tg_id)
+    try:
+        await bot.send_document(
+            chat_id=tg_id, document=ovpn_document_bytes(result),
+            filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ تست",
+            reply_markup=result_keyboard(tg_id, "main"))
+    except Exception:  # noqa: BLE001
+        logger.exception("ارسال فایل کانفیگ تست ناموفق بود (tg=%s)", tg_id)
+        try:
+            _fallback = common.build_ovpn_config(
+                result.get("host") or "", int(result.get("ovpn_port") or 1194),
+                result.get("ovpn_proto") or "tcp", int(result.get("server_id") or 0),
+                result.get("username") or "", result.get("password") or "")
+            await bot.send_message(
+                chat_id=tg_id,
+                text=f"📄 ارسال فایل کانفیگ ممکن نشد؛ متن کانفیگ تست شما:\n{_fallback}",
+                reply_markup=result_keyboard(tg_id, "main"))
+        except Exception:  # noqa: BLE001
+            logger.exception("ارسال متن جایگزین کانفیگ تست هم ناموفق بود (tg=%s)", tg_id)
 
 
 # ---------------------------------------------------------------------------
 # معرفی دوستان / آموزش‌ها / تیکت‌ها / Claim / نماینده
 # ---------------------------------------------------------------------------
-async def _show_referral(update: Update, tg_id: int):
+async def _show_referral(update: Update, context, tg_id: int):
     if not common.referral_enabled():
         await safe_edit(update.callback_query, "🎁 سیستم معرفی دوستان در حال حاضر غیرفعال است.",
                         reply_markup=back_only("main"))
@@ -477,7 +502,7 @@ async def _show_referral(update: Update, tg_id: int):
             User.referrer_id == uid)) or 0
         earned = db.scalar(select(func.coalesce(func.sum(Commission.amount), 0)).where(
             Commission.beneficiary_user_id == uid, Commission.status == "paid")) or 0
-    me = await update.callback_query.bot.get_me()
+    me = await context.bot.get_me()
     link = f"https://t.me/{me.username}?start=ref={tg_id}"
     _rw = referral_svc.reward_percent()
     _dc = referral_svc.discount_percent()
@@ -515,7 +540,7 @@ async def _show_tutorials_list(update: Update, os_type: str):
                     reply_markup=list_keyboard(items, "tutorials"))
 
 
-async def _show_tutorial(update: Update, tut_id: int):
+async def _show_tutorial(update: Update, context, tut_id: int):
     tut = next((t for t in admin_service.list_tutorials() if t["id"] == tut_id), None)
     q = update.callback_query
     if not tut:
@@ -538,16 +563,16 @@ async def _show_tutorial(update: Update, tut_id: int):
         caption = text[:1024]
         try:
             if tut["media_type"] == "animation":
-                await q.bot.send_animation(
+                await context.bot.send_animation(
                     chat_id=update.effective_chat.id, animation=tut["file_id"],
                     caption=caption, reply_markup=kb)
             else:
-                await q.bot.send_video(
+                await context.bot.send_video(
                     chat_id=update.effective_chat.id, video=tut["file_id"],
                     caption=caption, reply_markup=kb)
             if len(text) > 1024:
-                await q.bot.send_message(chat_id=update.effective_chat.id, text=text,
-                                         reply_markup=kb)
+                await context.bot.send_message(chat_id=update.effective_chat.id, text=text,
+                                               reply_markup=kb)
             return
         except Exception:  # noqa: BLE001 — فایل نامعتبر است؛ به نمایش متنی برگرد
             pass
@@ -758,7 +783,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     elif data.startswith("acc:"):
         await _show_account_detail(update, tg_id, int(data.split(":")[1]))
     elif data == "referral":
-        await _show_referral(update, tg_id)
+        await _show_referral(update, context, tg_id)
     elif data.startswith("ref:"):
         _uid = user_id_by_tg(tg_id)
         if data == "ref:yes":
@@ -775,11 +800,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await safe_edit(q, "📱 شماره موبایل خود را ارسال کنید (مثلاً 09123456789):",
                         reply_markup=back_only("referral"))
     elif data == "test":
-        await _give_test(update, tg_id)
+        await _give_test(update, context, tg_id)
     elif data == "tutorials":
         await _show_tutorials_os(update)
     elif data.startswith("tutshow:"):
-        await _show_tutorial(update, int(data.split(":")[1]))
+        await _show_tutorial(update, context, int(data.split(":")[1]))
     elif data.startswith("tut:"):
         await _show_tutorials_list(update, data.split(":", 1)[1])
     elif data in ("support", "tickets"):

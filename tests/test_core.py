@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.9 است", APP_VERSION == "1.3.9")
+check("نسخه ربات 1.3.10 است", APP_VERSION == "1.3.10")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.9" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.10" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -502,8 +502,10 @@ if _tut2:
 # نمایش آموزش ویدئویی به کاربر
 _tut3 = admin_service.create_tutorial("android", "نمایش ویدئو", "متن", media_type="video", file_id="VIDSHOW")
 _upd, _q = _fake_cb("tutshow:1", tg=1002)
-_asyncio.run(_usr_h._show_tutorial(_upd, _tut3.id))
-check("ارسال ویدئو به کاربر در آموزش انجام می‌شود", _q.bot.send_video.await_count == 1)
+del _q.bot  # شبیه‌سازی PTB 22: آبجکت تلگرام دیگر .bot ندارد
+_tut_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h._show_tutorial(_upd, _tut_ctx, _tut3.id))
+check("ارسال ویدئو به کاربر در آموزش انجام می‌شود", _tut_ctx.bot.send_video.await_count == 1)
 admin_service.delete_tutorial(_tut3.id)
 
 # صفحه آپدیت ربات
@@ -511,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.9" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.10" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1415,11 +1417,14 @@ for _pn in ("محصول لیست پروفایل", "محصول پروفایل د�
         admin_service.delete_product(_pp.id)
 
 print("== اکانت تست رایگان است و شماره کارت نمایش نمی‌دهد (نسخه 1.3.9) ==")
-def _outgoing_texts(_q):
+def _outgoing_texts(_q, *_bots):
     _parts = []
-    for _call in (list(_q.edit_message_text.call_args_list)
-                  + list(_q.bot.send_message.call_args_list)
-                  + list(_q.bot.send_document.call_args_list)):
+    _calls = list(_q.edit_message_text.call_args_list)
+    for _b in ([getattr(_q, "bot", None)] + list(_bots)):
+        if _b is not None:
+            _calls += (list(_b.send_message.call_args_list)
+                       + list(_b.send_document.call_args_list))
+    for _call in _calls:
         for _v in list(_call.args) + list(_call.kwargs.values()):
             if isinstance(_v, bytes):
                 _parts.append(_v.decode("utf-8", errors="ignore"))
@@ -1446,7 +1451,7 @@ with SessionLocal() as db:
 _upd, _q = _fake_cb("test", tg=888010)
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_usr_h.handle_callback(_upd, _ctx, "test", 888010))
-_free_out = _outgoing_texts(_q)
+_free_out = _outgoing_texts(_q, _ctx.bot)
 check("اکانت تست با پیام رایگان/بدون پرداخت و بدون شماره کارت تحویل داده می‌شود",
       "اکانت تست رایگان فعال شد (بدون پرداخت)" in _free_out
       and "SENTINEL-CARD" not in _free_out and "SENTINEL-HOLDER" not in _free_out
@@ -1454,7 +1459,7 @@ check("اکانت تست با پیام رایگان/بدون پرداخت و ب�
 _upd, _q = _fake_cb("test", tg=888010)
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_usr_h.handle_callback(_upd, _ctx, "test", 888010))
-_used_out = _outgoing_texts(_q)
+_used_out = _outgoing_texts(_q, _ctx.bot)
 check("خطای استفاده مجدد از تست هم شماره کارت نمایش نمی‌دهد",
       "قبلاً از اکانت تست استفاده کرده‌اید" in _used_out
       and "نیازی به پرداخت نیست" in _used_out and "SENTINEL-CARD" not in _used_out)
@@ -1462,7 +1467,7 @@ admin_service.update_test_config("is_active", False)
 _upd, _q = _fake_cb("test", tg=888011)
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_usr_h.handle_callback(_upd, _ctx, "test", 888011))
-_inactive_out = _outgoing_texts(_q)
+_inactive_out = _outgoing_texts(_q, _ctx.bot)
 check("خطای غیرفعال بودن تست هم شماره کارت نمایش نمی‌دهد",
       "اکانت تست در حال حاضر غیرفعال است" in _inactive_out
       and "SENTINEL-CARD" not in _inactive_out and "شماره کارت" not in _inactive_out)
@@ -1471,5 +1476,57 @@ _usr_h.um.create_user = _orig_t_cu  # type: ignore
 admin_service.set_setting("card_number", settings.card_number)
 admin_service.set_setting("card_holder", settings.card_holder)
 admin_service.set_setting("card_note", settings.card_note)
+
+print("== ارسال کانفیگ تست با context.bot ــ سازگار با PTB 22 (نسخه 1.3.10) ==")
+with open(os.path.join(os.path.dirname(__file__), "..", "app", "bot", "user_handlers.py"),
+          encoding="utf-8") as _f:
+    _uh_src = _f.read()
+check("دیگر هیچ استفاده‌ای از callback_query.bot/q.bot در هندلر کاربر نیست",
+      "callback_query.bot" not in _uh_src and "await q.bot" not in _uh_src)
+admin_service.update_test_config("server_id", server_id)
+admin_service.update_test_config("um_profile_name", "-")
+admin_service.update_test_config("max_per_user", 2)
+admin_service.update_test_config("is_active", True)
+_orig_d_ens = _usr_h.um.ensure_profile_and_limitation
+_orig_d_cu = _usr_h.um.create_user
+_usr_h.um.ensure_profile_and_limitation = lambda *a, **k: "vpn-test-prof"  # type: ignore
+_usr_h.um.create_user = lambda *a, **k: a[1]  # type: ignore
+with SessionLocal() as db:
+    db.add(User(telegram_id=888012, first_name="TesterCfg"))
+    db.add(User(telegram_id=888013, first_name="TesterCfgFail"))
+    db.commit()
+# الف) بدون .bot روی callback_query (مثل PTB 22 واقعی): رمز + فایل کانفیگ باید برسد
+_upd, _q = _fake_cb("test", tg=888012)
+del _q.bot
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, "test", 888012))
+_doc = _ctx.bot.send_document.call_args
+_doc_bytes = _doc.kwargs.get("document") or b""
+check("اکانت تست بدون callback_query.bot هم کانفیگ .ovpn می‌فرستد",
+      _ctx.bot.send_message.await_count >= 1
+      and _ctx.bot.send_document.await_count == 1
+      and str(_doc.kwargs.get("filename", "")).endswith(".ovpn")
+      and b"<auth-user-pass>" in _doc_bytes)
+# ب) اگر ارسال فایل خطا بدهد، متن کانفیگ جایگزین می‌رسد و خطای عمومی رخ نمی‌دهد
+_upd, _q = _fake_cb("test", tg=888013)
+del _q.bot
+_ctx = _NS(user_data={}, bot=_AMock())
+_ctx.bot.send_document = _AMock(side_effect=Exception("boom"))
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, "test", 888013))
+_msgs = [c.kwargs.get("text", "") for c in _ctx.bot.send_message.call_args_list]
+check("با خطای ارسال فایل، متن کانفیگ تست به‌جای فایل برای کاربر فرستاده می‌شود",
+      _ctx.bot.send_document.await_count == 1 and len(_msgs) >= 2
+      and any("<auth-user-pass>" in _m for _m in _msgs))
+# ج) صفحه معرفی دوستان هم بدون .bot کار می‌کند
+_upd, _q = _fake_cb("referral", tg=888012)
+del _q.bot
+_ctx = _NS(user_data={}, bot=_AMock())
+_ctx.bot.get_me = _AMock(return_value=_NS(username="TestBot"))
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, "referral", 888012))
+check("صفحه معرفی دوستان بدون callback_query.bot لینک دعوت می‌سازد",
+      "https://t.me/TestBot?start=ref=888012" in str(_q.edit_message_text.call_args.args[0]))
+admin_service.update_test_config("is_active", False)
+_usr_h.um.ensure_profile_and_limitation = _orig_d_ens  # type: ignore
+_usr_h.um.create_user = _orig_d_cu  # type: ignore
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
