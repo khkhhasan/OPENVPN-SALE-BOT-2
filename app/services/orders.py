@@ -8,7 +8,7 @@ from typing import Optional
 from sqlalchemy import select, func
 from app.database import SessionLocal
 from app.models import (
-    Order, Product, User, Seller, Commission, AuditLog, UserAccount,
+    Admin, Order, Product, User, Seller, Commission, AuditLog, UserAccount,
     Coupon, SystemSetting, WalletTransaction,
 )
 
@@ -181,16 +181,41 @@ def _record_commissions(db, order: Order, product: Product) -> None:
 
 
 def mark_paid(order_id: int, paid_by: Optional[int] = None) -> Order:
-    """ثبت پرداخت قطعی + افزایش مصرف کوپن + بروزرسانی آمار + تسویه پورسانت."""
+    """ثبت پرداخت قطعی + افزایش مصرف کوپن + بروزرسانی آمار + تسویه پورسانت.
+
+    اگر پرداخت توسط یک مدیر نهایی شده باشد (paid_by = آیدی تلگرام مدیر)،
+    همان مدیر به‌عنوان پشتیبان فروش روی سفارش و کاربر ثبت می‌شود؛ بنابراین
+    کاربر در بخش پشتیبانی مستقیم به مدیر فروشنده خودش وصل می‌شود و مدیران
+    دیگر او را در فهرست کاربران خود نمی‌بینند.
+    """
     with SessionLocal() as db:
         order = db.get(Order, order_id)
         if not order:
             raise ValueError("سفارش یافت نشد")
+
+        support_admin = None
+        if paid_by:
+            support_admin = db.scalar(select(Admin).where(
+                Admin.telegram_id == paid_by, Admin.is_active.is_(True)))
+            if support_admin is None:  # سازگاری با فراخوانی‌هایی که شناسه داخلی مدیر را می‌دهند
+                support_admin = db.scalar(select(Admin).where(
+                    Admin.id == paid_by, Admin.is_active.is_(True)))
+
         if order.status == "paid":
+            # بازیابی امن انتساب پشتیبان در فراخوانی تکراری/race؛ انتساب قبلی هرگز عوض نمی‌شود.
+            if support_admin and not order.support_admin_id:
+                order.support_admin_id = support_admin.id
+                buyer = db.get(User, order.user_id)
+                if buyer:
+                    buyer.support_admin_id = support_admin.id
+                db.commit()
             db.expunge(order)
             return order
+
         order.status = "paid"
         order.paid_at = datetime.now(timezone.utc)
+        if support_admin:
+            order.support_admin_id = support_admin.id
         if order.coupon_id:
             cp = db.get(Coupon, order.coupon_id)
             if cp:
@@ -198,6 +223,8 @@ def mark_paid(order_id: int, paid_by: Optional[int] = None) -> Order:
         user = db.get(User, order.user_id)
         if user:
             user.total_purchases += order.amount
+            if support_admin:
+                user.support_admin_id = support_admin.id
         if order.seller_id:
             seller = db.get(Seller, order.seller_id)
             if seller:
@@ -208,9 +235,14 @@ def mark_paid(order_id: int, paid_by: Optional[int] = None) -> Order:
                     ))
                 ) or seller.customer_count
         db.add(AuditLog(
-            actor_type="system", actor_id=paid_by, action="order_paid",
+            actor_type="admin" if support_admin else "system",
+            actor_id=paid_by, action="order_paid",
             entity="order", entity_id=order.id,
-            detail={"method": order.payment_method},
+            detail={
+                "method": order.payment_method,
+                "support_admin_id": support_admin.id if support_admin else None,
+                "support_admin_tg": support_admin.telegram_id if support_admin else None,
+            },
         ))
         db.commit()
         db.refresh(order)

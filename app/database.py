@@ -42,6 +42,17 @@ def _ensure_added_columns() -> None:
         "users": {
             "phone_number": "VARCHAR(32)",
             "referral_prompted": "BOOLEAN",
+            "support_admin_id": "INTEGER",
+        },
+        "orders": {
+            "support_admin_id": "INTEGER",
+        },
+        "support_tickets": {
+            "assigned_admin_id": "INTEGER",
+            "escalated_at": "TIMESTAMP",
+        },
+        "ticket_messages": {
+            "sender_admin_id": "INTEGER",
         },
         "test_account_config": {
             "um_profile_name": "VARCHAR(120)",
@@ -58,6 +69,17 @@ def _ensure_added_columns() -> None:
         "users": {
             "phone_number": "VARCHAR(32)",
             "referral_prompted": "BOOLEAN",
+            "support_admin_id": "INTEGER",
+        },
+        "orders": {
+            "support_admin_id": "INTEGER",
+        },
+        "support_tickets": {
+            "assigned_admin_id": "INTEGER",
+            "escalated_at": "TIMESTAMP",
+        },
+        "ticket_messages": {
+            "sender_admin_id": "INTEGER",
         },
         "test_account_config": {
             "um_profile_name": "VARCHAR(120)",

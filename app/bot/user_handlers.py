@@ -92,6 +92,29 @@ async def _notify_admins(context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
             continue
 
 
+async def _notify_ticket_recipients(context: ContextTypes.DEFAULT_TYPE,
+                                    ticket_id: int, text: str) -> None:
+    """اعلان تیکت فقط به مسئول آن: پشتیبان فروش، یا مدیر اصلی پس از ارجاع."""
+    for tg in admin_service.ticket_recipient_tg_ids(ticket_id):
+        try:
+            await context.bot.send_message(chat_id=tg, text=text,
+                                           reply_markup=result_keyboard(tg, "admin"))
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def _admin_scope_id(tg_id: int) -> Optional[int]:
+    """None برای مدیر اصلی (دسترسی همه)؛ شناسه داخلی مدیر عادی برای محدودسازی."""
+    if tg_id in (settings.super_admin_ids or []):
+        return None
+    with SessionLocal() as db:
+        a = db.scalar(select(Admin).where(
+            Admin.telegram_id == tg_id, Admin.is_active.is_(True)))
+        if a and a.is_super:
+            return None
+        return a.id if a else -1
+
+
 # ---------------------------------------------------------------------------
 # خرید سرویس
 # ---------------------------------------------------------------------------
@@ -532,25 +555,91 @@ async def _show_tutorial(update: Update, tut_id: int):
 async def _show_my_tickets(update: Update, tg_id: int):
     uid = user_id_by_tg(tg_id)
     tickets = admin_service.list_user_tickets(uid)
-    items = [(f"🎫 {t['tracking_no']} — {t['subject'][:30]} ({status_fa(t['status'])})",
-              f"myticket:{t['id']}") for t in tickets]
-    items.append(("➕ تیکت جدید", "ticket_new"))
-    await safe_edit(update.callback_query, "🎫 تیکت‌های پشتیبانی من:",
-                    reply_markup=list_keyboard(items, "main", cols=1))
+    support = admin_service.get_support_contact(uid) if uid else None
+    owners = [] if support else admin_service.get_owner_contacts()
+
+    lines = ["📞 پشتیبانی", ""]
+    rows: list[list[InlineKeyboardButton]] = []
+    if support:
+        contact_label = f"@{support['username']}" if support.get("username") else f"#{support['telegram_id']}"
+        lines += [
+            f"👤 پشتیبان فروش شما: {support['display_name']}",
+            f"آیدی: {contact_label}",
+            "",
+            "برای موضوع‌های مربوط به سرویس‌تان مستقیم با پشتیبان فروش‌تان در تماس باشید. "
+            "اگر پاسخ نداد، از داخل تیکت گزینه ارجاع به مدیر اصلی را بزنید.",
+        ]
+        rows.append([InlineKeyboardButton(
+            "💬 پیام مستقیم به پشتیبان من", url=support["url"])])
+    elif owners:
+        owner = owners[0]
+        contact_label = f"@{owner['username']}" if owner.get("username") else f"#{owner['telegram_id']}"
+        lines += [
+            f"👤 پشتیبان فروش اختصاصی برای شما ثبت نشده است.",
+            f"تیکت جدید مستقیم به مدیر اصلی ({owner['display_name']}) می‌رسد.",
+            f"آیدی مدیر اصلی: {contact_label}",
+        ]
+        rows.append([InlineKeyboardButton(
+            "💬 پیام مستقیم به مدیر اصلی", url=owner["url"])])
+    else:
+        lines.append("تیکت جدید شما برای تیم پشتیبانی ثبت می‌شود.")
+
+    lines += ["", "🎫 تیکت‌های پشتیبانی من:"]
+    for t in tickets:
+        if t.get("escalated"):
+            route = "مدیریت با مدیر اصلی"
+        elif t.get("assigned_admin"):
+            route = f"پشتیبان: {t['assigned_admin']['display_name']}"
+        else:
+            route = "مدیر اصلی"
+        rows.append([InlineKeyboardButton(
+            f"🎫 {t['tracking_no']} — {t['subject'][:30]} ({status_fa(t['status'])} — {route})",
+            callback_data=f"myticket:{t['id']}")])
+    rows.append([InlineKeyboardButton("➕ تیکت جدید", callback_data="ticket_new")])
+    rows.append([
+        InlineKeyboardButton("🔙 بازگشت", callback_data="main"),
+        InlineKeyboardButton("🏠 شروع مجدد", callback_data="main"),
+    ])
+    await safe_edit(update.callback_query, "\n".join(lines),
+                    reply_markup=InlineKeyboardMarkup(rows))
 
 
 async def _show_ticket(update: Update, tg_id: int, ticket_id: int):
-    t = admin_service.get_ticket(ticket_id)
     uid = user_id_by_tg(tg_id)
+    # صاحب تیکت همیشه می‌بیند؛ مدیر، فقط اگر مسئول این تیکت باشد (مدیر اصلی: همه).
+    _t = admin_service.get_ticket(ticket_id)
+    if _t and _t["user_id"] != uid and is_admin(tg_id):
+        _scope = _admin_scope_id(tg_id)
+        t = admin_service.get_ticket(ticket_id, _scope) if _scope != -1 else None
+    else:
+        t = _t
     if not t or (t["user_id"] != uid and not is_admin(tg_id)):
         await safe_edit(update.callback_query, "⛔ تیکت یافت نشد.",
                         reply_markup=back_only("tickets"))
         return
-    lines = [f"🎫 {t['tracking_no']} — {t['subject']}", f"وضعیت: {status_fa(t['status'])}", ""]
+    if t.get("escalated"):
+        responsible = "مدیر اصلی"
+    elif t.get("assigned_admin"):
+        responsible = t["assigned_admin"]["display_name"]
+    else:
+        responsible = "مدیر اصلی"
+    lines = [f"🎫 {t['tracking_no']} — {t['subject']}",
+             f"وضعیت: {status_fa(t['status'])}",
+             f"مسئول پاسخ‌گویی: {responsible}", ""]
     for m in t["messages"]:
-        who = "شما" if m["sender"] == "user" else "پشتیبانی"
+        if m["sender"] == "user":
+            who = "شما"
+        elif m.get("sender_admin"):
+            who = m["sender_admin"]["display_name"]
+        else:
+            who = "پشتیبانی"
         lines.append(f"{who}: {m['text']}")
-    kb = menu([[("✉️ پاسخ به تیکت", f"ticket_reply:{ticket_id}")]], "tickets")
+    rows = [[("✉️ پاسخ به تیکت", f"ticket_reply:{ticket_id}")]]
+    if (t["user_id"] == uid and t.get("assigned_admin_id") and not t.get("escalated")
+            and t["status"] != "closed"):
+        rows.append([("🚨 پشتیبانم جواب نداد؛ ارجاع به مدیر اصلی",
+                      f"ticket_escalate:{ticket_id}")])
+    kb = menu(rows, "tickets")
     await safe_edit(update.callback_query, "\n".join(lines), reply_markup=kb)
 
 
@@ -699,6 +788,22 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     elif data.startswith("ticket_reply:"):
         set_state(context, "ticket_reply", ticket_id=int(data.split(":")[1]))
         await safe_edit(q, "✉️ متن پاسخ خود را ارسال کنید:", reply_markup=back_only("tickets"))
+    elif data.startswith("ticket_escalate:"):
+        _tid = int(data.split(":")[1])
+        _uid = user_id_by_tg(tg_id)
+        try:
+            _tk = admin_service.escalate_ticket(_tid, _uid)
+        except ValueError as e:
+            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("tickets"))
+            return True
+        _assigned = (_tk["assigned_admin"]["display_name"]
+                     if _tk.get("assigned_admin") else "ندارد")
+        await _notify_ticket_recipients(
+            context, _tid,
+            f"🚨 تیکت { _tk['tracking_no']} توسط کاربر به مدیر اصلی ارجاع شد.\n"
+            f"پشتیبان فروش: {_assigned}\nموضوع: {_tk['subject']}")
+        await safe_edit(q, "🚨 تیکت شما به مدیر اصلی ارجاع شد و ایشان در جریان قرار گرفت.",
+                        reply_markup=result_keyboard(tg_id, f"myticket:{_tid}"))
     elif data.startswith("myticket:"):
         await _show_ticket(update, tg_id, int(data.split(":")[1]))
     elif data == "claim":
@@ -782,9 +887,16 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         subject = state.get("subject", "تیکت پشتیبانی")
         clear_state(context)
         t = admin_service.create_ticket(uid, subject, text)
-        await _notify_admins(context, f"🎫 تیکت جدید {t['tracking_no']}\nموضوع: {subject}")
+        _tk = admin_service.get_ticket(t["id"]) or {}
+        _assigned = (_tk.get("assigned_admin") or {}).get("display_name")
+        await _notify_ticket_recipients(
+            context, t["id"],
+            f"🎫 تیکت جدید {t['tracking_no']}\nموضوع: {subject}"
+            + (f"\nمسئول پاسخ‌گویی: {_assigned}" if _assigned else ""))
+        _dest = f"پشتیبان فروش شما ({_assigned})" if _assigned else "مدیر اصلی"
         await update.message.reply_text(
-            f"✅ تیکت شما ثبت شد.\nشماره پیگیری: {t['tracking_no']}",
+            f"✅ تیکت شما ثبت شد.\nشماره پیگیری: {t['tracking_no']}\n"
+            f"گیرنده: {_dest}",
             reply_markup=result_keyboard(tg_id, "tickets"))
         return True
 
@@ -794,7 +906,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         tk = admin_service.get_ticket(ticket_id)
         if tk and tk["user_id"] == uid:
             admin_service.add_ticket_message(ticket_id, "user", text)
-            await _notify_admins(context, f"🎫 پاسخ جدید روی تیکت {tk['tracking_no']}")
+            await _notify_ticket_recipients(
+                context, ticket_id, f"🎫 پاسخ جدید روی تیکت {tk['tracking_no']}")
             await update.message.reply_text("✅ پاسخ شما ارسال شد.",
                     reply_markup=result_keyboard(tg_id, f"myticket:{ticket_id}"))
         else:

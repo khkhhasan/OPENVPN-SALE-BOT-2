@@ -6,7 +6,7 @@ from datetime import timezone
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.database import SessionLocal
 from app.models import (
@@ -41,15 +41,21 @@ def _finish(wb: Workbook, ws, title: str) -> bytes:
     return buf.getvalue()
 
 
-def build_excel(kind: str) -> bytes:
+def build_excel(kind: str, support_admin_id=None) -> bytes:
     wb = Workbook()
     ws = wb.active
+    if support_admin_id is not None:
+        from app.services.admin_service import backfill_support_admins
+        backfill_support_admins()
     with SessionLocal() as db:
         if kind == "users":
             ws.append(["شناسه تلگرام", "نام", "نام خانوادگی", "نام کاربری تلگرام",
                        "تاریخ عضویت", "وضعیت", "مجموع خرید (ریال)", "موجودی کیف پول (ریال)",
                        "معرف (شناسه تلگرام)", "تمدید خودکار"])
-            users = db.scalars(select(User).order_by(User.id)).all()
+            _uq = select(User).order_by(User.id)
+            if support_admin_id is not None:
+                _uq = _uq.where(User.support_admin_id == support_admin_id)
+            users = db.scalars(_uq).all()
             ref_map = {u.id: u.telegram_id for u in users}
             for u in users:
                 ws.append([u.telegram_id, u.first_name or "", u.last_name or "",
@@ -63,7 +69,12 @@ def build_excel(kind: str) -> bytes:
             ws.append(["شماره سفارش", "کاربر (تلگرام)", "محصول", "اکانت", "سرور",
                        "مبلغ (ریال)", "روش پرداخت", "وضعیت", "فروشنده",
                        "تاریخ ثبت", "تاریخ پرداخت", "آرشیو"])
-            rows = db.scalars(select(Order).order_by(Order.id)).all()
+            _oq = select(Order).order_by(Order.id)
+            if support_admin_id is not None:
+                _oq = (_oq.join(User, User.id == Order.user_id)
+                       .where(or_(User.support_admin_id == support_admin_id,
+                                  Order.support_admin_id == support_admin_id)))
+            rows = db.scalars(_oq).all()
             for o in rows:
                 u = db.get(User, o.user_id)
                 p = db.get(Product, o.product_id) if o.product_id else None
@@ -82,7 +93,11 @@ def build_excel(kind: str) -> bytes:
         if kind == "transactions":
             ws.append(["ردیف", "کاربر (تلگرام)", "نوع", "مبلغ (ریال)",
                        "موجودی پس از تراکنش", "مرجع", "شماره مرجع", "یادداشت", "تاریخ"])
-            rows = db.scalars(select(WalletTransaction).order_by(WalletTransaction.id)).all()
+            _tq = select(WalletTransaction).order_by(WalletTransaction.id)
+            if support_admin_id is not None:
+                _tq = (_tq.join(User, User.id == WalletTransaction.user_id)
+                       .where(User.support_admin_id == support_admin_id))
+            rows = db.scalars(_tq).all()
             for tx in rows:
                 u = db.get(User, tx.user_id)
                 ws.append([tx.id, u.telegram_id if u else tx.user_id, tx.type,
@@ -93,7 +108,13 @@ def build_excel(kind: str) -> bytes:
         if kind == "commissions":
             ws.append(["ردیف", "سفارش", "نوع", "دریافت‌کننده", "نرخ (%)",
                        "مبلغ (ریال)", "وضعیت", "تاریخ"])
-            rows = db.scalars(select(Commission).order_by(Commission.id)).all()
+            _cq = select(Commission).order_by(Commission.id)
+            if support_admin_id is not None:
+                _cq = (_cq.join(Order, Order.id == Commission.order_id)
+                       .join(User, User.id == Order.user_id)
+                       .where(or_(User.support_admin_id == support_admin_id,
+                                  Order.support_admin_id == support_admin_id)))
+            rows = db.scalars(_cq).all()
             for c in rows:
                 if c.beneficiary_user_id:
                     u = db.get(User, c.beneficiary_user_id)
@@ -122,7 +143,11 @@ def build_excel(kind: str) -> bytes:
             ws.append(["نام کاربری OpenVPN", "مالک (تلگرام)", "سرور", "وضعیت",
                        "تاریخ انقضا", "مصرف (بایت)", "حجم مجاز (بایت)",
                        "اتصال همزمان", "آخرین اتصال"])
-            rows = db.scalars(select(UserAccount).order_by(UserAccount.id)).all()
+            _aq = select(UserAccount).order_by(UserAccount.id)
+            if support_admin_id is not None:
+                _aq = (_aq.join(User, User.id == UserAccount.user_id)
+                       .where(User.support_admin_id == support_admin_id))
+            rows = db.scalars(_aq).all()
             for a in rows:
                 u = db.get(User, a.user_id) if a.user_id else None
                 s = db.get(MikroTikServer, a.server_id)

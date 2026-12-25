@@ -125,6 +125,8 @@ class User(Base):
     status: Mapped[str] = mapped_column(String(20), default="active")  # active|blocked
     language: Mapped[str] = mapped_column(String(8), default="fa")
     auto_renew: Mapped[bool] = mapped_column(Boolean, default=False)  # تمدید خودکار با موجودی کیف پول
+    support_admin_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("admins.id"), index=True)  # مدیر فروشنده/پشتیبان اختصاصی این کاربر
 
     referrer = relationship("User", remote_side=[id], backref="referrals")
 
@@ -223,6 +225,8 @@ class Order(Base):
     payment_method: Mapped[str] = mapped_column(String(20), default="wallet")  # wallet|card
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|awaiting_receipt|reviewing|paid|rejected|canceled|completed
     seller_id: Mapped[Optional[int]] = mapped_column(ForeignKey("sellers.id"))
+    support_admin_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("admins.id"), index=True)  # مدیری که فروش/پرداخت این سفارش را نهایی کرد
     referrer_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"))
     coupon_id: Mapped[Optional[int]] = mapped_column(ForeignKey("coupons.id"))
     commission_snapshot: Mapped[Optional[dict]] = mapped_column(JSON)  # نرخ‌های قطعی در زمان سفارش
@@ -316,8 +320,11 @@ class SupportTicket(Base):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     tracking_no: Mapped[str] = mapped_column(String(20), unique=True, index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    assigned_admin_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("admins.id"), index=True)  # پشتیبان فروش مسئول پاسخ‌گویی به این تیکت
     subject: Mapped[Optional[str]] = mapped_column(String(200))
     status: Mapped[str] = mapped_column(String(20), default="open")  # open|answered|closed
+    escalated_at: Mapped[Optional[datetime]] = mapped_column(DateTime)  # ارجاع به مدیر اصلی پس از عدم پاسخ پشتیبان
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
 
@@ -326,6 +333,8 @@ class TicketMessage(Base):
     __tablename__ = "ticket_messages"
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     ticket_id: Mapped[int] = mapped_column(ForeignKey("support_tickets.id"), index=True)
+    sender_admin_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("admins.id"), index=True)  # اگر فرستنده مدیر است، مشخص می‌کند کدام مدیر پاسخ داده
     sender: Mapped[str] = mapped_column(String(10))   # user|admin
     text: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)

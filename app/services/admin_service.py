@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from sqlalchemy import delete as sa_delete, func, select, update as sa_update
+from sqlalchemy import and_, delete as sa_delete, func, or_, select, update as sa_update
 
 from app.database import SessionLocal
 from app.models import (
@@ -38,6 +38,182 @@ def _audit(db, actor_type, actor_id, action, entity, entity_id, detail=None):
     from app.models import AuditLog
     db.add(AuditLog(actor_type=actor_type, actor_id=actor_id, action=action,
                     entity=entity, entity_id=entity_id, detail=detail or {}))
+
+
+# ---------------------------------------------------------------------------
+# پشتیبان فروش اختصاصی هر کاربر (نسخه 1.3.7)
+#
+# هر مدیر عادی فقط کاربرانی را می‌بیند که فروششان را خودش نهایی کرده است.
+# مدیر اصلی (Super Admin / SUPER_ADMIN_IDS) همه کاربران را می‌بیند و گیرنده
+# نهایی تیکت‌های ارجاع‌شده است؛ یعنی اگر پشتیبان فروش پاسخ نداد، کاربر با
+# دکمه ارجاع داخل تیکت، پرونده را به مدیر اصلی می‌رساند.
+# ---------------------------------------------------------------------------
+def _is_owner_tg_id(db, tg_id: Optional[int]) -> bool:
+    if tg_id is None:
+        return False
+    from app.config import settings as _settings
+    if tg_id in (_settings.super_admin_ids or []):
+        return True
+    a = db.get(Admin, _admin_id_by_tg(db, tg_id)) if _admin_id_by_tg(db, tg_id) else None
+    return bool(a and a.is_super)
+
+
+def _admin_id_by_tg(db, tg_id: Optional[int]) -> Optional[int]:
+    if tg_id is None:
+        return None
+    return db.scalar(select(Admin.id).where(Admin.telegram_id == tg_id))
+
+
+def _admin_by_tg(db, tg_id: Optional[int], *, active_only: bool = False) -> Optional[Admin]:
+    if tg_id is None:
+        return None
+    q = select(Admin).where(Admin.telegram_id == tg_id)
+    if active_only:
+        q = q.where(Admin.is_active.is_(True))
+    return db.scalar(q)
+
+
+def _admin_contact(db, admin: Optional[Admin]) -> Optional[dict]:
+    """مشخصات قابل نمایش/تماس یک مدیر؛ نام کاربری از رکورد User همان تلگرام خوانده می‌شود."""
+    if not admin or not admin.is_active:
+        return None
+    u = db.scalar(select(User).where(User.telegram_id == admin.telegram_id))
+    username = (u.username if u else None) or None
+    user_name = " ".join(x for x in ((u.first_name if u else None), (u.last_name if u else None)) if x).strip()
+    is_owner = _is_owner_tg_id(db, admin.telegram_id)
+    display = (admin.full_name or "").strip()
+    if is_owner and (not display or display == "مدیر اصلی"):
+        display = "مدیر اصلی"
+    if not display:
+        display = user_name or f"مدیر #{admin.telegram_id}"
+    url = f"https://t.me/{username}" if username else f"tg://user?id={admin.telegram_id}"
+    return {
+        "id": admin.id,
+        "telegram_id": admin.telegram_id,
+        "full_name": admin.full_name,
+        "username": username,
+        "display_name": display,
+        "url": url,
+        "is_owner": is_owner,
+        "is_super": bool(admin.is_super or is_owner),
+    }
+
+
+def _resolve_support_admin_id(db, user: Optional[User]) -> Optional[int]:
+    """پشتیبان فعال کاربر را برمی‌گرداند و در صورت امکان روی رکورد کاربر تثبیت (flush) می‌کند.
+
+    ترتیب: انتساب مستقیم روی کاربر ← آخرین سفارش دارای پشتیبان ← آخرین رسید
+    تأییدشده (reviewed_by) برای دیتابیس‌های قدیمی پیش از این قابلیت.
+    """
+    if not user:
+        return None
+    current = db.get(Admin, user.support_admin_id) if user.support_admin_id else None
+    if current and current.is_active:
+        return current.id
+
+    candidate_id = None
+    last_order = db.scalar(select(Order).where(
+        Order.user_id == user.id, Order.support_admin_id.is_not(None))
+        .order_by(Order.id.desc()))
+    if last_order:
+        candidate_id = last_order.support_admin_id
+    if candidate_id is None:
+        last_receipt = db.scalar(select(PaymentReceipt).where(
+            PaymentReceipt.user_id == user.id,
+            PaymentReceipt.status == "approved",
+            PaymentReceipt.reviewed_by.is_not(None))
+            .order_by(PaymentReceipt.id.desc()))
+        if last_receipt:
+            candidate_id = last_receipt.reviewed_by
+
+    candidate = db.get(Admin, candidate_id) if candidate_id else None
+    if candidate and candidate.is_active:
+        user.support_admin_id = candidate.id
+        db.flush()
+        return candidate.id
+    if user.support_admin_id:  # مدیر ثبت‌شده غیرفعال شده است
+        user.support_admin_id = None
+        db.flush()
+    return None
+
+
+def backfill_support_admins() -> int:
+    """ثبت پشتیبان کاربران قدیمی بر اساس آخرین رسید تأییدشده هر کاربر (یک‌بار و امن)."""
+    changed = 0
+    with SessionLocal() as db:
+        for user in db.scalars(select(User).where(User.support_admin_id.is_(None))).all():
+            before = user.support_admin_id
+            _resolve_support_admin_id(db, user)
+            if user.support_admin_id != before:
+                changed += 1
+        if changed:
+            db.commit()
+    return changed
+
+
+def _backfill_support_admins(db) -> None:
+    """نسخه داخل Session برای فهرست‌ها؛ commit با فراخواننده است."""
+    for user in db.scalars(select(User).where(User.support_admin_id.is_(None))).all():
+        _resolve_support_admin_id(db, user)
+
+
+def get_support_contact(user_id: int) -> Optional[dict]:
+    """پشتیبان فروش کاربر (همان مدیری که فروش او را نهایی کرده) یا None."""
+    with SessionLocal() as db:
+        user = db.get(User, user_id)
+        if not user:
+            return None
+        admin_id = _resolve_support_admin_id(db, user)
+        db.commit()
+        return _admin_contact(db, db.get(Admin, admin_id)) if admin_id else None
+
+
+def owner_admin_tg_ids() -> list[int]:
+    """آیدی تلگرام مدیر/مدیران اصلی (گیرندگان نهایی تیکت‌های ارجاع‌شده)."""
+    from app.config import settings as _settings
+    with SessionLocal() as db:
+        ids = list(_settings.super_admin_ids or [])
+        ids += list(db.scalars(select(Admin.telegram_id).where(
+            Admin.is_active.is_(True), Admin.is_super.is_(True))).all())
+        if not ids:  # پیکربندی قدیمی/بدون Super: همه مدیران فعال گیرنده می‌شوند
+            ids += list(db.scalars(select(Admin.telegram_id).where(
+                Admin.is_active.is_(True))).all())
+        return list(dict.fromkeys(ids))
+
+
+def get_owner_contacts() -> list[dict]:
+    """اطلاعات تماسی مدیر اصلی برای نمایش در بخش پشتیبانی کاربر."""
+    out = []
+    with SessionLocal() as db:
+        for tg_id in owner_admin_tg_ids():
+            admin = _admin_by_tg(db, tg_id, active_only=True)
+            if admin:
+                contact = _admin_contact(db, admin)
+                if contact:
+                    out.append(contact)
+            else:  # مدیر اصلی فقط در SUPER_ADMIN_IDS است و هنوز رکورد Admin ندارد
+                u = db.scalar(select(User).where(User.telegram_id == tg_id))
+                username = u.username if u else None
+                display = " ".join(x for x in ((u.first_name if u else None),
+                                                (u.last_name if u else None)) if x).strip() or "مدیر اصلی"
+                out.append({
+                    "id": None, "telegram_id": tg_id, "full_name": None,
+                    "username": username, "display_name": display,
+                    "url": f"https://t.me/{username}" if username else f"tg://user?id={tg_id}",
+                    "is_owner": True, "is_super": True,
+                })
+    return out
+
+
+def can_admin_see_user(user_id: int, support_admin_id: Optional[int] = None) -> bool:
+    """مدیر اصلی (None) همه را می‌بیند؛ مدیر عادی فقط کاربران با پشتیبان خودش را."""
+    if support_admin_id is None:
+        return True
+    with SessionLocal() as db:
+        user = db.get(User, user_id)
+        if not user:
+            return False
+        return _resolve_support_admin_id(db, user) == support_admin_id
 
 
 # ---------------------------------------------------------------------------
@@ -460,7 +636,8 @@ def _search_norm(v) -> str:
     return " ".join(s.lower().split())
 
 
-def search_users(query: str, limit: int = 20) -> list[dict]:
+def search_users(query: str, limit: int = 20,
+                 support_admin_id: Optional[int] = None) -> list[dict]:
     """جستجوی تقریبی کاربر با بخشی از نام/نام خانوادگی/نام کاربری/شماره/یوزر OpenVPN.
 
     لازم نیست نام کامل را بدانید: بخشی از نام (با یا بدون فاصله، با @ یا بی‌آن،
@@ -474,7 +651,11 @@ def search_users(query: str, limit: int = 20) -> list[dict]:
     q_norm = _search_norm(raw)
     q_nospace = q_norm.replace(" ", "")
     with SessionLocal() as db:
-        users = db.scalars(select(User)).all()
+        _backfill_support_admins(db)
+        _users_q = select(User)
+        if support_admin_id is not None:
+            _users_q = _users_q.where(User.support_admin_id == support_admin_id)
+        users = db.scalars(_users_q).all()
         # نام‌های کاربری OpenVPN هر مالک (برای جستجو با بخشی از یوزر سرویس)
         acc_names: dict[int, list[str]] = {}
         for a in db.scalars(select(UserAccount).where(
@@ -515,7 +696,8 @@ def search_users(query: str, limit: int = 20) -> list[dict]:
         scored.sort(key=lambda t: (t[0], t[1].joined_at or _now(), t[1].id), reverse=True)
         return [{"id": u.id, "telegram_id": u.telegram_id, "username": u.username,
                  "first_name": u.first_name, "last_name": u.last_name,
-                 "phone_number": u.phone_number, "status": u.status}
+                 "phone_number": u.phone_number, "status": u.status,
+                 "support_admin_id": u.support_admin_id}
                 for _sc, u in scored[:max(1, int(limit or 20))]]
 
 def _account_dict(db, a: UserAccount) -> dict:
@@ -534,19 +716,29 @@ def _account_dict(db, a: UserAccount) -> dict:
     }
 
 
-def list_users(page: int = 1, per_page: int = 10) -> dict:
-    """فهرست صفحه‌بندی‌شده کاربران برای انتخاب در پنل مدیریت (جدیدترین اول)."""
+def list_users(page: int = 1, per_page: int = 10,
+               support_admin_id: Optional[int] = None) -> dict:
+    """فهرست صفحه‌بندی‌شده کاربران برای انتخاب در پنل مدیریت (جدیدترین اول).
+
+    با support_admin_id فقط کاربران همان مدیر برگردانده می‌شوند؛ مدیر اصلی
+    با None همه کاربران را می‌بیند.
+    """
     page = max(1, int(page or 1))
     per_page = max(1, min(50, int(per_page or 10)))
     with SessionLocal() as db:
-        total = db.scalar(select(func.count(User.id))) or 0
+        _backfill_support_admins(db)
+        _q = select(User)
+        if support_admin_id is not None:
+            _q = _q.where(User.support_admin_id == support_admin_id)
+        total = db.scalar(select(func.count()).select_from(_q.subquery())) or 0
         rows = db.scalars(
-            select(User).order_by(User.joined_at.desc(), User.id.desc())
+            _q.order_by(User.joined_at.desc(), User.id.desc())
             .offset((page - 1) * per_page).limit(per_page)).all()
         items = [{
             "id": u.id, "first_name": u.first_name, "last_name": u.last_name,
             "username": u.username, "telegram_id": u.telegram_id,
             "status": u.status, "joined_at": u.joined_at,
+            "support_admin_id": u.support_admin_id,
         } for u in rows]
         return {"items": items, "total": total, "page": page,
                 "pages": max(1, (total + per_page - 1) // per_page)}
@@ -611,11 +803,15 @@ def update_test_config(field: str, value) -> TestAccountConfig:
         return cfg
 
 
-def get_user_card(user_id: int) -> Optional[dict]:
+def get_user_card(user_id: int,
+                  support_admin_id: Optional[int] = None) -> Optional[dict]:
     with SessionLocal() as db:
         u = db.get(User, user_id)
         if not u:
             return None
+        if _resolve_support_admin_id(db, u) != support_admin_id and support_admin_id is not None:
+            return None
+        support_admin = _admin_contact(db, db.get(Admin, u.support_admin_id)) if u.support_admin_id else None
         accs = db.scalars(select(UserAccount).where(
             UserAccount.user_id == u.id).order_by(UserAccount.id)).all()
         return {
@@ -625,22 +821,35 @@ def get_user_card(user_id: int) -> Optional[dict]:
             "total_purchases": u.total_purchases,
             "balance": wallet_svc.compute_balance(db, u.id),
             "referrer_id": u.referrer_id, "auto_renew": bool(u.auto_renew),
+            "support_admin_id": u.support_admin_id,
+            "support_admin": support_admin,
             "joined_at": _aware(u.joined_at),
             "accounts": [_account_dict(db, a) for a in accs],
         }
 
 
-def get_account_card(account_id: int) -> Optional[dict]:
+def get_account_card(account_id: int,
+                     support_admin_id: Optional[int] = None) -> Optional[dict]:
     with SessionLocal() as db:
         a = db.get(UserAccount, account_id)
         if not a:
             return None
         d = _account_dict(db, a)
         owner_tg = None
+        support_admin = None
         if a.user_id:
             owner = db.get(User, a.user_id)
             owner_tg = owner.telegram_id if owner else None
+            owner_support_id = _resolve_support_admin_id(db, owner) if owner else None
+            if support_admin_id is not None and owner_support_id != support_admin_id:
+                return None
+            support_admin = (_admin_contact(db, db.get(Admin, owner_support_id))
+                             if owner_support_id else None)
+            d["support_admin_id"] = owner_support_id
+        else:
+            d["support_admin_id"] = None
         d["owner_telegram_id"] = owner_tg
+        d["support_admin"] = support_admin
         d["claim_code"] = a.claim_code
         return d
 
@@ -664,19 +873,43 @@ def list_unclaimed(limit: int = 50) -> list[dict]:
         return [_account_dict(db, a) for a in rows]
 
 
-def dashboard_counts() -> dict:
+def dashboard_counts(support_admin_id: Optional[int] = None) -> dict:
     midnight = _now().replace(hour=0, minute=0, second=0, microsecond=0)
     with SessionLocal() as db:
+        _backfill_support_admins(db)
+        users_q = select(func.count(User.id))
+        accounts_q = select(func.count(UserAccount.id)).where(UserAccount.status == "active")
+        orders_q = (select(func.count(Order.id)).select_from(Order)
+                    .join(User, User.id == Order.user_id)
+                    .where(Order.created_at >= midnight.replace(tzinfo=None)))
+        receipts_q = (select(func.count(PaymentReceipt.id)).select_from(PaymentReceipt)
+                      .join(User, User.id == PaymentReceipt.user_id)
+                      .where(PaymentReceipt.status == "pending"))
+        tickets_q = (select(func.count(SupportTicket.id)).select_from(SupportTicket)
+                     .join(User, User.id == SupportTicket.user_id)
+                     .where(SupportTicket.status == "open"))
+        if support_admin_id is not None:
+            users_q = users_q.where(User.support_admin_id == support_admin_id)
+            accounts_q = (accounts_q.join(User, User.id == UserAccount.user_id)
+                          .where(User.support_admin_id == support_admin_id))
+            orders_q = orders_q.where(or_(
+                User.support_admin_id == support_admin_id,
+                Order.support_admin_id == support_admin_id))
+            # مدیر عادی رسید کاربران خودش و کاربران بدون پشتیبان (فروش جدید) را می‌بیند.
+            receipts_q = receipts_q.where(or_(
+                User.support_admin_id.is_(None),
+                User.support_admin_id == support_admin_id))
+            tickets_q = tickets_q.where(
+                SupportTicket.escalated_at.is_(None),
+                or_(SupportTicket.assigned_admin_id == support_admin_id,
+                    and_(SupportTicket.assigned_admin_id.is_(None),
+                         User.support_admin_id == support_admin_id)))
         return {
-            "users": db.scalar(select(func.count(User.id))) or 0,
-            "active_accounts": db.scalar(select(func.count(UserAccount.id)).where(
-                UserAccount.status == "active")) or 0,
-            "orders_today": db.scalar(select(func.count(Order.id)).where(
-                Order.created_at >= midnight.replace(tzinfo=None))) or 0,
-            "pending_receipts": db.scalar(select(func.count(PaymentReceipt.id)).where(
-                PaymentReceipt.status == "pending")) or 0,
-            "open_tickets": db.scalar(select(func.count(SupportTicket.id)).where(
-                SupportTicket.status == "open")) or 0,
+            "users": db.scalar(users_q) or 0,
+            "active_accounts": db.scalar(accounts_q) or 0,
+            "orders_today": db.scalar(orders_q) or 0,
+            "pending_receipts": db.scalar(receipts_q) or 0,
+            "open_tickets": db.scalar(tickets_q) or 0,
         }
 
 
@@ -819,10 +1052,16 @@ def toggle_coupon(coupon_id: int) -> bool:
 # سفارش‌ها / تیکت‌ها / آموزش‌ها / هزینه‌ها
 # ---------------------------------------------------------------------------
 def list_orders(status: Optional[str] = None, limit: int = 25,
-                archived: bool = False) -> list[dict]:
+                archived: bool = False,
+                support_admin_id: Optional[int] = None) -> list[dict]:
     with SessionLocal() as db:
-        q = select(Order).where(Order.archived.is_(archived)) \
-            .order_by(Order.id.desc()).limit(limit)
+        _backfill_support_admins(db)
+        q = select(Order).where(Order.archived.is_(archived))
+        if support_admin_id is not None:
+            q = (q.join(User, User.id == Order.user_id)
+                 .where(or_(User.support_admin_id == support_admin_id,
+                            Order.support_admin_id == support_admin_id)))
+        q = q.order_by(Order.id.desc()).limit(limit)
         if status and status != "all":
             q = q.where(Order.status == status)
         rows = db.scalars(q).all()
@@ -833,7 +1072,9 @@ def list_orders(status: Optional[str] = None, limit: int = 25,
             out.append({
                 "id": o.id, "amount": o.amount, "status": o.status,
                 "method": o.payment_method, "created_at": _aware(o.created_at),
+                "user_id": o.user_id,
                 "user_tg": u.telegram_id if u else None,
+                "support_admin_id": o.support_admin_id,
                 "product": p.name if p else "شارژ کیف پول",
             })
         return out
@@ -850,53 +1091,109 @@ def _gen_tracking(db) -> str:
 
 def create_ticket(user_id: int, subject: str, text: str) -> dict:
     with SessionLocal() as db:
-        t = SupportTicket(tracking_no=_gen_tracking(db), user_id=user_id,
-                          subject=(subject or "تیکت پشتیبانی")[:200], status="open")
+        user = db.get(User, user_id)
+        assigned_admin_id = _resolve_support_admin_id(db, user)
+        t = SupportTicket(
+            tracking_no=_gen_tracking(db), user_id=user_id,
+            assigned_admin_id=assigned_admin_id,
+            subject=(subject or "تیکت پشتیبانی")[:200], status="open")
         db.add(t)
         db.flush()
         db.add(TicketMessage(ticket_id=t.id, sender="user", text=text))
+        _audit(db, "user", user_id, "ticket_created", "support_ticket", t.id,
+               {"assigned_admin_id": assigned_admin_id})
         db.commit()
-        return {"id": t.id, "tracking_no": t.tracking_no}
+        return {"id": t.id, "tracking_no": t.tracking_no,
+                "assigned_admin_id": assigned_admin_id,
+                "escalated_at": None}
 
 
 def list_user_tickets(user_id: int) -> list[dict]:
     with SessionLocal() as db:
         rows = db.scalars(select(SupportTicket).where(
             SupportTicket.user_id == user_id).order_by(SupportTicket.id.desc())).all()
-        return [{"id": t.id, "tracking_no": t.tracking_no, "subject": t.subject,
-                 "status": t.status, "created_at": _aware(t.created_at)} for t in rows]
+        out = []
+        for t in rows:
+            assigned = (_admin_contact(db, db.get(Admin, t.assigned_admin_id))
+                        if t.assigned_admin_id else None)
+            out.append({
+                "id": t.id, "tracking_no": t.tracking_no, "subject": t.subject,
+                "status": t.status, "assigned_admin_id": t.assigned_admin_id,
+                "assigned_admin": assigned,
+                "escalated_at": _aware(t.escalated_at),
+                "escalated": bool(t.escalated_at),
+                "created_at": _aware(t.created_at),
+            })
+        return out
 
 
-def list_open_tickets(limit: int = 25) -> list[dict]:
+def list_open_tickets(limit: int = 25,
+                      support_admin_id: Optional[int] = None) -> list[dict]:
     with SessionLocal() as db:
-        rows = db.scalars(select(SupportTicket).where(
-            SupportTicket.status != "closed").order_by(SupportTicket.id.desc())
-            .limit(limit)).all()
+        _backfill_support_admins(db)
+        q = (select(SupportTicket).where(SupportTicket.status != "closed")
+             .order_by(SupportTicket.id.desc()).limit(limit))
+        if support_admin_id is not None:
+            q = (q.join(User, User.id == SupportTicket.user_id)
+                 .where(SupportTicket.escalated_at.is_(None), or_(
+                     SupportTicket.assigned_admin_id == support_admin_id,
+                     and_(SupportTicket.assigned_admin_id.is_(None),
+                          User.support_admin_id == support_admin_id))))
+        rows = db.scalars(q).all()
         out = []
         for t in rows:
             u = db.get(User, t.user_id)
+            assigned = (_admin_contact(db, db.get(Admin, t.assigned_admin_id))
+                        if t.assigned_admin_id else None)
             out.append({"id": t.id, "tracking_no": t.tracking_no,
                         "subject": t.subject, "status": t.status,
+                        "assigned_admin_id": t.assigned_admin_id,
+                        "assigned_admin": assigned,
+                        "escalated_at": _aware(t.escalated_at),
+                        "escalated": bool(t.escalated_at),
+                        "user_id": t.user_id,
                         "user_tg": u.telegram_id if u else None,
                         "created_at": _aware(t.created_at)})
         return out
 
 
-def get_ticket(ticket_id: int) -> Optional[dict]:
+def get_ticket(ticket_id: int,
+               support_admin_id: Optional[int] = None) -> Optional[dict]:
     with SessionLocal() as db:
         t = db.get(SupportTicket, ticket_id)
         if not t:
             return None
         u = db.get(User, t.user_id)
+        owner_support_id = _resolve_support_admin_id(db, u) if u else None
+        if not t.assigned_admin_id and owner_support_id:
+            t.assigned_admin_id = owner_support_id
+            db.flush()
+        if support_admin_id is not None:
+            # مدیر عادی فقط تیکت خودش را می‌بیند؛ تیکت ارجاع‌شده به مدیر اصلی
+            # از فهرست او خارج می‌شود (مدیر اصلی همه تیکت‌ها را می‌بیند).
+            if t.escalated_at or t.assigned_admin_id != support_admin_id:
+                return None
+        assigned = (_admin_contact(db, db.get(Admin, t.assigned_admin_id))
+                    if t.assigned_admin_id else None)
         msgs = db.scalars(select(TicketMessage).where(
             TicketMessage.ticket_id == t.id).order_by(TicketMessage.id)).all()
         return {
             "id": t.id, "tracking_no": t.tracking_no, "subject": t.subject,
             "status": t.status, "user_id": t.user_id,
+            "assigned_admin_id": t.assigned_admin_id,
+            "assigned_admin": assigned,
+            "escalated_at": _aware(t.escalated_at),
+            "escalated": bool(t.escalated_at),
             "user_tg": u.telegram_id if u else None,
+            "user_support_admin_id": owner_support_id,
             "created_at": _aware(t.created_at),
-            "messages": [{"sender": m.sender, "text": m.text or "",
-                          "created_at": _aware(m.created_at)} for m in msgs],
+            "messages": [{
+                "sender": m.sender, "text": m.text or "",
+                "sender_admin_id": m.sender_admin_id,
+                "sender_admin": (_admin_contact(db, db.get(Admin, m.sender_admin_id))
+                                 if m.sender_admin_id else None),
+                "created_at": _aware(m.created_at),
+            } for m in msgs],
         }
 
 
@@ -906,10 +1203,22 @@ def add_ticket_message(ticket_id: int, sender: str, text: str,
         t = db.get(SupportTicket, ticket_id)
         if not t:
             raise ValueError("تیکت یافت نشد")
-        db.add(TicketMessage(ticket_id=ticket_id, sender=sender, text=text))
+        sender_admin = None
+        if sender == "admin" and actor_id:
+            sender_admin = (_admin_by_tg(db, actor_id, active_only=True)
+                            or db.get(Admin, actor_id))
+            if sender_admin and not sender_admin.is_active:
+                sender_admin = None
+        if sender_admin and not t.assigned_admin_id:
+            t.assigned_admin_id = sender_admin.id
+        db.add(TicketMessage(
+            ticket_id=ticket_id, sender=sender, text=text,
+            sender_admin_id=sender_admin.id if sender_admin else None))
         t.status = "answered" if sender == "admin" else "open"
         _audit(db, "admin" if sender == "admin" else "user", actor_id,
-               "ticket_reply", "support_ticket", ticket_id, {"sender": sender})
+               "ticket_reply", "support_ticket", ticket_id,
+               {"sender": sender,
+                "sender_admin_id": sender_admin.id if sender_admin else None})
         db.commit()
 
 
@@ -922,6 +1231,42 @@ def set_ticket_status(ticket_id: int, status: str) -> None:
         if status == "closed":
             t.closed_at = _now()
         db.commit()
+
+
+def escalate_ticket(ticket_id: int, user_id: int) -> dict:
+    """ارجاع تیکت کاربر به مدیر اصلی؛ وقتی پشتیبان فروش پاسخ نداده است."""
+    with SessionLocal() as db:
+        t = db.get(SupportTicket, ticket_id)
+        if not t or t.user_id != user_id:
+            raise ValueError("تیکت یافت نشد")
+        if t.status == "closed":
+            raise ValueError("این تیکت بسته شده است")
+        if not t.escalated_at:
+            t.escalated_at = _now()
+            t.status = "open"
+            _audit(db, "user", user_id, "ticket_escalated", "support_ticket",
+                   ticket_id, {"assigned_admin_id": t.assigned_admin_id})
+            db.commit()
+    result = get_ticket(ticket_id)
+    if not result:
+        raise ValueError("تیکت یافت نشد")
+    return result
+
+
+def ticket_recipient_tg_ids(ticket_id: int) -> list[int]:
+    """گیرندگان اعلان تیکت: پشتیبان فروش، یا مدیر اصلی پس از ارجاع/نبود پشتیبان."""
+    with SessionLocal() as db:
+        t = db.get(SupportTicket, ticket_id)
+        if not t:
+            return []
+        if t.escalated_at:
+            db.expunge(t)
+            return owner_admin_tg_ids()
+        assigned = db.get(Admin, t.assigned_admin_id) if t.assigned_admin_id else None
+        if assigned and assigned.is_active:
+            return [assigned.telegram_id]
+        db.expunge(t)
+        return owner_admin_tg_ids()
 
 
 TUTORIAL_OS = ("android", "ios", "win10", "win11", "macos", "linux")
@@ -1038,10 +1383,18 @@ def latest_backup() -> Optional[dict]:
     return rows[0] if rows else None
 
 
-def audience_tg_ids(kind: str, param: Optional[int] = None) -> list[int]:
+def audience_tg_ids(kind: str, param: Optional[int] = None,
+                    support_admin_id: Optional[int] = None) -> list[int]:
     with SessionLocal() as db:
+        _backfill_support_admins(db)
+
+        def _own(q):
+            return q.where(User.support_admin_id == support_admin_id) \
+                if support_admin_id is not None else q
+
         if kind == "all":
-            return list(db.scalars(select(User.telegram_id).order_by(User.id)).all())
+            return list(db.scalars(_own(
+                select(User.telegram_id).order_by(User.id))).all())
         if kind == "admins":
             return list(db.scalars(select(Admin.telegram_id).where(
                 Admin.is_active.is_(True))).all())
@@ -1049,22 +1402,22 @@ def audience_tg_ids(kind: str, param: Optional[int] = None) -> list[int]:
             return list(db.scalars(select(Seller.telegram_id).where(
                 Seller.status == "active")).all())
         if kind == "active_users":
-            return list(dict.fromkeys(db.scalars(
+            return list(dict.fromkeys(db.scalars(_own(
                 select(User.telegram_id).join(UserAccount, UserAccount.user_id == User.id)
-                .where(UserAccount.status == "active")).all()))
+                .where(UserAccount.status == "active"))).all()))
         if kind == "expired_users":
-            rows = db.execute(
+            rows = db.execute(_own(
                 select(User.telegram_id, UserAccount.expires_at)
                 .join(UserAccount, UserAccount.user_id == User.id)
-                .where(UserAccount.expires_at.isnot(None))).all()
+                .where(UserAccount.expires_at.isnot(None)))).all()
             now = _now()
             return list(dict.fromkeys(tg for tg, exp in rows if _aware(exp) < now))
         if kind in ("server", "seller", "product") and param is not None:
             col = {"server": UserAccount.server_id, "seller": UserAccount.seller_id,
                    "product": UserAccount.product_id}[kind]
-            return list(dict.fromkeys(db.scalars(
+            return list(dict.fromkeys(db.scalars(_own(
                 select(User.telegram_id).join(UserAccount, UserAccount.user_id == User.id)
-                .where(col == int(param))).all()))
+                .where(col == int(param)))).all()))
         return []
 
 

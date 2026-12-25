@@ -73,13 +73,33 @@ async def _deny(update: Update, tg_id: int, perm: str | None = None) -> bool:
     return False
 
 
+def _support_scope_id(tg_id: int):
+    """محدوده مشاهده مدیر: مدیر اصلی None (همه)، مدیر عادی شناسه داخلی خودش.
+
+    هر مدیر عادی فقط کاربرانی را می‌بیند که فروششان را خودش نهایی کرده است.
+    """
+    if _is_super_admin(tg_id):
+        return None
+    a = common.get_admin_row(tg_id)
+    return a.id if a else -1
+
+
+def _can_manage_user(tg_id: int, user_id: int) -> bool:
+    return admin_service.can_admin_see_user(user_id, _support_scope_id(tg_id))
+
+
+def _can_manage_account(tg_id: int, acc_id: int) -> bool:
+    c = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+    return c is not None
+
+
 # ---------------------------------------------------------------------------
 # صفحه اصلی پنل و رسیدها
 # ---------------------------------------------------------------------------
 async def _show_admin_home(update: Update, tg_id: int):
     if await _deny(update, tg_id):
         return
-    c = admin_service.dashboard_counts()
+    c = admin_service.dashboard_counts(_support_scope_id(tg_id))
     text = ("🛠 پنل مدیریت\n\n"
             f"👥 کاربران: {c['users']}\n✅ اکانت فعال: {c['active_accounts']}\n"
             f"🧾 سفارش امروز: {c['orders_today']}\n"
@@ -98,19 +118,31 @@ async def _show_admin_home(update: Update, tg_id: int):
 async def _show_pending_receipts(update: Update, tg_id: int):
     if await _deny(update, tg_id, "receipts"):
         return
+    admin_service.backfill_support_admins()
+    _scope = _support_scope_id(tg_id)
     with SessionLocal() as db:
         receipts = db.query(PaymentReceipt).filter(
             PaymentReceipt.status == "pending").order_by(
-            PaymentReceipt.id.desc()).limit(20).all()
+            PaymentReceipt.id.desc()).limit(50).all()
         rows, lines = [], []
         for r in receipts:
             o = db.get(Order, r.order_id)
             u = db.get(User, r.user_id)
+            # مدیر عادی: رسید کاربران خودش + کاربران بدون پشتیبان (فروش جدیدی که با تأییدش مال او می‌شود)
+            if _scope is not None and u and u.support_admin_id not in (None, _scope):
+                continue
+            _sup = ""
+            if u and u.support_admin_id:
+                _sa = db.get(Admin, u.support_admin_id)
+                if _sa:
+                    _sup = f" — پشتیبان: {_sa.full_name or _sa.telegram_id}"
             lines.append(f"رسید #{r.id} — سفارش #{r.order_id} — "
                          f"{rial(o.amount if o else 0)} — "
-                         f"{(u.username if u else '') or (u.first_name if u else '') or ''}")
+                         f"{(u.username if u else '') or (u.first_name if u else '') or ''}{_sup}")
             rows.append([(f"✅ تأیید #{r.id}", f"receipt:{r.id}:a"),
                          (f"❌ رد #{r.id}", f"receipt:{r.id}:r")])
+            if len(rows) >= 20:
+                break
     if not rows:
         await safe_edit(update.callback_query, "✅ رسید در انتظار بررسی وجود ندارد.",
                         reply_markup=back_only("admin"))
@@ -125,6 +157,7 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
     q = update.callback_query
     if await _deny(update, tg_id, "receipts"):
         return
+    admin_service.backfill_support_admins()
     with SessionLocal() as db:
         pr = db.get(PaymentReceipt, receipt_id)
         if not pr or pr.status != "pending":
@@ -135,6 +168,13 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
         user = db.get(User, pr.user_id)
         admin_row = db.scalar(common.stmt_admin(tg_id))
         reviewer_id = admin_row.id if admin_row else None
+        # مدیر عادی فقط رسید کاربر خودش (یا کاربر بدون پشتیبان) را بررسی می‌کند؛
+        # با تأیید فروش، کاربر و پشتیبان فروش او در mark_paid ثبت می‌شوند.
+        _scope = _support_scope_id(tg_id)
+        if _scope is not None and user.support_admin_id not in (None, _scope):
+            await safe_edit(q, "⛔ این کاربر متعلق به پشتیبان فروش دیگری است.",
+                            reply_markup=back_only("admin"))
+            return
         user_tg, user_id, order_id, amount = (
             user.telegram_id, user.id, order.id, order.amount)
         is_charge = order.product_id is None
@@ -159,7 +199,7 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if is_charge:
         if not already_credited:
             wallet_svc.credit(user_id, amount, "receipt", receipt_id)
-        mark_paid(order_id)
+        mark_paid(order_id, paid_by=tg_id)
         with SessionLocal() as db:
             pr = db.get(PaymentReceipt, receipt_id)
             if pr:
@@ -182,7 +222,7 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return
     if not already_credited:
         wallet_svc.credit(user_id, amount, "receipt", receipt_id)
-    mark_paid(order_id)
+    mark_paid(order_id, paid_by=tg_id)
     with SessionLocal() as db:
         pr = db.get(PaymentReceipt, receipt_id)
         if pr:
@@ -333,7 +373,10 @@ async def _show_server_detail(update: Update, tg_id: int, sid: int):
 # ---------------------------------------------------------------------------
 def _acc_admin_text(c: dict) -> str:
     owner = c.get("owner_telegram_id") or "بدون مالک (Claim نشده)"
-    return (f"👤 اکانت OpenVPN: {c['username']}\nمالک تلگرام: {owner}\n"
+    _sup = c.get("support_admin") or {}
+    _sup_line = (f"پشتیبان فروش مالک: {_sup.get('display_name') or '—'}\n"
+                 if _sup else "")
+    return (f"👤 اکانت OpenVPN: {c['username']}\nمالک تلگرام: {owner}\n{_sup_line}"
             f"وضعیت: {status_fa(c['status'])}\nسرور: {c['server_name']}\n"
             f"انقضا: {fmt_dt(c['expires_at'])}\n"
             f"مصرف: {fmt_bytes(c['volume_used_bytes'])} از {fmt_bytes(c['volume_limit_bytes'])}\n"
@@ -344,13 +387,17 @@ def _acc_admin_text(c: dict) -> str:
 async def _show_user_card(update: Update, tg_id: int, user_id: int):
     if await _deny(update, tg_id, "users"):
         return
-    card = admin_service.get_user_card(user_id)
+    card = admin_service.get_user_card(user_id, _support_scope_id(tg_id))
     if not card:
-        await safe_edit(update.callback_query, "⚠️ کاربر یافت نشد.",
+        await safe_edit(update.callback_query,
+                        "⚠️ کاربر یافت نشد یا متعلق به شما نیست.",
                         reply_markup=back_only("admin"))
         return
+    _sup = card.get("support_admin") or {}
+    _sup_text = (_sup.get("display_name") or "—") if _sup else "ثبت نشده"
     lines = [f"👤 کاربر: {card['first_name'] or ''} {card['last_name'] or ''}",
              f"تلگرام: @{card['username'] or '—'} (#{card['telegram_id']})",
+             f"پشتیبان فروش: {_sup_text}",
              f"وضعیت: {status_fa(card['status'])}",
              f"💰 موجودی: {rial(card['balance'])}",
              f"📈 مجموع خرید: {rial(card['total_purchases'])}",
@@ -371,9 +418,10 @@ async def _show_user_card(update: Update, tg_id: int, user_id: int):
 async def _show_account_admin(update: Update, tg_id: int, acc_id: int):
     if await _deny(update, tg_id, "users"):
         return
-    c = admin_service.get_account_card(acc_id)
+    c = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
     if not c:
-        await safe_edit(update.callback_query, "⚠️ اکانت یافت نشد.",
+        await safe_edit(update.callback_query,
+                        "⚠️ اکانت یافت نشد یا متعلق به شما نیست.",
                         reply_markup=back_only("admin"))
         return
     back = f"adm:user:{c['user_id']}" if c.get("user_id") else "adm:users"
@@ -393,7 +441,8 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int):
 async def _show_users_admin(update: Update, tg_id: int, page: int = 1):
     if await _deny(update, tg_id, "users"):
         return
-    data = admin_service.list_users(page, 10)
+    _scope = _support_scope_id(tg_id)
+    data = admin_service.list_users(page, 10, _scope)
     rows = []
     for u in data["items"]:
         name = ((u["first_name"] or "") + (f" {u['last_name']}" if u["last_name"] else "")).strip() or "—"
@@ -413,7 +462,8 @@ async def _show_users_admin(update: Update, tg_id: int, page: int = 1):
     if unclaimed:
         extra = "\n\n🔑 اکانت‌های بدون مالک اخیر:\n" + "\n".join(
             f"• {a['username']} ({a['server_name']})" for a in unclaimed)
-    text = (f"👥 کاربران ({data['total']} کاربر — صفحه {data['page']} از {data['pages']}):\n"
+    _title = "👥 کاربران من" if _scope is not None else "👥 کاربران"
+    text = (f"{_title} ({data['total']} کاربر — صفحه {data['page']} از {data['pages']}):\n"
             "روی هر کاربر بزنید تا پنل او باز شود و هر کاری لازم بود انجام دهید." + extra)
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "admin"))
 
@@ -431,8 +481,11 @@ ORDER_FILTER_FA = {
 async def _show_orders_admin(update: Update, tg_id: int, flt: str = "all"):
     if await _deny(update, tg_id, "orders"):
         return
-    orders = admin_service.list_orders(flt if flt != "all" else None)
-    lines = [f"🧾 سفارش‌ها ({ORDER_FILTER_FA.get(flt, flt)}):\n"]
+    orders = admin_service.list_orders(
+        flt if flt != "all" else None,
+        support_admin_id=_support_scope_id(tg_id))
+    _title = "🧾 سفارش‌های کاربران من" if _support_scope_id(tg_id) is not None else "🧾 سفارش‌ها"
+    lines = [f"{_title} ({ORDER_FILTER_FA.get(flt, flt)}):\n"]
     for o in orders:
         lines.append(f"#{o['id']} — {o['product']} — {rial(o['amount'])} — "
                      f"{method_fa(o['method'])} — {status_fa(o['status'])} — کاربر #{o['user_tg']}")
@@ -494,9 +547,19 @@ async def _show_coupons_admin(update: Update, tg_id: int):
 async def _show_tickets_admin(update: Update, tg_id: int):
     if await _deny(update, tg_id, "tickets"):
         return
-    tickets = admin_service.list_open_tickets()
-    items = [(f"🎫 {t['tracking_no']} — {t['subject'][:35]} (کاربر #{t['user_tg']})",
-              f"adm:ticket:{t['id']}") for t in tickets]
+    tickets = admin_service.list_open_tickets(
+        support_admin_id=_support_scope_id(tg_id))
+
+    def _tlabel(t):
+        if t.get("escalated"):
+            route = "ارجاع به مدیر اصلی 🚨"
+        elif t.get("assigned_admin"):
+            route = f"پشتیبان: {t['assigned_admin']['display_name']}"
+        else:
+            route = "مدیر اصلی"
+        return f"🎫 {t['tracking_no']} — {t['subject'][:35]} (کاربر #{t['user_tg']} — {route})"
+
+    items = [(_tlabel(t), f"adm:ticket:{t['id']}") for t in tickets]
     if not items:
         await safe_edit(update.callback_query, "✅ تیکت بازی وجود ندارد.",
                         reply_markup=back_only("admin"))
@@ -508,15 +571,28 @@ async def _show_tickets_admin(update: Update, tg_id: int):
 async def _show_ticket_admin(update: Update, tg_id: int, ticket_id: int):
     if await _deny(update, tg_id, "tickets"):
         return
-    t = admin_service.get_ticket(ticket_id)
+    t = admin_service.get_ticket(ticket_id, _support_scope_id(tg_id))
     if not t:
-        await safe_edit(update.callback_query, "⚠️ تیکت یافت نشد.",
+        await safe_edit(update.callback_query,
+                        "⚠️ تیکت یافت نشد یا متعلق به شما نیست.",
                         reply_markup=back_only("adm:tickets"))
         return
+    if t.get("escalated"):
+        responsible = "مدیر اصلی (ارجاع‌شده 🚨)"
+    elif t.get("assigned_admin"):
+        responsible = t["assigned_admin"]["display_name"]
+    else:
+        responsible = "مدیر اصلی"
     lines = [f"🎫 {t['tracking_no']} — {t['subject']}",
-             f"کاربر: #{t['user_tg']} | وضعیت: {status_fa(t['status'])}", ""]
+             f"کاربر: #{t['user_tg']} | وضعیت: {status_fa(t['status'])}",
+             f"مسئول پاسخ‌گویی: {responsible}", ""]
     for m in t["messages"]:
-        who = "کاربر" if m["sender"] == "user" else "مدیر"
+        if m["sender"] == "user":
+            who = "کاربر"
+        elif m.get("sender_admin"):
+            who = m["sender_admin"]["display_name"]
+        else:
+            who = "مدیر"
         lines.append(f"{who}: {m['text']}")
     rows = [[("✉️ پاسخ", f"adm:ticketreply:{ticket_id}"),
              ("🔒 بستن تیکت", f"adm:ticketclose:{ticket_id}")]]
@@ -572,12 +648,16 @@ async def _show_texts_admin(update: Update, tg_id: int):
 async def _show_broadcast_admin(update: Update, tg_id: int):
     if await _deny(update, tg_id, "broadcast"):
         return
-    items = [("👥 همه کاربران", "adm:bcaud:all"),
-             ("✅ کاربران فعال", "adm:bcaud:active_users"),
-             ("⏰ کاربران منقضی‌شده", "adm:bcaud:expired_users"),
+    _scoped = _support_scope_id(tg_id) is not None
+    items = [("👥 کاربران من" if _scoped else "👥 همه کاربران", "adm:bcaud:all"),
+             ("✅ کاربران فعال من" if _scoped else "✅ کاربران فعال", "adm:bcaud:active_users"),
+             ("⏰ کاربران منقضی‌شده من" if _scoped else "⏰ کاربران منقضی‌شده",
+              "adm:bcaud:expired_users"),
              ("🛠 مدیران", "adm:bcaud:admins"),
              ("🏪 نمایندگان", "adm:bcaud:sellers")]
-    await safe_edit(update.callback_query, "📣 مخاطب پیام همگانی را انتخاب کنید:",
+    _note = " (فقط کاربران شما)" if _scoped else ""
+    await safe_edit(update.callback_query,
+                    f"📣 مخاطب پیام همگانی را انتخاب کنید:{_note}",
                     reply_markup=two_col(items, "admin"))
 
 
@@ -1027,20 +1107,34 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         uid = int(route.split(":")[1])
         if await _deny(update, tg_id, "users"):
             return True
-        card = admin_service.get_user_card(uid)
-        new_status = "active" if card and card["status"] == "blocked" else "blocked"
+        card = admin_service.get_user_card(uid, _support_scope_id(tg_id))
+        if not card:
+            await safe_edit(q, "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
+                            reply_markup=back_only("adm:users"))
+            return True
+        new_status = "active" if card["status"] == "blocked" else "blocked"
         admin_service.set_user_status(uid, new_status, tg_id)
         await _show_user_card(update, tg_id, uid)
     elif route.startswith("userwallet:"):
         if await _deny(update, tg_id, "users"):
             return True
-        set_state(context, "adm_user_wallet1", user_id=int(route.split(":")[1]))
+        _uid = int(route.split(":")[1])
+        if not _can_manage_user(tg_id, _uid):
+            await safe_edit(q, "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
+                            reply_markup=back_only("adm:users"))
+            return True
+        set_state(context, "adm_user_wallet1", user_id=_uid)
         await safe_edit(q, "💰 موجودی جدید کیف پول (ریال) را ارسال کنید:",
                         reply_markup=back_only("admin"))
     elif route.startswith("usersend:"):
         if await _deny(update, tg_id, "users"):
             return True
-        set_state(context, "adm_send_user", user_id=int(route.split(":")[1]))
+        _uid = int(route.split(":")[1])
+        if not _can_manage_user(tg_id, _uid):
+            await safe_edit(q, "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
+                            reply_markup=back_only("adm:users"))
+            return True
+        set_state(context, "adm_send_user", user_id=_uid)
         await safe_edit(q, "✉️ پیام اختصاصی برای کاربر را ارسال کنید:",
                         reply_markup=back_only("admin"))
     elif route.startswith("user:"):
@@ -1049,12 +1143,20 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         acc_id = int(route.split(":")[1])
         if await _deny(update, tg_id, "users"):
             return True
+        if not _can_manage_account(tg_id, acc_id):
+            await safe_edit(q, "⛔ اکانت یافت نشد یا متعلق به شما نیست.",
+                            reply_markup=back_only("adm:users"))
+            return True
         set_state(context, "adm_acc_concurrent", acc_id=acc_id)
         await safe_edit(q, "🔗 تعداد اتصال همزمان مجاز این اکانت را ارسال کنید (۱ تا ۲۰):",
                         reply_markup=back_only(f"adm:acc:{acc_id}"))
     elif route.startswith("accsusp:"):
         acc_id = int(route.split(":")[1])
         if not await _deny(update, tg_id, "users"):
+            if not _can_manage_account(tg_id, acc_id):
+                await safe_edit(q, "⛔ اکانت یافت نشد یا متعلق به شما نیست.",
+                                reply_markup=back_only("adm:users"))
+                return True
             try:
                 await asyncio.to_thread(suspend_account, acc_id, None, tg_id)
             except MikroTikClientError as e:
@@ -1064,6 +1166,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     elif route.startswith("accres:"):
         acc_id = int(route.split(":")[1])
         if not await _deny(update, tg_id, "users"):
+            if not _can_manage_account(tg_id, acc_id):
+                await safe_edit(q, "⛔ اکانت یافت نشد یا متعلق به شما نیست.",
+                                reply_markup=back_only("adm:users"))
+                return True
             try:
                 await asyncio.to_thread(resume_account, acc_id, None, tg_id)
             except (ValueError, MikroTikClientError) as e:
@@ -1074,8 +1180,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         acc_id = int(route.split(":")[1])
         if await _deny(update, tg_id, "users"):
             return True
+        c = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+        if not c:
+            await safe_edit(q, "⛔ اکانت یافت نشد یا متعلق به شما نیست.",
+                            reply_markup=back_only("adm:users"))
+            return True
         code = generate_claim_code(acc_id, tg_id)
-        c = admin_service.get_account_card(acc_id)
         await safe_edit(q, _acc_admin_text(c) + f"\n\n🔑 کد ثبت مالکیت:\n<code>{code}</code>\n"
                         "این کد را به صاحب اکانت بدهید تا در ربات بخش «ثبت اکانت قبلی» وارد کند.",
                         reply_markup=back_only(f"adm:acc:{acc_id}"))
@@ -1146,14 +1256,23 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     elif route.startswith("ticketreply:"):
         if await _deny(update, tg_id, "tickets"):
             return True
-        set_state(context, "adm_ticket_reply", ticket_id=int(route.split(":")[1]))
+        _tid = int(route.split(":")[1])
+        if not admin_service.get_ticket(_tid, _support_scope_id(tg_id)):
+            await safe_edit(q, "⛔ تیکت یافت نشد یا متعلق به شما نیست.",
+                            reply_markup=back_only("adm:tickets"))
+            return True
+        set_state(context, "adm_ticket_reply", ticket_id=_tid)
         await safe_edit(q, "✉️ پاسخ مدیر را ارسال کنید:",
                         reply_markup=back_only("adm:tickets"))
     elif route.startswith("ticketclose:"):
         tid = int(route.split(":")[1])
         if await _deny(update, tg_id, "tickets"):
             return True
-        t = admin_service.get_ticket(tid)
+        t = admin_service.get_ticket(tid, _support_scope_id(tg_id))
+        if not t:
+            await safe_edit(q, "⛔ تیکت یافت نشد یا متعلق به شما نیست.",
+                            reply_markup=back_only("adm:tickets"))
+            return True
         admin_service.set_ticket_status(tid, "closed")
         if t and t.get("user_tg"):
             try:
@@ -1433,7 +1552,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if await _deny(update, tg_id, "reports"):
             return True
         try:
-            data = await asyncio.to_thread(export_svc.build_excel, kind)
+            data = await asyncio.to_thread(
+                export_svc.build_excel, kind, _support_scope_id(tg_id))
         except ValueError as e:
             await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("adm:exports"))
             return True
@@ -1591,10 +1711,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if kind == "adm_search_user":
         clear_state(context)
-        results = admin_service.search_users(text)
+        _scope = _support_scope_id(tg_id)
+        results = admin_service.search_users(text, support_admin_id=_scope)
         if not results:
             # به‌جای بن‌بست، لیست کاربران اخیر را برای انتخاب نشان بده
-            recent = admin_service.list_users(1, 10)["items"]
+            recent = admin_service.list_users(1, 10, _scope)["items"]
 
             def _lbl(u):
                 _nm = ((u["first_name"] or "") + (f" {u['last_name']}" if u["last_name"] else "")).strip() or "—"
@@ -1631,6 +1752,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if kind == "adm_user_wallet2":
         clear_state(context)
+        if not _can_manage_user(tg_id, int(state["user_id"])):
+            await update.message.reply_text(
+                "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
+                reply_markup=back_only("adm:users"))
+            return True
         wallet_svc.adjust(int(state["user_id"]), int(state["new_balance"]), text, tg_id)
         await update.message.reply_text("✅ موجودی کیف پول با ثبت سند مالی اصلاح شد.",
                                         reply_markup=back_only(f"adm:user:{int(state['user_id'])}"))
@@ -1638,7 +1764,12 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if kind == "adm_send_user":
         clear_state(context)
-        card = admin_service.get_user_card(int(state["user_id"]))
+        card = admin_service.get_user_card(int(state["user_id"]), _support_scope_id(tg_id))
+        if not card:
+            await update.message.reply_text(
+                "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
+                reply_markup=back_only("adm:users"))
+            return True
         if card:
             try:
                 await context.bot.send_message(
@@ -1654,6 +1785,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if kind == "adm_acc_concurrent":
         clear_state(context)
         acc_id = int(state["acc_id"])
+        if not _can_manage_account(tg_id, acc_id):
+            await update.message.reply_text(
+                "⛔ اکانت یافت نشد یا متعلق به شما نیست.",
+                reply_markup=back_only("adm:users"))
+            return True
         try:
             n = _num(text, "تعداد اتصال همزمان")
             r = await asyncio.to_thread(set_account_concurrent, acc_id, n, tg_id)
@@ -1785,6 +1921,12 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if kind == "adm_ticket_reply":
         clear_state(context)
         tid = int(state["ticket_id"])
+        t = admin_service.get_ticket(tid, _support_scope_id(tg_id))
+        if not t:
+            await update.message.reply_text(
+                "⛔ تیکت یافت نشد یا متعلق به شما نیست.",
+                reply_markup=back_only("adm:tickets"))
+            return True
         admin_service.add_ticket_message(tid, "admin", text, tg_id)
         t = admin_service.get_ticket(tid)
         if t and t.get("user_tg"):
@@ -1866,7 +2008,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if kind == "adm_broadcast":
         clear_state(context)
         audience = state.get("audience") or "all"
-        tg_ids = admin_service.audience_tg_ids(audience)
+        tg_ids = admin_service.audience_tg_ids(
+            audience, support_admin_id=_support_scope_id(tg_id))
         nid = admin_service.create_notification({"kind": audience}, text, tg_id)
         sent = fail = 0
         for i, uid_tg in enumerate(tg_ids):

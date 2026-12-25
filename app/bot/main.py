@@ -29,6 +29,7 @@ from app.models import Admin, Order, PaymentReceipt, User
 from app.bot import admin_handlers, common, user_handlers
 from app.bot.common import build_ovpn_config, get_or_create_user  # re-export (تست‌ها/سازگاری)
 from app.bot.i18n import PAYMENT_RECEIPT_SENT
+from app.services import admin_service
 from app.services import referral as referral_svc
 from app.scheduler.jobs import send_expiry_reminders, start_scheduler
 
@@ -102,10 +103,17 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             photo_file_id=update.message.photo[-1].file_id, status="pending"))
         order.status = "reviewing"
         db.commit()
-        order_id = order.id
-        admin_ids = list(settings.super_admin_ids)
-        admin_ids += list(db.scalars(select(Admin.telegram_id).where(
-            Admin.is_active.is_(True))).all())
+        order_id, user_id = order.id, user.id
+    # اگر کاربر پشتیبان فروش دارد، رسید فقط برای او و مدیر اصلی می‌رود؛
+    # کاربر بدون پشتیبان برای همه مدیران (فروش جدید) اعلان می‌شود.
+    _support = admin_service.get_support_contact(user_id)
+    _owners = admin_service.owner_admin_tg_ids()
+    if _support:
+        admin_ids = [_support["telegram_id"], *_owners]
+    else:
+        with SessionLocal() as db:
+            admin_ids = [*_owners, *db.scalars(select(Admin.telegram_id).where(
+                Admin.is_active.is_(True))).all()]
     await update.message.reply_text(
         PAYMENT_RECEIPT_SENT + f"\nشماره سفارش: {order_id}",
         reply_markup=common.result_keyboard(tg_id, "main"))

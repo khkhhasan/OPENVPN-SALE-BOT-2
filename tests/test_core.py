@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.6 است", APP_VERSION == "1.3.6")
+check("نسخه ربات 1.3.7 است", APP_VERSION == "1.3.7")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.6" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.7" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.6" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.7" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1195,5 +1195,144 @@ check("دکمه‌های تعلیق و تغییر لوکیشن در صفحه ا�
       not any(c.startswith(("accsusp:", "accres:", "accloc:")) for c in _acc_cbs)
       and any(c.startswith("accfg:") for c in _acc_cbs)
       and any(c.startswith("renewacc:") for c in _acc_cbs))
+
+print("== پشتیبان فروش اختصاصی هر کاربر + محدودسازی مدیران (نسخه 1.3.7) ==")
+from app.models import PaymentReceipt as _PaymentReceipt
+with SessionLocal() as db:
+    _akbar_admin = Admin(telegram_id=2001, full_name="اکبر",
+                         permissions=["users", "tickets", "receipts", "orders", "reports"],
+                         is_super=False, is_active=True)
+    _mostafa_admin = Admin(telegram_id=2002, full_name="مصطفی",
+                           permissions=["users", "tickets", "receipts", "orders", "reports"],
+                           is_super=False, is_active=True)
+    db.add_all([_akbar_admin, _mostafa_admin]); db.flush()
+    _akbar_id, _mostafa_id = _akbar_admin.id, _mostafa_admin.id
+    db.add(User(telegram_id=2001, first_name="اکبر", username="akbar_vpn"))
+    db.add(User(telegram_id=2002, first_name="مصطفی", username="mostafa_vpn"))
+    _b_akbar = User(telegram_id=4101, first_name="خریداراکبر", username="buyer_akbar")
+    _b_mostafa = User(telegram_id=4102, first_name="خریدارمصطفی", username="buyer_mostafa")
+    db.add_all([_b_akbar, _b_mostafa]); db.commit()
+    _buyer_akbar_id, _buyer_mostafa_id = _b_akbar.id, _b_mostafa.id
+
+_ob_akbar = orders.create_order(_buyer_akbar_id, product_id, "card",
+                                server_id=server_id, idempotency_key="support-akbar-1")
+orders.mark_paid(_ob_akbar.id, paid_by=2001)
+_ob_mostafa = orders.create_order(_buyer_mostafa_id, product_id, "card",
+                                  server_id=server_id, idempotency_key="support-mostafa-1")
+orders.mark_paid(_ob_mostafa.id, paid_by=2002)
+with SessionLocal() as db:
+    _ord_a = db.get(Order, _ob_akbar.id)
+    _ord_m = db.get(Order, _ob_mostafa.id)
+    _u_a = db.get(User, _buyer_akbar_id)
+    _u_m = db.get(User, _buyer_mostafa_id)
+    check("مدیر فروش روی سفارش و کاربر ثبت شد (اکبر/مصطفی)",
+          _ord_a.support_admin_id == _akbar_id and _u_a.support_admin_id == _akbar_id
+          and _ord_m.support_admin_id == _mostafa_id and _u_m.support_admin_id == _mostafa_id)
+
+_sup_a = admin_service.get_support_contact(_buyer_akbar_id)
+check("پشتیبان فروش کاربر اکبر همان اکبر است",
+      _sup_a and _sup_a["display_name"] == "اکبر"
+      and _sup_a["username"] == "akbar_vpn" and _sup_a["url"] == "https://t.me/akbar_vpn")
+_check_scope = _adm_h._support_scope_id(2001) == _akbar_id and _adm_h._support_scope_id(111) is None
+check("محدوده مدیر عادی خودش است و مدیر اصلی همه را می‌بیند", _check_scope)
+_akbar_users = {u["id"] for u in admin_service.list_users(1, 50, _akbar_id)["items"]}
+_mostafa_users = {u["id"] for u in admin_service.list_users(1, 50, _mostafa_id)["items"]}
+check("هر مدیر فقط کاربران خودش را در لیست می‌بیند",
+      _buyer_akbar_id in _akbar_users and _buyer_mostafa_id not in _akbar_users
+      and _buyer_mostafa_id in _mostafa_users and _buyer_akbar_id not in _mostafa_users)
+check("جستجوی مدیر عادی فقط کاربر خودش را برمی‌گرداند",
+      any(u["id"] == _buyer_akbar_id for u in admin_service.search_users("buyer_akbar", support_admin_id=_akbar_id))
+      and not admin_service.search_users("buyer_mostafa", support_admin_id=_akbar_id))
+check("جزئیات کاربر مدیر دیگر برای مدیر عادی بسته است",
+      admin_service.get_user_card(_buyer_mostafa_id, _akbar_id) is None
+      and admin_service.get_user_card(_buyer_akbar_id, _akbar_id) is not None)
+_akbar_orders = {o["id"] for o in admin_service.list_orders(support_admin_id=_akbar_id)}
+check("فهرست سفارش مدیر عادی فقط سفارش کاربران خودش است",
+      _ob_akbar.id in _akbar_orders and _ob_mostafa.id not in _akbar_orders)
+
+_tk_akbar = admin_service.create_ticket(_buyer_akbar_id, "مشکل اکانت اکبر", "متن")
+_tk_mostafa = admin_service.create_ticket(_buyer_mostafa_id, "مشکل اکانت مصطفی", "متن")
+check("تیکت جدید خودکار به پشتیبان فروش همان کاربر تخصیص داده می‌شود",
+      _tk_akbar["assigned_admin_id"] == _akbar_id
+      and _tk_mostafa["assigned_admin_id"] == _mostafa_id)
+check("اعلان تیکت فقط برای پشتیبان فروش همان کاربر است",
+      admin_service.ticket_recipient_tg_ids(_tk_akbar["id"]) == [2001]
+      and admin_service.ticket_recipient_tg_ids(_tk_mostafa["id"]) == [2002])
+_akbar_tickets = {t["id"] for t in admin_service.list_open_tickets(support_admin_id=_akbar_id)}
+check("مدیر عادی فقط تیکت‌های خودش را می‌بیند",
+      _tk_akbar["id"] in _akbar_tickets and _tk_mostafa["id"] not in _akbar_tickets
+      and admin_service.get_ticket(_tk_mostafa["id"], _akbar_id) is None)
+
+_upd, _q = _fake_cb("support", tg=4101)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, "support", 4101))
+_sup_text = str(_q.edit_message_text.call_args.args[0])
+_sup_urls = [b.url for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+check("در بخش پشتیبانی کاربر، آیدی پشتیبان فروش خودش نمایش داده می‌شود",
+      "اکبر" in _sup_text and "@akbar_vpn" in _sup_text
+      and "https://t.me/akbar_vpn" in _sup_urls)
+_upd, _q = _fake_cb(f"myticket:{_tk_akbar['id']}", tg=4101)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, f"myticket:{_tk_akbar['id']}", 4101))
+check("داخل تیکت دکمه ارجاع به مدیر اصلی هست",
+      f"ticket_escalate:{_tk_akbar['id']}" in _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"]))
+
+_esc = admin_service.escalate_ticket(_tk_akbar["id"], _buyer_akbar_id)
+check("با ارجاع کاربر، تیکت به مدیر اصلی می‌رسد",
+      _esc["escalated"] and admin_service.ticket_recipient_tg_ids(_tk_akbar["id"]) == [111])
+check("بعد از ارجاع، تیکت از فهرست مدیر فروش خارج و برای مدیر اصلی می‌ماند",
+      _tk_akbar["id"] not in {t["id"] for t in admin_service.list_open_tickets(support_admin_id=_akbar_id)}
+      and _tk_akbar["id"] in {t["id"] for t in admin_service.list_open_tickets()})
+
+_upd, _q = _fake_cb(f"adm:ticket:{_tk_mostafa['id']}", tg=2001)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, f"adm:ticket:{_tk_mostafa['id']}", 2001))
+check("مدیر عادی نمی‌تواند تیکت کاربر مدیر دیگر را باز کند",
+      "متعلق به شما نیست" in str(_q.edit_message_text.call_args.args[0]))
+_upd, _q = _fake_cb("adm:users", tg=2001)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:users", 2001))
+_users_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+check("پنل مدیریت اکبر فقط کاربر اکبر را در لیست نشان می‌دهد",
+      f"adm:user:{_buyer_akbar_id}" in _users_cbs
+      and f"adm:user:{_buyer_mostafa_id}" not in _users_cbs)
+
+# فروش با تأیید رسید توسط مدیر: همان مدیر پشتیبان کاربر می‌شود.
+with SessionLocal() as db:
+    _receipt_user = User(telegram_id=4103, first_name="خریداررسید", username="buyer_receipt")
+    db.add(_receipt_user); db.flush(); _receipt_user_id = _receipt_user.id
+    db.commit()
+_receipt_order = orders.create_wallet_charge_order(_receipt_user_id, 50000)
+with SessionLocal() as db:
+    db.add(_PaymentReceipt(order_id=_receipt_order.id, user_id=_receipt_user_id,
+                           photo_file_id="PHOTO-RECEIPT", status="pending"))
+    db.commit()
+    _receipt_id = db.query(_PaymentReceipt).filter_by(order_id=_receipt_order.id).first().id
+_upd, _q = _fake_cb(f"receipt:{_receipt_id}:a", tg=2001)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h._review_receipt(_upd, _ctx, _receipt_id, "a", 2001))
+with SessionLocal() as db:
+    _ru = db.get(User, _receipt_user_id)
+    _ro = db.get(Order, _receipt_order.id)
+    _rp = db.get(_PaymentReceipt, _receipt_id)
+    check("تأیید رسید توسط اکبر، او را پشتیبان فروش کاربر می‌کند",
+          _ru.support_admin_id == _akbar_id and _ro.support_admin_id == _akbar_id
+          and _rp.status == "approved" and _rp.reviewed_by == _akbar_id)
+
+# کاربر قدیمی: پشتیبان از روی آخرین رسید تأییدشده شناخته می‌شود.
+with SessionLocal() as db:
+    _old_user = User(telegram_id=4104, first_name="کاربرقدیمی", username="old_buyer")
+    db.add(_old_user); db.flush(); _old_user_id = _old_user.id
+    db.commit()
+_old_order = orders.create_wallet_charge_order(_old_user_id, 40000)
+orders.mark_paid(_old_order.id)
+with SessionLocal() as db:
+    db.add(_PaymentReceipt(order_id=_old_order.id, user_id=_old_user_id,
+                           photo_file_id="PHOTO-OLD", status="approved",
+                           reviewed_by=_mostafa_id))
+    db.commit()
+_old_contact = admin_service.get_support_contact(_old_user_id)
+check("پشتیبان کاربر قدیمی از رسید تأییدشده قبلی بازیابی می‌شود",
+      _old_contact and _old_contact["telegram_id"] == 2002)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
