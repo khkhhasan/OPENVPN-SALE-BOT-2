@@ -86,7 +86,8 @@ async def _notify_admins(context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
             Admin.is_active.is_(True))).all())
     for tg in dict.fromkeys(ids):
         try:
-            await context.bot.send_message(chat_id=tg, text=text)
+            await context.bot.send_message(chat_id=tg, text=text,
+                                           reply_markup=result_keyboard(tg, "admin"))
         except Exception:  # noqa: BLE001
             continue
 
@@ -236,7 +237,8 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
         reply_markup=result_keyboard(tg_id, "main"))
     await context.bot.send_document(
         chat_id=tg_id, document=ovpn_document_bytes(result),
-        filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما")
+        filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما",
+        reply_markup=result_keyboard(tg_id, "main"))
 
 
 # ---------------------------------------------------------------------------
@@ -367,7 +369,8 @@ async def _account_action_done(update, context, tg_id, acc_id, ok_text, doc_resu
         await safe_edit(update.callback_query, ok_text, reply_markup=result_keyboard(tg_id, "accounts"))
         await context.bot.send_document(
             chat_id=tg_id, document=ovpn_document_bytes(doc_result),
-            filename=f"{doc_result['username']}.ovpn", caption="📄 فایل کانفیگ به‌روزشده")
+            filename=f"{doc_result['username']}.ovpn", caption="📄 فایل کانفیگ به‌روزشده",
+            reply_markup=result_keyboard(tg_id, "accounts"))
     else:
         await _show_account_detail(update, tg_id, acc_id)
 
@@ -424,7 +427,8 @@ async def _give_test(update: Update, tg_id: int):
         reply_markup=result_keyboard(tg_id, "main"))
     await update.callback_query.bot.send_document(
         chat_id=tg_id, document=ovpn_document_bytes(result),
-        filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ تست")
+        filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ تست",
+        reply_markup=result_keyboard(tg_id, "main"))
 
 
 # ---------------------------------------------------------------------------
@@ -497,7 +501,8 @@ async def _show_tutorial(update: Update, tut_id: int):
     kb = InlineKeyboardMarkup(kb_rows)
     text = f"📘 {tut['title']}\n\n{tut['text']}"
     if tut.get("file_id") and tut.get("media_type") in ("video", "animation"):
-        await safe_edit(q, f"📘 {tut['title']}\n\n🎬 ویدئوی آموزشی در پیام بعدی ارسال می‌شود…")
+        await safe_edit(q, f"📘 {tut['title']}\n\n🎬 ویدئوی آموزشی در پیام بعدی ارسال می‌شود…",
+                        reply_markup=back_only(f"tut:{tut['os_type']}"))
         caption = text[:1024]
         try:
             if tut["media_type"] == "animation":
@@ -631,7 +636,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await q.answer("📄 کانفیگ ارسال شد")
         await context.bot.send_document(
             chat_id=tg_id, document=ovpn_document_bytes(result),
-            filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما")
+            filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما",
+            reply_markup=result_keyboard(tg_id, f"acc:{acc_id}"))
     elif data.startswith("accextra:"):
         acc_id = int(data.split(":")[1])
         try:
@@ -805,7 +811,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if kind == "ticket_subject":
         set_state(context, "ticket_text", subject=text.strip()[:200])
-        await update.message.reply_text("🎫 متن پیام تیکت را ارسال کنید:")
+        await update.message.reply_text("🎫 متن پیام تیکت را ارسال کنید:",
+                                        reply_markup=result_keyboard(tg_id, "tickets"))
         return True
 
     if kind == "ticket_text":
@@ -836,7 +843,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         set_state(context, "claim_code", username=text.strip())
         await update.message.reply_text(
             "🔑 کد ثبت مالکیت را از مدیر دریافت و ارسال کنید "
-            "(مدیر آن را در پنل مدیریت برای اکانت شما تولید می‌کند):")
+            "(مدیر آن را در پنل مدیریت برای اکانت شما تولید می‌کند):",
+            reply_markup=result_keyboard(tg_id, "main"))
         return True
 
     if kind == "claim_code":

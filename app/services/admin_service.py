@@ -496,6 +496,24 @@ def _account_dict(db, a: UserAccount) -> dict:
     }
 
 
+def list_users(page: int = 1, per_page: int = 10) -> dict:
+    """فهرست صفحه‌بندی‌شده کاربران برای انتخاب در پنل مدیریت (جدیدترین اول)."""
+    page = max(1, int(page or 1))
+    per_page = max(1, min(50, int(per_page or 10)))
+    with SessionLocal() as db:
+        total = db.scalar(select(func.count(User.id))) or 0
+        rows = db.scalars(
+            select(User).order_by(User.joined_at.desc(), User.id.desc())
+            .offset((page - 1) * per_page).limit(per_page)).all()
+        items = [{
+            "id": u.id, "first_name": u.first_name, "last_name": u.last_name,
+            "username": u.username, "telegram_id": u.telegram_id,
+            "status": u.status, "joined_at": u.joined_at,
+        } for u in rows]
+        return {"items": items, "total": total, "page": page,
+                "pages": max(1, (total + per_page - 1) // per_page)}
+
+
 def get_user_card(user_id: int) -> Optional[dict]:
     with SessionLocal() as db:
         u = db.get(User, user_id)

@@ -26,7 +26,7 @@ from app.mikrotik.client import MikroTikClientError
 from app.scheduler.jobs import backup_job
 from app.bot import common
 from app.bot.common import (
-    clear_state, config_text, ovpn_document_bytes, fmt_bytes, fmt_dt, has_perm, is_admin, rial,
+    clear_state, config_text, method_fa, ovpn_document_bytes, fmt_bytes, fmt_dt, has_perm, is_admin, rial,
     safe_edit, set_state, status_fa,
 )
 from app.bot.i18n import NOT_AUTHORIZED, PAYMENT_APPROVED
@@ -151,7 +151,8 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=back_only("admin"))
             await context.bot.send_message(
                 chat_id=user_tg,
-                text="❌ رسید شما تأیید نشد. در صورت واریز، با پشتیبانی در تماس باشید.")
+                text="❌ رسید شما تأیید نشد. در صورت واریز، با پشتیبانی در تماس باشید.",
+                reply_markup=common.result_keyboard(user_tg, "main"))
             return
 
     if is_charge:
@@ -167,7 +168,8 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await safe_edit(q, f"✅ رسید #{receipt_id} تأیید شد و کیف پول شارژ شد.",
                         reply_markup=back_only("admin"))
         await context.bot.send_message(
-            chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.")
+            chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.",
+            reply_markup=common.result_keyboard(user_tg, "wallet"))
         return
 
     # سفارش محصول: ابتدا پروویژنینگ (بدون پرداخت پورسانت/شارژ در صورت خطای سرور)
@@ -192,14 +194,16 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
                     reply_markup=back_only("admin"))
     await context.bot.send_message(
         chat_id=user_tg,
-        text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry))
+        text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry),
+        reply_markup=common.result_keyboard(user_tg, "main"))
     # یوزر/پسورد قابل کپی برای کاربر (قابل انتخاب/ضربه برای کپی در تلگرام)
     await context.bot.send_message(
         chat_id=user_tg, text=common.credentials_text(result), parse_mode="HTML",
         reply_markup=common.result_keyboard(user_tg, "main"))
     await context.bot.send_document(
         chat_id=user_tg, document=ovpn_document_bytes(result),
-        filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما")
+        filename=f"{result['username']}.ovpn", caption="📄 فایل کانفیگ OpenVPN شما",
+        reply_markup=common.result_keyboard(user_tg, "main"))
 
 
 # ---------------------------------------------------------------------------
@@ -383,17 +387,55 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int):
 
 
 # ---------------------------------------------------------------------------
+# کاربران (لیست قابل انتخاب + صفحه‌بندی + جستجو)
+# ---------------------------------------------------------------------------
+async def _show_users_admin(update: Update, tg_id: int, page: int = 1):
+    if await _deny(update, tg_id, "users"):
+        return
+    data = admin_service.list_users(page, 10)
+    rows = []
+    for u in data["items"]:
+        name = ((u["first_name"] or "") + (f" {u['last_name']}" if u["last_name"] else "")).strip() or "—"
+        uname = f"@{u['username']}" if u["username"] else "بدون آیدی"
+        mark = "⛔ " if u["status"] == "blocked" else "👤 "
+        rows.append([(f"{mark}{name} ({uname}) — #{u['telegram_id']}", f"adm:user:{u['id']}")])
+    rows.append([("🔍 جستجوی کاربر", "adm:usersearch")])
+    nav = []
+    if data["page"] > 1:
+        nav.append(("⏮ صفحه قبل", f"adm:userspage:{data['page'] - 1}"))
+    if data["page"] < data["pages"]:
+        nav.append(("⏭ صفحه بعد", f"adm:userspage:{data['page'] + 1}"))
+    if nav:
+        rows.append(nav)
+    extra = ""
+    unclaimed = admin_service.list_unclaimed(10)
+    if unclaimed:
+        extra = "\n\n🔑 اکانت‌های بدون مالک اخیر:\n" + "\n".join(
+            f"• {a['username']} ({a['server_name']})" for a in unclaimed)
+    text = (f"👥 کاربران ({data['total']} کاربر — صفحه {data['page']} از {data['pages']}):\n"
+            "روی هر کاربر بزنید تا پنل او باز شود و هر کاری لازم بود انجام دهید." + extra)
+    await safe_edit(update.callback_query, text, reply_markup=menu(rows, "admin"))
+
+
+# ---------------------------------------------------------------------------
 # سفارش‌ها
 # ---------------------------------------------------------------------------
+ORDER_FILTER_FA = {
+    "all": "همه سفارش‌ها", "pending": "در انتظار پرداخت",
+    "awaiting_receipt": "در انتظار رسید", "reviewing": "در حال بررسی",
+    "paid": "پرداخت‌شده", "rejected": "ردشده", "canceled": "لغوشده",
+}
+
+
 async def _show_orders_admin(update: Update, tg_id: int, flt: str = "all"):
     if await _deny(update, tg_id, "orders"):
         return
     orders = admin_service.list_orders(flt if flt != "all" else None)
-    lines = [f"🧾 سفارش‌ها ({flt}):\n"]
+    lines = [f"🧾 سفارش‌ها ({ORDER_FILTER_FA.get(flt, flt)}):\n"]
     for o in orders:
         lines.append(f"#{o['id']} — {o['product']} — {rial(o['amount'])} — "
-                     f"{o['method']} — {status_fa(o['status'])} — کاربر #{o['user_tg']}")
-    filters = [[(f, f"adm:ord:{f}")] for f in
+                     f"{method_fa(o['method'])} — {status_fa(o['status'])} — کاربر #{o['user_tg']}")
+    filters = [[(ORDER_FILTER_FA[f], f"adm:ord:{f}")] for f in
                ("all", "pending", "awaiting_receipt", "reviewing", "paid", "rejected", "canceled")]
     filters.append([("🗄 آرشیو سفارش‌های بالای ۹۰ روز", "adm:ordarchive")])
     await safe_edit(update.callback_query, "\n".join(lines) or "🧾 سفارشی نیست.",
@@ -925,7 +967,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         sid = int(route.split(":")[1])
         if await _deny(update, tg_id, "servers"):
             return True
-        await safe_edit(q, "📥 در حال خواندن کاربران از MikroTik… لطفاً صبر کنید.")
+        await safe_edit(q, "📥 در حال خواندن کاربران از MikroTik… لطفاً صبر کنید.",
+                        reply_markup=back_only(f"adm:srv:{sid}"))
         try:
             r = await asyncio.to_thread(import_server_users, sid, tg_id)
             txt = (f"📥 Import کاربران سرور انجام شد.\nواردشده: {r['imported']} | "
@@ -944,16 +987,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         set_state(context, "adm_srv_new", step=0, buf={})
         await safe_edit(q, SRV_NEW_STEPS[0][1], reply_markup=back_only("adm:servers"))
     elif route == "users":
+        await _show_users_admin(update, tg_id, 1)
+    elif route.startswith("userspage:"):
+        await _show_users_admin(update, tg_id, int(route.split(":")[1]))
+    elif route == "usersearch":
         if await _deny(update, tg_id, "users"):
             return True
-        unclaimed = admin_service.list_unclaimed(10)
-        extra = ""
-        if unclaimed:
-            extra = "\n\n🔑 اکانت‌های بدون مالک اخیر:\n" + "\n".join(
-                f"• {a['username']} ({a['server_name']})" for a in unclaimed)
         set_state(context, "adm_search_user")
-        await safe_edit(q, "👥 جستجوی کاربر\n\nشناسه تلگرام، @username، نام یا نام OpenVPN را ارسال کنید:"
-                        + extra, reply_markup=back_only("admin"))
+        await safe_edit(q, "🔍 جستجوی کاربر\n\nشناسه تلگرام، @username، نام یا نام OpenVPN را ارسال کنید:",
+                        reply_markup=back_only("adm:users"))
     elif route.startswith("userblock:"):
         uid = int(route.split(":")[1])
         if await _deny(update, tg_id, "users"):
@@ -1044,7 +1086,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             try:
                 await context.bot.send_message(
                     chat_id=s.telegram_id,
-                    text=f"💸 پورسانت شما به مبلغ {rial(amount)} تسویه شد.")
+                    text=f"💸 پورسانت شما به مبلغ {rial(amount)} تسویه شد.",
+                    reply_markup=common.result_keyboard(s.telegram_id, "main"))
             except Exception:  # noqa: BLE001
                 pass
         await _show_seller_detail(update, tg_id, sid)
@@ -1088,7 +1131,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if t and t.get("user_tg"):
             try:
                 await context.bot.send_message(
-                    chat_id=t["user_tg"], text=f"🎫 تیکت {t['tracking_no']} بسته شد.")
+                    chat_id=t["user_tg"], text=f"🎫 تیکت {t['tracking_no']} بسته شد.",
+                    reply_markup=common.result_keyboard(t["user_tg"], f"myticket:{tid}"))
             except Exception:  # noqa: BLE001
                 pass
         await _show_ticket_admin(update, tg_id, tid)
@@ -1117,7 +1161,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         kb = menu([[("🗑 حذف آموزش", f"adm:tutdel:{tid}")]], f"adm:tut:{tut['os_type']}")
         if tut.get("file_id") and tut.get("media_type") in ("video", "animation"):
-            await safe_edit(q, f"📘 {tut['title']}\n\n🎬 پیش‌نمایش ویدئو در پیام بعدی ارسال می‌شود…")
+            await safe_edit(q, f"📘 {tut['title']}\n\n🎬 پیش‌نمایش ویدئو در پیام بعدی ارسال می‌شود…",
+                            reply_markup=kb)
             caption = (f"📘 {tut['title']}\n\n{tut['text'] or ''}")[:1024]
             try:
                 if tut["media_type"] == "animation":
@@ -1225,7 +1270,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=back_only("admin"))
             return True
         await safe_edit(q, "🔄 در حال دریافت آپدیت از GitHub و نصب وابستگی‌ها…\n"
-                        "ممکن است تا یک دقیقه طول بکشد.")
+                        "ممکن است تا یک دقیقه طول بکشد.",
+                        reply_markup=back_only("adm:update"))
         try:
             res = await asyncio.to_thread(updater.pull_and_install_deps)
         except Exception as e:  # noqa: BLE001
@@ -1257,7 +1303,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             data = await asyncio.to_thread(path.read_bytes)
             await context.bot.send_document(
                 chat_id=tg_id, document=data, filename=latest["filename"],
-                caption="💾 بکاپ رمزنگاری‌شده سیستم")
+                caption="💾 بکاپ رمزنگاری‌شده سیستم", reply_markup=back_only("admin"))
             await safe_edit(q, "✅ بکاپ رمزنگاری‌شده ساخته و ارسال شد.",
                             reply_markup=back_only("adm:backup"))
         else:
@@ -1274,7 +1320,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         path = Path(b["path"]) / b["filename"]
         data = await asyncio.to_thread(path.read_bytes)
         await context.bot.send_document(chat_id=tg_id, document=data, filename=b["filename"],
-                                        caption="💾 فایل بکاپ (رمزنگاری‌شده)")
+                                        caption="💾 فایل بکاپ (رمزنگاری‌شده)",
+                                        reply_markup=back_only("admin"))
     elif route == "exports":
         await _show_exports_admin(update, tg_id)
     elif route.startswith("exp:"):
@@ -1288,7 +1335,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         await context.bot.send_document(chat_id=tg_id, document=data,
                                         filename=f"{kind}.xlsx",
-                                        caption="📤 خروجی Excel")
+                                        caption="📤 خروجی Excel",
+                                        reply_markup=back_only("adm:exports"))
         await safe_edit(q, "✅ فایل Excel ارسال شد.", reply_markup=back_only("adm:exports"))
     else:
         return False
@@ -1346,7 +1394,8 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return False
     if not is_admin(tg_id) or not has_perm(tg_id, "settings" if _is_default else "servers"):
         clear_state(context)
-        await update.message.reply_text(NOT_AUTHORIZED)
+        await update.message.reply_text(NOT_AUTHORIZED,
+                                        reply_markup=common.result_keyboard(tg_id, "main"))
         return True
     sid = int(state.get("sid") or 0)
     _back = "adm:settings" if _is_default else f"adm:srv:{sid}"
@@ -1392,12 +1441,14 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE,
     tg_id = update.effective_user.id
     if not is_admin(tg_id) or not has_perm(tg_id, "tutorials"):
         clear_state(context)
-        await update.message.reply_text(NOT_AUTHORIZED)
+        await update.message.reply_text(NOT_AUTHORIZED,
+                                        reply_markup=common.result_keyboard(tg_id, "main"))
         return True
     if int(state.get("step") or 0) != 2:
         await update.message.reply_text(
             "🎬 الان مرحله ویدئو نیست. برای ویدئو باید در مرحله ساخت آموزش، "
-            "بعد از متن، فایل ویدئو بفرستید یا «-» بفرستید.")
+            "بعد از متن، فایل ویدئو بفرستید یا «-» بفرستید.",
+            reply_markup=back_only("adm:tutorials"))
         return True
     msg = update.message
     file_id, media_type = None, None
@@ -1413,14 +1464,16 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE,
             file_id, media_type = doc.file_id, "video"
     if not file_id:
         await update.message.reply_text(
-            "⚠️ فایل ارسالی ویدئو نیست. یک فایل ویدئو (مثلاً mp4) بفرستید یا «-» بفرستید.")
+            "⚠️ فایل ارسالی ویدئو نیست. یک فایل ویدئو (مثلاً mp4) بفرستید یا «-» بفرستید.",
+            reply_markup=back_only("adm:tutorials"))
         return True
     buf = dict(state.get("buf") or {})
     buf["file_id"] = file_id
     buf["media_type"] = media_type
     set_state(context, "adm_tut_new", os=state.get("os") or "android", step=3, buf=buf)
     await update.message.reply_text(
-        "✅ ویدئو دریافت شد.\n⬇️ لینک دانلود نرم‌افزار را ارسال کنید («-» یعنی بدون لینک):")
+        "✅ ویدئو دریافت شد.\n⬇️ لینک دانلود نرم‌افزار را ارسال کنید («-» یعنی بدون لینک):",
+        reply_markup=back_only("adm:tutorials"))
     return True
 
 
@@ -1450,11 +1503,15 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         try:
             new_bal = _num(text, "موجودی جدید")
         except ValueError as e:
-            await update.message.reply_text(f"⚠️ {e}")
+            await update.message.reply_text(
+                f"⚠️ {e}",
+                reply_markup=back_only(f"adm:user:{int(state['user_id'])}"))
             return True
         set_state(context, "adm_user_wallet2", user_id=state.get("user_id"),
                   new_balance=new_bal)
-        await update.message.reply_text("📝 دلیل اصلاح موجودی را ارسال کنید (در سند مالی ثبت می‌شود):")
+        await update.message.reply_text(
+            "📝 دلیل اصلاح موجودی را ارسال کنید (در سند مالی ثبت می‌شود):",
+            reply_markup=back_only(f"adm:user:{int(state['user_id'])}"))
         return True
 
     if kind == "adm_user_wallet2":
@@ -1469,7 +1526,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         card = admin_service.get_user_card(int(state["user_id"]))
         if card:
             try:
-                await context.bot.send_message(chat_id=card["telegram_id"], text=text)
+                await context.bot.send_message(
+                    chat_id=card["telegram_id"], text=text,
+                    reply_markup=common.result_keyboard(card["telegram_id"], "main"))
                 await update.message.reply_text("✅ پیام اختصاصی ارسال شد.",
                                                 reply_markup=back_only("admin"))
             except Exception as e:  # noqa: BLE001
@@ -1617,7 +1676,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             try:
                 await context.bot.send_message(
                     chat_id=t["user_tg"],
-                    text=f"🎫 پاسخ پشتیبانی برای تیکت {t['tracking_no']}:\n{text}")
+                    text=f"🎫 پاسخ پشتیبانی برای تیکت {t['tracking_no']}:\n{text}",
+                    reply_markup=common.result_keyboard(t["user_tg"], f"myticket:{tid}"))
             except Exception:  # noqa: BLE001
                 pass
         await update.message.reply_text("✅ پاسخ شما به تیکت ارسال شد.",
@@ -1631,14 +1691,16 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if step == 0:
             buf["title"] = text.strip()
             set_state(context, "adm_tut_new", os=os_type, step=1, buf=buf)
-            await update.message.reply_text("📘 متن/توضیح آموزش را ارسال کنید:")
+            await update.message.reply_text("📘 متن/توضیح آموزش را ارسال کنید:",
+                                            reply_markup=back_only(f"adm:tut:{os_type}"))
             return True
         if step == 1:
             buf["text"] = text
             set_state(context, "adm_tut_new", os=os_type, step=2, buf=buf)
             await update.message.reply_text(
                 "🎬 حالا ویدئوی آموزشی را همینجا ارسال کنید (به‌صورت Video یا فایل ویدئو).\n"
-                "برای آموزش متنی، «-» بفرستید:")
+                "برای آموزش متنی، «-» بفرستید:",
+                reply_markup=back_only(f"adm:tut:{os_type}"))
             return True
         if step == 2:
             if text.strip() == "-":
@@ -1646,11 +1708,13 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 buf["file_id"] = None
                 set_state(context, "adm_tut_new", os=os_type, step=3, buf=buf)
                 await update.message.reply_text(
-                    "⬇️ لینک دانلود نرم‌افزار را ارسال کنید («-» یعنی بدون لینک):")
+                    "⬇️ لینک دانلود نرم‌افزار را ارسال کنید («-» یعنی بدون لینک):",
+                    reply_markup=back_only(f"adm:tut:{os_type}"))
                 return True
             await update.message.reply_text(
                 "🎬 برای افزودن ویدئو، فایل ویدئو را ارسال کنید؛ "
-                "برای آموزش متنی «-» بفرستید:")
+                "برای آموزش متنی «-» بفرستید:",
+                reply_markup=back_only(f"adm:tut:{os_type}"))
             return True
         # step == 3: لینک دانلود
         clear_state(context)
@@ -1692,7 +1756,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         sent = fail = 0
         for i, uid_tg in enumerate(tg_ids):
             try:
-                await context.bot.send_message(chat_id=uid_tg, text=text)
+                await context.bot.send_message(
+                    chat_id=uid_tg, text=text,
+                    reply_markup=common.result_keyboard(uid_tg, "main"))
                 sent += 1
             except Exception:  # noqa: BLE001
                 fail += 1

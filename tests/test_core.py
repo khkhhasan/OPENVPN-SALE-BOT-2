@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.2.6 است", APP_VERSION == "1.2.6")
+check("نسخه ربات 1.3.0 است", APP_VERSION == "1.3.0")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.6" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.0" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.2.6" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.0" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -921,5 +921,62 @@ check("دکمه لینک کانال مستقیم در پنل مدیریت (خا�
       "adm:setcard:channel_url" in _markup_cbs(_home_kb)
       and "HomeChan" in str(_q.edit_message_text.call_args.kwargs.get("reply_markup")))
 admin_service.set_setting("channel_url", "")
+
+
+print("== ناوبری همه پیام‌ها + سفارش فارسی + لیست کاربران (نسخه 1.3.0) ==")
+import glob as _glob, re as _re
+_pat = _re.compile(r"\.(reply_text|send_message|send_document|send_video|send_photo|send_animation)\(")
+_missing = []
+for _f in sorted(_glob.glob("app/bot/*.py") + _glob.glob("app/scheduler/*.py")):
+    _src = open(_f).read()
+    for _m in _pat.finditer(_src):
+        _i = _m.end() - 1; _d = 0; _j = _i
+        while _j < len(_src):
+            _c = _src[_j]
+            if _c == "(": _d += 1
+            elif _c == ")":
+                _d -= 1
+                if _d == 0: break
+            _j += 1
+        if "reply_markup" not in _src[_m.start():_j + 1]:
+            _missing.append(_f)
+check("هیچ پیام ارسالی ربات بدون دکمه بازگشت/شروع مجدد نیست", _missing == [])
+check("وضعیت و روش پرداخت سفارش فارسی است",
+      _common.method_fa("card") == "کارت‌به‌کارت"
+      and _common.status_fa("awaiting_receipt") == "در انتظار رسید")
+_upd, _q = _fake_cb("adm:ord:pending", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:ord:pending", 111))
+_ord_text = str(_q.edit_message_text.call_args.args[0])
+_ord_kb = _q.edit_message_text.call_args.kwargs.get("reply_markup")
+_ord_labels = [b.text for row in _ord_kb.inline_keyboard for b in row]
+check("عنوان و دکمه‌های فیلتر سفارش‌ها فارسی‌اند",
+      "در انتظار پرداخت" in _ord_text and "(pending)" not in _ord_text
+      and "pending" not in _ord_labels and "همه سفارش‌ها" in _ord_labels)
+_page1 = admin_service.list_users(1, 10)
+_page2 = admin_service.list_users(2, 10)
+_ids1 = {u["id"] for u in _page1["items"]}
+_ids2 = {u["id"] for u in _page2["items"]}
+check("لیست کاربران صفحه‌بندی دارد و صفحات تکراری نیستند",
+      _page1["total"] >= len(_ids1) and _page1["pages"] >= 1
+      and (not _ids1.intersection(_ids2) or _page1["total"] <= 10))
+_upd, _q = _fake_cb("adm:users", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:users", 111))
+_usr_kb = _q.edit_message_text.call_args.kwargs.get("reply_markup")
+_usr_cbs = _markup_cbs(_usr_kb)
+check("بخش کاربران لیست قابل‌انتخاب + جستجو + صفحه‌بندی دارد",
+      any(c.startswith("adm:user:") for c in _usr_cbs) and "adm:usersearch" in _usr_cbs
+      and "صفحه" in str(_q.edit_message_text.call_args.args[0]))
+_upd, _q = _fake_cb("adm:userspage:2", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:userspage:2", 111))
+check("صفحه‌بندی لیست کاربران کار می‌کند",
+      "صفحه 2" in str(_q.edit_message_text.call_args.args[0]))
+_qry = _NS(from_user=_NS(id=1002), edit_message_text=_AMock())
+_asyncio.run(_common.safe_edit(_qry, "x"))
+_se_kb = _qry.edit_message_text.call_args.kwargs.get("reply_markup")
+check("safe_edit بدون کیبورد هم دکمه ناوبری می‌گذارد",
+      _se_kb is not None and "main" in _markup_cbs(_se_kb))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

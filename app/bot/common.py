@@ -145,11 +145,23 @@ def fmt_bytes(n) -> str:
 STATUS_FA = {
     "active": "فعال", "expired": "منقضی‌شده", "disabled": "غیرفعال",
     "suspended": "تعلیق موقت", "blocked": "مسدود",
+    # وضعیت‌های سفارش (برای نمایش فارسی در همه‌جا)
+    "pending": "در انتظار پرداخت", "awaiting_receipt": "در انتظار رسید",
+    "reviewing": "در حال بررسی", "paid": "پرداخت‌شده",
+    "rejected": "ردشده", "canceled": "لغوشده",
+}
+
+PAYMENT_METHOD_FA = {
+    "wallet": "کیف پول", "card": "کارت‌به‌کارت",
 }
 
 
 def status_fa(s: str) -> str:
     return STATUS_FA.get(s, s or "—")
+
+
+def method_fa(m: str) -> str:
+    return PAYMENT_METHOD_FA.get(m, m or "—")
 
 
 # ---------------------------------------------------------------------------
@@ -367,6 +379,14 @@ def build_main_keyboard(tg_id: int):
 
 
 async def safe_edit(query, text: str, reply_markup=None) -> None:
+    if reply_markup is None:
+        # شبکه ایمنی: هیچ متنی بدون دکمه‌های ناوبری نمی‌ماند
+        # (کاربر: بازگشت + شروع مجدد — مدیر: + پنل مدیریت)
+        try:
+            _tg = query.from_user.id
+            reply_markup = result_keyboard(_tg, "admin" if is_admin(_tg) else "main")
+        except Exception:  # noqa: BLE001
+            reply_markup = None
     try:
         await query.edit_message_text(text, reply_markup=reply_markup)
     except BadRequest as e:

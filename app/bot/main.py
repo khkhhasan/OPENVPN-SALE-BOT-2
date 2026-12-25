@@ -93,7 +93,9 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             Order.user_id == user.id, Order.status == "awaiting_receipt"
         ).order_by(Order.created_at.desc()).first()
         if not order:
-            await update.message.reply_text("⚠️ سفارش در انتظار رسیدی یافت نشد.")
+            await update.message.reply_text(
+                "⚠️ سفارش در انتظار رسیدی یافت نشد.",
+                reply_markup=common.result_keyboard(tg_id, "main"))
             return
         db.add(PaymentReceipt(
             order_id=order.id, user_id=user.id,
@@ -104,13 +106,16 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         admin_ids = list(settings.super_admin_ids)
         admin_ids += list(db.scalars(select(Admin.telegram_id).where(
             Admin.is_active.is_(True))).all())
-    await update.message.reply_text(PAYMENT_RECEIPT_SENT + f"\nشماره سفارش: {order_id}")
+    await update.message.reply_text(
+        PAYMENT_RECEIPT_SENT + f"\nشماره سفارش: {order_id}",
+        reply_markup=common.result_keyboard(tg_id, "main"))
     for aid in dict.fromkeys(admin_ids):
         try:
             await context.bot.send_message(
                 chat_id=aid,
                 text=f"🧾 رسید جدید برای سفارش #{order_id} ثبت شد.\n"
-                     "برای بررسی به پنل مدیریت ← رسیدهای در انتظار مراجعه کنید.")
+                     "برای بررسی به پنل مدیریت ← رسیدهای در انتظار مراجعه کنید.",
+                reply_markup=common.result_keyboard(aid, "adm:receipts"))
         except Exception:  # noqa: BLE001
             continue
 
