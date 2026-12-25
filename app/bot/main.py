@@ -29,6 +29,7 @@ from app.models import Admin, Order, PaymentReceipt, User
 from app.bot import admin_handlers, common, user_handlers
 from app.bot.common import build_ovpn_config, get_or_create_user  # re-export (تست‌ها/سازگاری)
 from app.bot.i18n import PAYMENT_RECEIPT_SENT
+from app.services import referral as referral_svc
 from app.scheduler.jobs import send_expiry_reminders, start_scheduler
 
 __all__ = ["build_application", "build_ovpn_config", "get_or_create_user", "main"]
@@ -39,8 +40,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
     user = get_or_create_user(update)
     if user.status == "blocked":
-        await update.message.reply_text("⛔ حساب کاربری شما مسدود است.")
+        await update.message.reply_text("⛔ حساب کاربری شما مسدود است.",
+                                        reply_markup=common.result_keyboard(user.telegram_id, "main"))
         return
+    # اولین ورود: اگر معرف ندارد و سؤال «معرف داری؟» هنوز پرسیده نشده، اول آن را نشان بده
+    # (مدیران و کاربران دارای معرف از لینک دعوت، نیازی به پرسش ندارند)
+    if (not common.is_admin(user.telegram_id) and referral_svc.referral_enabled()
+            and not user.referrer_id and not user.referral_prompted):
+        await user_handlers.show_referral_prompt(update, user.telegram_id)
+        return
+    if user.referrer_id and not user.referral_prompted:
+        referral_svc.mark_prompted(user.id)
     await user_handlers.show_main(update, user.telegram_id)
 
 
@@ -127,9 +137,10 @@ async def _error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         msg = update.effective_message if update else None
         if msg:
+            tg_id = update.effective_user.id if update.effective_user else 0
             await msg.reply_text(
-                "⚠️ خطایی رخ داد. اگر مشکل ادامه داشت، با پشتیبانی در تماس باشید.\n"
-                "برای بازگشت به منوی اصلی /start را بزنید.")
+                "⚠️ خطایی رخ داد. اگر مشکل ادامه داشت، با پشتیبانی در تماس باشید.",
+                reply_markup=common.result_keyboard(tg_id, "main") if tg_id else None)
     except Exception:  # noqa: BLE001
         pass
 

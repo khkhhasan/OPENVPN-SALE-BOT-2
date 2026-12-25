@@ -117,6 +117,8 @@ class User(Base):
     username: Mapped[Optional[str]] = mapped_column(String(80))
     joined_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     referrer_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"))
+    phone_number: Mapped[Optional[str]] = mapped_column(String(32))    # برای یافتن معرف با شماره موبایل
+    referral_prompted: Mapped[bool] = mapped_column(Boolean, default=False)  # سؤال «معرف داری؟» نمایش داده شده است
     total_purchases: Mapped[int] = mapped_column(Integer, default=0)   # مجموع خرید (ریال)
     active_accounts: Mapped[int] = mapped_column(Integer, default=0)
     extra_accounts: Mapped[int] = mapped_column(Integer, default=0)
@@ -171,7 +173,8 @@ class Product(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_hidden: Mapped[bool] = mapped_column(Boolean, default=False)    # فقط با لینک
     max_per_user: Mapped[int] = mapped_column(Integer, default=0)       # 0 = نامحدود
-    commission_rate: Mapped[float] = mapped_column(Float, default=0.0)
+    commission_rate: Mapped[float] = mapped_column(Float, default=0.0)  # قدیمی (منسوخ از 1.2؛ پورسانت معرف سراسری است)
+    um_profile_name: Mapped[Optional[str]] = mapped_column(String(120))  # نام دقیق پروفایل UM روی MikroTik
     sort: Mapped[int] = mapped_column(Integer, default=0)
 
 

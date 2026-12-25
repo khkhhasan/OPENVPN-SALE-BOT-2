@@ -145,6 +145,8 @@ def create_product(data: dict) -> Product:
             concurrent_connections=int(data.get("concurrent_connections") or 3),
             allowed_accounts=int(data.get("allowed_accounts") or 1),
             commission_rate=float(data.get("commission_rate") or 0.0),
+            um_profile_name=(str(data["um_profile_name"]).strip()
+                             if data.get("um_profile_name") else None),
             description=data.get("description"),
             is_active=True, is_hidden=bool(data.get("is_hidden") or False),
             sort=int(data.get("sort") or 0),
@@ -188,6 +190,9 @@ def update_product_field(product_id: int, field: str, raw: str) -> tuple[bool, s
                 p.allowed_accounts = _parse_int(raw, "تعداد اکانت مجاز")
             elif field == "commission_rate":
                 p.commission_rate = float(str(raw).replace(",", "").strip())
+            elif field == "um_profile_name":
+                v = raw.strip()
+                p.um_profile_name = None if v in ("-", "هیچ", "حذف") else v[:120]
             elif field == "description":
                 p.description = raw.strip()
             elif field == "sort":

@@ -34,7 +34,9 @@ from app.bot.i18n import (
     ACCOUNT_READY, BUY_TITLE, CURRENCY, INSUFFICIENT_BALANCE, MY_ACCOUNTS_TITLE,
     PAYMENT_RECEIPT_SENT, REFERRAL_TITLE, WALLET_TITLE,
 )
-from app.bot.keyboards import back_only, list_keyboard, menu, product_list, two_col
+from app.bot.keyboards import (back_only, list_keyboard, menu, product_list,
+                                 referral_prompt_keyboard, two_col)
+from app.services import referral as referral_svc
 
 TX_FA = {"credit": "واریز", "debit": "برداشت", "adjust": "اصلاح موجودی"}
 
@@ -50,6 +52,19 @@ async def show_main(update: Update, tg_id: int):
         with SessionLocal() as db:
             first = db.scalar(select(User.first_name).where(User.telegram_id == tg_id))
         text = common.welcome_text(first)
+    if update.callback_query:
+        await safe_edit(update.callback_query, text, reply_markup=kb)
+    elif update.message:
+        await update.message.reply_text(text, reply_markup=kb)
+
+
+async def show_referral_prompt(update: Update, tg_id: int):
+    """پرسش «معرف داری؟» هنگام اولین ورود کاربر (بدون معرف ثبت‌شده)."""
+    text = ("👋 خوش آمدید!\n\n"
+            "🎁 آیا کسی شما را به این ربات معرفی کرده است؟\n"
+            "اگر بله، دکمه «بله» را بزنید تا نام کاربری تلگرام یا شماره موبایل معرفتان را وارد کنید؛ "
+            "معرف شما از هر خریدتان پاداش می‌گیرد و شما هم تخفیف می‌گیرید.")
+    kb = referral_prompt_keyboard()
     if update.callback_query:
         await safe_edit(update.callback_query, text, reply_markup=kb)
     elif update.message:
@@ -121,10 +136,14 @@ async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
         p = db.get(Product, pid) if pid else None
         if p:
             lines = (f"📦 {p.name}\n💰 مبلغ: {rial(p.price)}\n"
-                     f"⏱ مدت: {p.duration_days} روز | حجم: {fmt_bytes(p.volume_bytes)} | "
-                     f"اتصال همزمان: {p.concurrent_connections}\n")
+                     f"⏱ مدت: {p.duration_days} روز | حجم: {fmt_bytes(p.volume_bytes)}\n")
             if coupon:
                 lines += f"🎟 کد تخفیف {coupon} در پرداخت نهایی اعمال می‌شود.\n"
+            _u = db.scalar(stmt_user(update.callback_query.from_user.id))
+            _dp = referral_svc.discount_percent() if (_u and _u.referrer_id) else 0.0
+            if _dp:
+                lines += (f"🎁 تخفیف معرف شما ({_dp:g}٪): "
+                          f"{rial(int(p.price * _dp / 100))} — در پرداخت نهایی اعمال می‌شود.\n")
             lines += "\n💳 روش پرداخت را انتخاب کنید:"
     kb = menu([
         [("💳 پرداخت از کیف پول", "pay_wallet"), ("🏦 کارت به کارت", "pay_card")],
@@ -418,10 +437,17 @@ async def _show_referral(update: Update, tg_id: int):
             Commission.beneficiary_user_id == uid, Commission.status == "paid")) or 0
     me = await update.callback_query.bot.get_me()
     link = f"https://t.me/{me.username}?start=ref={tg_id}"
+    _rw = referral_svc.reward_percent()
+    _dc = referral_svc.discount_percent()
+    _rules = ""
+    if _rw or _dc:
+        _rules = (f"\n🎁 پاداش شما از هر خریدِ دعوت‌شده‌ها: {_rw:g}٪ مبلغ پرداختی\n"
+                  f"🏷 تخفیفی که دعوت‌شده‌های شما می‌گیرند: {_dc:g}٪\n")
     await safe_edit(update.callback_query,
                     REFERRAL_TITLE + f"\n\n👥 دعوت‌شده‌ها: {invited}\n"
-                    f"🎁 پورسانت دریافتی: {rial(earned)}\n\nلینک دعوت شما:\n{link}",
-                    reply_markup=back_only("main"))
+                    f"🎁 پورسانت دریافتی: {rial(earned)}\n{_rules}\nلینک دعوت شما:\n{link}",
+                    reply_markup=menu(
+                        [[("📱 ثبت/ویرایش شماره موبایل من", "setphone")]], "main"))
 
 
 async def _show_tutorials_os(update: Update):
@@ -667,6 +693,21 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _show_account_detail(update, tg_id, int(data.split(":")[1]))
     elif data == "referral":
         await _show_referral(update, tg_id)
+    elif data.startswith("ref:"):
+        _uid = user_id_by_tg(tg_id)
+        if data == "ref:yes":
+            set_state(context, "ref_ask")
+            await safe_edit(q, "👤 نام کاربری تلگرام (مثلاً @username) یا شماره موبایل معرفتان را ارسال کنید:",
+                            reply_markup=back_only("main"))
+        else:  # ref:no / ref:later
+            if _uid:
+                referral_svc.mark_prompted(_uid)
+            clear_state(context)
+            await show_main(update, tg_id)
+    elif data == "setphone":
+        set_state(context, "set_phone")
+        await safe_edit(q, "📱 شماره موبایل خود را ارسال کنید (مثلاً 09123456789):",
+                        reply_markup=back_only("referral"))
     elif data == "test":
         await _give_test(update, tg_id)
     elif data == "tutorials":
@@ -708,18 +749,37 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
     tg_id = update.effective_user.id
     uid = user_id_by_tg(tg_id)
 
+    if kind == "ref_ask":
+        ok, msg = referral_svc.set_referrer_by_identifier(uid, text)
+        if ok:
+            clear_state(context)
+            await update.message.reply_text(f"✅ {msg}", reply_markup=result_keyboard(tg_id, "main"))
+        else:
+            await update.message.reply_text(f"⚠️ {msg}\nدوباره تلاش کنید یا یکی از دکمه‌های زیر را بزنید:",
+                                            reply_markup=referral_prompt_keyboard())
+        return True
+
+    if kind == "set_phone":
+        clear_state(context)
+        ok, msg = referral_svc.set_own_phone(uid, text)
+        await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg,
+                                        reply_markup=result_keyboard(tg_id, "referral"))
+        return True
+
     if kind == "charge_amount":
         clear_state(context)
         raw = text.replace(",", "").replace("٬", "").strip()
         try:
             amount = int(raw)
         except ValueError:
-            await update.message.reply_text("⚠️ مبلغ باید عدد باشد.")
+            await update.message.reply_text("⚠️ مبلغ باید عدد باشد.",
+                                            reply_markup=result_keyboard(tg_id, "wallet"))
             return True
         if not (settings.wallet_min_charge <= amount <= settings.wallet_max_charge):
             await update.message.reply_text(
                 f"⚠️ مبلغ باید بین {settings.wallet_min_charge:,} و "
-                f"{settings.wallet_max_charge:,} ریال باشد.")
+                f"{settings.wallet_max_charge:,} ریال باشد.",
+                reply_markup=result_keyboard(tg_id, "wallet"))
             return True
         order = create_wallet_charge_order(uid, amount)
         await update.message.reply_text(
@@ -762,7 +822,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await update.message.reply_text("✅ پاسخ شما ارسال شد.",
                     reply_markup=result_keyboard(tg_id, f"myticket:{ticket_id}"))
         else:
-            await update.message.reply_text("⚠️ تیکت یافت نشد.")
+            await update.message.reply_text("⚠️ تیکت یافت نشد.",
+                                            reply_markup=result_keyboard(tg_id, "tickets"))
         return True
 
     if kind == "claim_username":
@@ -778,7 +839,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         try:
             r = claim_account(uid, username, text.strip())
         except ValueError as e:
-            await update.message.reply_text(f"⚠️ {e}")
+            await update.message.reply_text(f"⚠️ {e}",
+                                            reply_markup=result_keyboard(tg_id, "main"))
             return True
         await update.message.reply_text(
             f"✅ اکانت {r['username']} با موفقیت به حساب شما ثبت شد.\n"

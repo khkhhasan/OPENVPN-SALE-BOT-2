@@ -21,6 +21,7 @@ from app.services.provisioning import (
     set_account_concurrent, suspend_account,
 )
 from app.mikrotik import client as mt_client
+from app.mikrotik import user_manager as um
 from app.mikrotik.client import MikroTikClientError
 from app.scheduler.jobs import backup_job
 from app.bot import common
@@ -199,8 +200,8 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
 # ---------------------------------------------------------------------------
 PROD_FIELD_FA = {
     "name": "نام محصول", "price": "قیمت (ریال)", "duration_days": "مدت (روز)",
-    "volume_gb": "حجم (گیگابایت، 0=نامحدود)", "concurrent_connections": "اتصال همزمان",
-    "allowed_accounts": "تعداد اکانت مجاز", "commission_rate": "پورسانت معرف (%)",
+    "volume_gb": "حجم (گیگابایت، 0=نامحدود)",
+    "um_profile_name": "پروفایل MikroTik (نام دقیق در UM)",
     "description": "توضیحات", "sort": "ترتیب نمایش",
 }
 PROD_NEW_STEPS = [
@@ -208,9 +209,10 @@ PROD_NEW_STEPS = [
     ("price", "💰 قیمت به ریال را ارسال کنید:"),
     ("duration_days", "⏱ مدت اعتبار به روز را ارسال کنید:"),
     ("volume_gb", "📶 حجم به گیگابایت را ارسال کنید (0 = نامحدود):"),
-    ("concurrent_connections", "🔗 تعداد اتصال همزمان را ارسال کنید (پیش‌فرض ۳):"),
-    ("allowed_accounts", "👤 تعداد اکانت مجاز (اصلی + اضافی) را ارسال کنید:"),
-    ("commission_rate", "🎁 درصد پورسانت معرف را ارسال کنید (مثلاً 5):"),
+    ("um_profile_name",
+     "🔗 نام دقیق پروفایل User Manager روی MikroTik را ارسال کنید (مثلاً 30day-100GB):\n"
+     "حجم/مدت/محدودیت‌های همین پروفایل روی سرور اعمال می‌شود و یوزر/پسورد خودکار ساخته و تحویل کاربر داده می‌شود.\n"
+     "برای ساخت خودکار توسط ربات (بدون پروفایل اختصاصی) «-» بفرستید."),
 ]
 
 
@@ -234,11 +236,12 @@ async def _show_product_detail(update: Update, tg_id: int, pid: int):
                         reply_markup=back_only("adm:products"))
         return
     text = (f"📦 {p.name}\n\n💰 قیمت: {rial(p.price)}\n⏱ مدت: {p.duration_days} روز\n"
-            f"📶 حجم: {fmt_bytes(p.volume_bytes)}\n🔗 اتصال همزمان: {p.concurrent_connections}\n"
-            f"👤 اکانت مجاز: {p.allowed_accounts}\n🎁 پورسانت معرف: {p.commission_rate}٪\n"
+            f"📶 حجم: {fmt_bytes(p.volume_bytes)}\n"
+            f"🔗 پروفایل MikroTik: {p.um_profile_name or '— (ساخت خودکار توسط ربات)'}\n"
             f"وضعیت: {'فعال' if p.is_active else 'غیرفعال'}\n📝 {p.description or '—'}")
     rows = [[(f"✏️ {PROD_FIELD_FA[f]}", f"adm:prodedit:{p.id}:{f}")]
             for f in PROD_FIELD_FA]
+    rows.append([("📋 انتخاب پروفایل از سرور", f"adm:prodprofiles:{p.id}")])
     rows.append([("⏯ فعال/غیرفعال", f"adm:prodtoggle:{p.id}")])
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "adm:products"))
 
@@ -604,15 +607,21 @@ async def _show_settings_admin(update: Update, tg_id: int):
     maint = admin_service.get_setting("maintenance_mode", "false")
     auto = admin_service.get_setting("auto_renew", "false")
     ref = admin_service.get_setting("referral_enabled", "true")
+    _rw = admin_service.get_setting("referral_reward_percent", "5")
+    _dc = admin_service.get_setting("referral_discount_percent", "0")
     text = ("⚙️ تنظیمات سیستم\n\n"
             f"🔧 حالت تعمیرات: {await _fa_bool(maint)}\n"
             f"🔄 تمدید خودکار سراسری: {await _fa_bool(auto)}\n"
-            f"🎁 سیستم معرفی: {await _fa_bool(ref)}\n\n"
+            f"🎁 سیستم معرفی: {await _fa_bool(ref)}\n"
+            f"💰 پاداش معرف (از مبلغ پرداختی خریدار): {_rw}٪\n"
+            f"🏷 تخفیف خریدارِ دارای معرف: {_dc}٪\n\n"
             f"💳 کارت: {settings.card_number or '—'}\n👤 صاحب حساب: {settings.card_holder or '—'}")
     rows = [
         [("🔧 تعمیرات", "adm:settoggle:maintenance_mode")],
         [("🔄 تمدید خودکار", "adm:settoggle:auto_renew")],
         [("🎁 معرفی دوستان", "adm:settoggle:referral_enabled")],
+        [("💰 پاداش معرف (٪)", "adm:setcard:referral_reward_percent")],
+        [("🏷 تخفیف خریدار با معرف (٪)", "adm:setcard:referral_discount_percent")],
         [("💳 شماره کارت", "adm:setcard:card_number")],
         [("👤 صاحب حساب", "adm:setcard:card_holder")],
         [("📝 یادداشت پرداخت", "adm:setcard:card_note")],
@@ -722,6 +731,43 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if not await _deny(update, tg_id, "products"):
             admin_service.toggle_product(pid)
             await _show_product_detail(update, tg_id, pid)
+    elif route.startswith("prodprofiles:"):
+        pid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "products"):
+            return True
+        p = admin_service.get_product(pid)
+        if not p:
+            await safe_edit(q, "⚠️ محصول یافت نشد.", reply_markup=back_only("adm:products"))
+            return True
+        srv_ids = [int(x) for x in (p.server_ids or [])] or \
+            [sv.id for sv in admin_service.list_servers() if sv.is_active][:1]
+        names: list[str] = []
+        errs: list[str] = []
+        for _sid in srv_ids:
+            try:
+                for _n in await asyncio.to_thread(um.list_um_profiles, _sid):
+                    if _n not in names:
+                        names.append(_n)
+            except Exception as e:  # noqa: BLE001
+                errs.append(f"سرور {_sid}: {e}")
+        rows = []
+        for _n in names:
+            if len(_n.encode("utf-8")) <= 55:
+                rows.append([(f"🔗 {_n[:45]}", f"adm:prodprofset:{pid}:{_n}")])
+        rows.append([("✍️ ورود دستی نام پروفایل", f"adm:prodedit:{pid}:um_profile_name")])
+        rows.append([("🧹 حذف اتصال پروفایل (ساخت خودکار ربات)", f"adm:prodprofset:{pid}:")])
+        _txt = "📋 پروفایل‌های User Manager روی سرورهای مرتبط با محصول را انتخاب کنید:"
+        if errs:
+            _txt += "\n⚠️ " + "؛ ".join(errs)[:300]
+        if not names:
+            _txt += "\n(هیچ پروفایلی خوانده نشد؛ می‌توانید نام را دستی وارد کنید.)"
+        await safe_edit(q, _txt, reply_markup=menu(rows, f"adm:prod:{pid}"))
+    elif route.startswith("prodprofset:"):
+        _, _pid_s, _name = route.split(":", 2)
+        if await _deny(update, tg_id, "products"):
+            return True
+        admin_service.update_product_field(int(_pid_s), "um_profile_name", _name or "-")
+        await _show_product_detail(update, tg_id, int(_pid_s))
     elif route == "prodnew":
         if await _deny(update, tg_id, "products"):
             return True
@@ -1102,7 +1148,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if await _deny(update, tg_id, "settings"):
             return True
         set_state(context, "adm_set_card", field=field)
-        await safe_edit(q, "مقدار جدید را ارسال کنید:", reply_markup=back_only("adm:settings"))
+        _hint = " (درصد بین ۰ تا ۱۰۰)" if field.startswith("referral_") and field.endswith("_percent") else ""
+        await safe_edit(q, f"مقدار جدید را ارسال کنید{_hint}:", reply_markup=back_only("adm:settings"))
     elif route == "update":
         await _show_update_admin(update, tg_id)
     elif route == "updateNow":
@@ -1238,20 +1285,23 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE,
     sid = int(state.get("sid") or 0)
     filename = doc.file_name or ""
     if not filename.lower().endswith(".ovpn"):
-        await update.message.reply_text("⚠️ لطفاً فقط فایل با پسوند .ovpn ارسال کنید.")
+        await update.message.reply_text("⚠️ لطفاً فقط فایل با پسوند .ovpn ارسال کنید.",
+                                        reply_markup=back_only(f"adm:srv:{sid}"))
         return True
     if doc.file_size and doc.file_size > admin_service.OVPN_FILE_MAX_BYTES:
-        await update.message.reply_text("⚠️ حجم فایل بیش از حد مجاز است (حداکثر ۱ مگابایت).")
+        await update.message.reply_text("⚠️ حجم فایل بیش از حد مجاز است (حداکثر ۱ مگابایت).",
+                                        reply_markup=back_only(f"adm:srv:{sid}"))
         return True
     try:
         tg_file = await context.bot.get_file(doc.file_id)
         data = bytes(await tg_file.download_as_bytearray())
         admin_service.set_server_ovpn_file(sid, filename, data)
     except ValueError as e:
-        await update.message.reply_text(f"⚠️ {e}")
+        await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only(f"adm:srv:{sid}"))
         return True
     except Exception as e:  # noqa: BLE001
-        await update.message.reply_text(f"⚠️ دریافت فایل ناموفق بود: {e}")
+        await update.message.reply_text(f"⚠️ دریافت فایل ناموفق بود: {e}",
+                                        reply_markup=back_only(f"adm:srv:{sid}"))
         return True
     clear_state(context)
     await update.message.reply_text(
@@ -1312,7 +1362,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         clear_state(context)
         results = admin_service.search_users(text)
         if not results:
-            await update.message.reply_text("⚠️ کاربری با این مشخصات یافت نشد.")
+            await update.message.reply_text("⚠️ کاربری با این مشخصات یافت نشد.",
+                                            reply_markup=back_only("admin"))
             return True
         items = [(f"👤 {r['first_name'] or ''} {r['last_name'] or ''} "
                   f"(@{r['username'] or '—'} #{r['telegram_id']})",
@@ -1335,7 +1386,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if kind == "adm_user_wallet2":
         clear_state(context)
         wallet_svc.adjust(int(state["user_id"]), int(state["new_balance"]), text, tg_id)
-        await update.message.reply_text("✅ موجودی کیف پول با ثبت سند مالی اصلاح شد.")
+        await update.message.reply_text("✅ موجودی کیف پول با ثبت سند مالی اصلاح شد.",
+                                        reply_markup=back_only(f"adm:user:{int(state['user_id'])}"))
         return True
 
     if kind == "adm_send_user":
@@ -1344,9 +1396,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if card:
             try:
                 await context.bot.send_message(chat_id=card["telegram_id"], text=text)
-                await update.message.reply_text("✅ پیام اختصاصی ارسال شد.")
+                await update.message.reply_text("✅ پیام اختصاصی ارسال شد.",
+                                                reply_markup=back_only("admin"))
             except Exception as e:  # noqa: BLE001
-                await update.message.reply_text(f"⚠️ ارسال ناموفق بود: {e}")
+                await update.message.reply_text(f"⚠️ ارسال ناموفق بود: {e}",
+                                                reply_markup=back_only("admin"))
         return True
 
     if kind == "adm_acc_concurrent":
@@ -1356,18 +1410,20 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             n = _num(text, "تعداد اتصال همزمان")
             r = await asyncio.to_thread(set_account_concurrent, acc_id, n, tg_id)
         except (ValueError, MikroTikClientError) as e:
-            await update.message.reply_text(f"⚠️ {e}")
+            await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only(f"adm:acc:{acc_id}"))
             return True
         await update.message.reply_text(
             f"✅ اتصال همزمان اکانت {r['username']} روی {r['concurrent_limit']} تنظیم شد "
-            "و در MikroTik/User Manager اعمال گردید.")
+            "و در MikroTik/User Manager اعمال گردید.",
+            reply_markup=back_only(f"adm:acc:{acc_id}"))
         return True
 
     if kind == "adm_prod_edit":
         clear_state(context)
         ok, msg = admin_service.update_product_field(
             int(state["pid"]), state["field"], text)
-        await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg)
+        await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg,
+                                        reply_markup=back_only(f"adm:prod:{int(state['pid'])}"))
         return True
 
     if kind == "adm_prod_new":
@@ -1375,26 +1431,29 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if buf is None:
             return True
         try:
+            _prof = (buf.get("um_profile_name") or "").strip()
             data = {
                 "name": buf["name"], "price": _num(buf["price"], "قیمت"),
                 "duration_days": _num(buf["duration_days"], "مدت"),
                 "volume_bytes": int(_float(buf["volume_gb"], "حجم") * 1024**3),
-                "concurrent_connections": _num(buf["concurrent_connections"], "اتصال همزمان"),
-                "allowed_accounts": _num(buf["allowed_accounts"], "تعداد اکانت"),
-                "commission_rate": _float(buf["commission_rate"], "پورسانت"),
+                "um_profile_name": None if _prof in ("-", "") else _prof,
             }
             p = admin_service.create_product(data)
         except ValueError as e:
-            await update.message.reply_text(f"⚠️ {e}")
+            await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("adm:products"))
             return True
-        await update.message.reply_text(f"✅ محصول «{p.name}» ساخته شد (شناسه {p.id}).")
+        await update.message.reply_text(
+            f"✅ محصول «{p.name}» ساخته شد (شناسه {p.id})."
+            + (f"\n🔗 پروفایل MikroTik: {p.um_profile_name}" if p.um_profile_name else ""),
+            reply_markup=back_only(f"adm:prod:{p.id}"))
         return True
 
     if kind == "adm_srv_edit":
         clear_state(context)
         ok, msg = admin_service.update_server_field(
             int(state["sid"]), state["field"], text)
-        await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg)
+        await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg,
+                                        reply_markup=back_only(f"adm:srv:{int(state['sid'])}"))
         return True
 
     if kind == "adm_srv_new":
@@ -1425,11 +1484,12 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             }
             s = admin_service.create_server(data)
         except ValueError as e:
-            await update.message.reply_text(f"⚠️ {e}")
+            await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("adm:servers"))
             return True
         await update.message.reply_text(
             f"✅ سرور «{s.name}» ثبت شد.\n🌐 {s.host}:{s.effective_port} "
-            f"({'API-SSL' if s.use_ssl else 'API'})\nبرای تست اتصال از پنل سرورها اقدام کنید.")
+            f"({'API-SSL' if s.use_ssl else 'API'})\nبرای تست اتصال از پنل سرورها اقدام کنید.",
+            reply_markup=back_only(f"adm:srv:{s.id}"))
         return True
 
     if kind == "adm_seller_new":
@@ -1444,15 +1504,17 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 "full_name": buf["full_name"],
                 "commission_rate": _float(buf["commission_rate"], "پورسانت")})
         except ValueError as e:
-            await update.message.reply_text(f"⚠️ {e}")
+            await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("adm:sellers"))
             return True
-        await update.message.reply_text(f"✅ نماینده «{s.full_name}» ثبت شد.")
+        await update.message.reply_text(f"✅ نماینده «{s.full_name}» ثبت شد.",
+                                        reply_markup=back_only("adm:sellers"))
         return True
 
     if kind == "adm_seller_rate":
         clear_state(context)
         ok, msg = admin_service.update_seller_rate(int(state["sid"]), text)
-        await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg)
+        await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg,
+                                        reply_markup=back_only("adm:sellers"))
         return True
 
     if kind == "adm_coupon_new":
@@ -1466,9 +1528,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                                             _float(buf["percent"], "درصد تخفیف"),
                                             _num(buf["max_uses"], "سقف مصرف"))
         except ValueError as e:
-            await update.message.reply_text(f"⚠️ {e}")
+            await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("adm:coupons"))
             return True
-        await update.message.reply_text(f"✅ کد تخفیف «{c.code}» ساخته شد.")
+        await update.message.reply_text(f"✅ کد تخفیف «{c.code}» ساخته شد.",
+                                        reply_markup=back_only("adm:coupons"))
         return True
 
     if kind == "adm_ticket_reply":
@@ -1483,7 +1546,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                     text=f"🎫 پاسخ پشتیبانی برای تیکت {t['tracking_no']}:\n{text}")
             except Exception:  # noqa: BLE001
                 pass
-        await update.message.reply_text("✅ پاسخ ارسال شد.")
+        await update.message.reply_text("✅ پاسخ شما به تیکت ارسال شد.",
+                                        reply_markup=back_only("adm:tickets"))
         return True
 
     if kind == "adm_tut_new":
@@ -1535,15 +1599,15 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             admin_service.update_button(int(state["bid"]), label=buf["label"],
                                         sort=_num(buf["sort"], "ترتیب"))
         except ValueError as e:
-            await update.message.reply_text(f"⚠️ {e}")
+            await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("admin"))
             return True
-        await update.message.reply_text("✅ دکمه به‌روزرسانی شد.")
+        await update.message.reply_text("✅ دکمه به‌روزرسانی شد.", reply_markup=back_only("admin"))
         return True
 
     if kind == "adm_text_edit":
         clear_state(context)
         admin_service.set_message_text(state["key"], text)
-        await update.message.reply_text("✅ متن ربات به‌روزرسانی شد.")
+        await update.message.reply_text("✅ متن ربات به‌روزرسانی شد.", reply_markup=back_only("admin"))
         return True
 
     if kind == "adm_broadcast":
@@ -1562,7 +1626,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 await asyncio.sleep(0.3)
         admin_service.finish_notification(nid, sent, fail)
         await update.message.reply_text(
-            f"📣 پیام همگانی ارسال شد.\n✅ موفق: {sent}\n❌ ناموفق: {fail}")
+            f"📣 پیام همگانی ارسال شد.\n✅ موفق: {sent}\n❌ ناموفق: {fail}",
+            reply_markup=back_only("admin"))
         return True
 
     if kind == "adm_expense_new":
@@ -1577,19 +1642,33 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                                       "" if buf["note"].strip() == "-" else buf["note"],
                                       tg_id)
         except ValueError as e:
-            await update.message.reply_text(f"⚠️ {e}")
+            await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("admin"))
             return True
-        await update.message.reply_text("✅ هزینه ثبت شد.")
+        await update.message.reply_text("✅ هزینه ثبت شد.", reply_markup=back_only("admin"))
         return True
 
     if kind == "adm_set_card":
         clear_state(context)
         field = state["field"]
-        if field in ("card_number", "card_holder", "card_note"):
+        if field in ("referral_reward_percent", "referral_discount_percent"):
+            _raw = text.strip().replace(",", "").replace("٬", "").replace("٪", "").replace("%", "")
+            try:
+                _v = float(_raw)
+                if not (0 <= _v <= 100):
+                    raise ValueError
+            except ValueError:
+                await update.message.reply_text("⚠️ درصد باید عددی بین ۰ تا ۱۰۰ باشد.",
+                                                reply_markup=back_only("adm:settings"))
+                return True
+            admin_service.set_setting(field, f"{_v:g}")
+            await update.message.reply_text("✅ تنظیم معرف ذخیره شد و از خریدهای بعدی اعمال می‌شود.",
+                                            reply_markup=back_only("adm:settings"))
+        elif field in ("card_number", "card_holder", "card_note"):
             admin_service.set_setting(field, text.strip())
             await update.message.reply_text(
                 "✅ تنظیم ذخیره شد. توجه: اطلاعات کارت هنگام نمایش به کاربر از DB خوانده می‌شود؛ "
-                "در صورت استفاده از .env فایل را هم به‌روز نگه دارید.")
+                "در صورت استفاده از .env فایل را هم به‌روز نگه دارید.",
+                reply_markup=back_only("adm:settings"))
         return True
 
     return False

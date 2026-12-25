@@ -42,6 +42,21 @@ def _aware(dt: Optional[datetime]) -> Optional[datetime]:
     return dt
 
 
+def _bound_profile(product: Product) -> Optional[str]:
+    """نام پروفایل UM متصل به محصول (اگر مدیر وصل کرده باشد)."""
+    name = (getattr(product, "um_profile_name", None) or "").strip()
+    return name or None
+
+
+def _assert_bound_profile_exists(server_id: int, profile_name: str) -> None:
+    """بررسی وجود پروفایل متصل روی سرور؛ نبودنش خطای واضح می‌دهد (قبل از ساخت کاربر)."""
+    profiles = um.list_um_profiles(server_id)
+    if profiles and profile_name not in profiles:
+        raise MikroTikClientError(
+            f"پروفایل «{profile_name}» روی این سرور یافت نشد. "
+            "از پنل مدیریت ← محصولات ← پروفایل MikroTik را اصلاح کنید.")
+
+
 def _result(acc: UserAccount, server: MikroTikServer, password: str) -> dict:
     return {
         "account_id": acc.id,
@@ -106,10 +121,17 @@ def provision_order(order_id: int) -> dict:
 
         username = _gen_username()
         password = _gen_password()
-        profile = um.ensure_profile_and_limitation(
-            server.id, product.name, product.volume_bytes, f"{product.duration_days}d")
-        um.create_user(server.id, username, password, profile,
-                       product.concurrent_connections)
+        bound = _bound_profile(product)
+        if bound:
+            # محصول به پروفایل مشخص MikroTik وصل است: همان پروفایل فعال می‌شود
+            # و shared-users از خود MikroTik/پروفایل می‌آید (تحمیل نمی‌شود).
+            _assert_bound_profile_exists(server.id, bound)
+            um.create_user(server.id, username, password, bound, None)
+        else:
+            profile = um.ensure_profile_and_limitation(
+                server.id, product.name, product.volume_bytes, f"{product.duration_days}d")
+            um.create_user(server.id, username, password, profile,
+                           product.concurrent_connections)
 
         expiry = _now() + timedelta(days=product.duration_days)
         acc = UserAccount(
@@ -118,7 +140,7 @@ def provision_order(order_id: int) -> dict:
             server_id=server.id, product_id=product.id,
             status="active", expires_at=expiry,
             volume_limit_bytes=product.volume_bytes,
-            concurrent_limit=product.concurrent_connections,
+            concurrent_limit=product.concurrent_connections or 3,
             seller_id=order.seller_id, referrer_id=order.referrer_id,
             order_id=order.id,
         )
@@ -140,19 +162,26 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
     if not server or not acc:
         raise MikroTikClientError("اکانت یا سرور یافت نشد")
 
-    profile = um.ensure_profile_and_limitation(
-        server.id, product.name, product.volume_bytes, f"{product.duration_days}d")
-    um.renew_user(server.id, acc.username, profile, product.concurrent_connections)
-
+    bound = _bound_profile(product)
     now = _now()
-    exp = _aware(acc.expires_at)
-    base = exp if (exp and exp > now) else now
-    acc.expires_at = base + timedelta(days=product.duration_days)
+    if bound:
+        # تمدید با پروفایل متصل: انتساب قبلی حذف و همان پروفایل دوباره فعال می‌شود
+        # (validity پروفایل از همین لحظه شروع می‌شود)؛ پس انقضای دیتابیس هم از امروز است.
+        _assert_bound_profile_exists(server.id, bound)
+        um.renew_user(server.id, acc.username, bound, None)
+        acc.expires_at = now + timedelta(days=product.duration_days)
+    else:
+        profile = um.ensure_profile_and_limitation(
+            server.id, product.name, product.volume_bytes, f"{product.duration_days}d")
+        um.renew_user(server.id, acc.username, profile, product.concurrent_connections)
+        exp = _aware(acc.expires_at)
+        base = exp if (exp and exp > now) else now
+        acc.expires_at = base + timedelta(days=product.duration_days)
     acc.product_id = product.id
     acc.status = "active"
     acc.volume_limit_bytes = product.volume_bytes
     acc.volume_used_bytes = 0
-    acc.concurrent_limit = product.concurrent_connections
+    acc.concurrent_limit = product.concurrent_connections or 3
     if order.seller_id:
         acc.seller_id = order.seller_id
     db.add(AuditLog(

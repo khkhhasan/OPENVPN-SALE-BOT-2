@@ -112,28 +112,43 @@ def ensure_profile_and_limitation(
     return profile_name
 
 
+def list_um_profiles(server_id: int) -> list[str]:
+    """نام همه پروفایل‌های User Manager روی سرور (برای اتصال محصول به پروفایل)."""
+    names: list[str] = []
+    try:
+        with get_api(server_id) as api:
+            for row in list(api("/user-manager/profile/print")):
+                n = row.get("name")
+                if n is not None and str(n).strip():
+                    names.append(str(n).strip())
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(f"دریافت فهرست پروفایل‌های UM ناموفق بود: {e}") from e
+    return names
+
+
 def create_user(
     server_id: int,
     username: str,
     password: str,
     profile_name: str,
-    concurrent_connections: int = 3,
+    concurrent_connections: Optional[int] = 3,
     customer: str = "admin",
 ) -> str:
     """کاربر UM را می‌سازد، تعداد اتصال همزمان را ست می‌کند و پروفایل را فعال می‌کند.
 
     ابتدا فرم ROS7 (name=) و در صورت خطا فرم قدیمی (username=/customer=) امتحان می‌شود.
+    concurrent_connections=None یعنی shared-users دست نخورد و پیش‌فرض MikroTik/پروفایل اعمال شود.
     """
     with get_api(server_id) as api:
         if _find_um_user(api, username):
             raise MikroTikClientError(f"نام کاربری {username} روی سرور تکراری است")
         created = False
         last_exc: Optional[Exception] = None
+        _shared = {} if concurrent_connections is None else {
+            "shared-users": int(concurrent_connections)}
         attempts = (
-            {"name": username, "password": password,
-             "shared-users": int(concurrent_connections)},
-            {"username": username, "password": password, "customer": customer,
-             "shared-users": int(concurrent_connections)},
+            {"name": username, "password": password, **_shared},
+            {"username": username, "password": password, "customer": customer, **_shared},
         )
         for args in attempts:
             try:
@@ -180,7 +195,7 @@ def renew_user(
     server_id: int,
     username: str,
     profile_name: str,
-    concurrent_connections: int = 3,
+    concurrent_connections: Optional[int] = 3,
 ) -> None:
     """تمدید کاربر موجود: انتساب‌های پروفایل قبلی حذف و پروفایل جدید فعال می‌شود.
 
@@ -199,11 +214,10 @@ def renew_user(
             _exec(api, "/user-manager/user-profile/remove", **{".id": up[".id"]})
         # فعال‌سازی پروفایل جدید و تنظیم اتصال همزمان
         _activate_profile(api, username, profile_name)
-        _exec(api, "/user-manager/user/set", **{
-            ".id": uid,
-            "shared-users": int(concurrent_connections),
-            "disabled": "no",
-        })
+        _set_args = {".id": uid, "disabled": "no"}
+        if concurrent_connections is not None:
+            _set_args["shared-users"] = int(concurrent_connections)
+        _exec(api, "/user-manager/user/set", **_set_args)
 
 
 def delete_user(server_id: int, username: str) -> None:

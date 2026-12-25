@@ -27,44 +27,60 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 def _ensure_added_columns() -> None:
     """مهاجرت سبک خودکار برای ستون‌های اضافه‌شده در نسخه‌های جدید.
 
-    روی دیتابیس موجود (مثلاً نسخه 1.0 روی سرور کاربر) create_all ستون جدید
-    اضافه نمی‌کند؛ این تابع ستون‌های گمشده mikrotik_servers را با ALTER TABLE
+    روی دیتابیس موجود create_all ستون جدید اضافه نمی‌کند؛ این تابع ستون‌های
+    گمشده جدول‌های mikrotik_servers / products / users را با ALTER TABLE
     اضافه می‌کند تا آپدیت ربات بدون گام دستی انجام شود.
     """
     wanted_sqlite = {
-        "ovpn_file_name": "VARCHAR(255)",
-        "ovpn_file_data": "BLOB",
+        "mikrotik_servers": {
+            "ovpn_file_name": "VARCHAR(255)",
+            "ovpn_file_data": "BLOB",
+        },
+        "products": {
+            "um_profile_name": "VARCHAR(120)",
+        },
+        "users": {
+            "phone_number": "VARCHAR(32)",
+            "referral_prompted": "BOOLEAN",
+        },
     }
     wanted_pg = {
-        "ovpn_file_name": "VARCHAR(255)",
-        "ovpn_file_data": "BYTEA",
+        "mikrotik_servers": {
+            "ovpn_file_name": "VARCHAR(255)",
+            "ovpn_file_data": "BYTEA",
+        },
+        "products": {
+            "um_profile_name": "VARCHAR(120)",
+        },
+        "users": {
+            "phone_number": "VARCHAR(32)",
+            "referral_prompted": "BOOLEAN",
+        },
     }
     try:
         insp = inspect(engine)
-        if "mikrotik_servers" not in insp.get_table_names():
-            return
-        existing = {c["name"] for c in insp.get_columns("mikrotik_servers")}
-        if engine.dialect.name == "postgresql":
-            wanted = wanted_pg
-            stmts = [
-                f'ALTER TABLE mikrotik_servers ADD COLUMN IF NOT EXISTS "{n}" {t}'
-                for n, t in wanted.items() if n not in existing
-            ]
-        elif engine.dialect.name == "sqlite":
-            wanted = wanted_sqlite
-            stmts = [
-                f'ALTER TABLE mikrotik_servers ADD COLUMN "{n}" {t}'
-                for n, t in wanted.items() if n not in existing
-            ]
-        else:
-            return
+        tables = set(insp.get_table_names())
+        stmts = []
+        for table, cols in wanted_sqlite.items():
+            if table not in tables:
+                continue
+            existing = {c["name"] for c in insp.get_columns(table)}
+            if engine.dialect.name == "postgresql":
+                stmts += [
+                    f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS "{n}" {t}'
+                    for n, t in cols.items() if n not in existing
+                ]
+            elif engine.dialect.name == "sqlite":
+                stmts += [
+                    f'ALTER TABLE {table} ADD COLUMN "{n}" {t}'
+                    for n, t in cols.items() if n not in existing
+                ]
         if stmts:
             with engine.begin() as conn:
                 for stmt in stmts:
                     conn.execute(text(stmt))
     except Exception:  # noqa: BLE001 — مهاجرت نباید جلوی استارت ربات را بگیرد
         pass
-
 
 _ensure_added_columns()
 

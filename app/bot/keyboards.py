@@ -115,5 +115,14 @@ def confirm(amount: int = 0, ok: str = "x", back: str = "buy") -> InlineKeyboard
     ], back)
 
 
+def referral_prompt_keyboard() -> InlineKeyboardMarkup:
+    """سؤال «معرف داری؟» هنگام اولین ورود کاربر (نسخه 1.2)."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ بله، معرف دارم", callback_data="ref:yes")],
+        [InlineKeyboardButton("❌ نه، معرف ندارم", callback_data="ref:no")],
+        [InlineKeyboardButton("⏳ بعداً", callback_data="ref:later")],
+    ])
+
+
 def back_only(back: str) -> InlineKeyboardMarkup:
     return menu([], back)

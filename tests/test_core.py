@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.1.1 است", APP_VERSION == "1.1.1")
+check("نسخه ربات 1.2.0 است", APP_VERSION == "1.2.0")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.1.1" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.2.0" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,193 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.1.1" in str(_q.edit_message_text.call_args.args[0]))
+      "1.2.0" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
+
+
+print("== فاز ۴ (نسخه 1.2): پروفایل MikroTik محصول + معرف سراسری + تخفیف ==")
+from app.services import referral as referral_svc
+from app.bot.admin_handlers import PROD_NEW_STEPS, PROD_FIELD_FA
+
+_step_keys = [k for k, _ in PROD_NEW_STEPS]
+check("سؤالات اتصال همزمان/اکانت مجاز/پورسانت معرف از ساخت محصول حذف شدند",
+      "concurrent_connections" not in _step_keys and "allowed_accounts" not in _step_keys
+      and "commission_rate" not in _step_keys and "concurrent_connections" not in PROD_FIELD_FA
+      and "commission_rate" not in PROD_FIELD_FA)
+check("محصول به پروفایل MikroTik وصل می‌شود (مرحله و فیلد ویرایش)",
+      "um_profile_name" in _step_keys and "um_profile_name" in PROD_FIELD_FA)
+
+# تنظیمات سراسری معرف: پاداش ۱۰٪ + تخفیف خریدار ۱۰٪
+admin_service.set_setting("referral_reward_percent", "10")
+admin_service.set_setting("referral_discount_percent", "10")
+check("تنظیمات سراسری معرف خوانده می‌شود",
+      referral_svc.reward_percent() == 10.0 and referral_svc.discount_percent() == 10.0)
+o_ref = orders.create_order(u2_id, product_id, "wallet", server_id=server_id,
+                            idempotency_key="v12-refkey")
+check("خریدار دارای معرف تخفیف سراسری گرفت (۳۰۰هزار ← ۲۷۰هزار)", o_ref.amount == 270000)
+with SessionLocal() as db:
+    _comms = {c.type: c.amount for c in db.query(Commission).filter_by(order_id=o_ref.id).all()}
+    _snap = db.get(Order, o_ref.id).commission_snapshot or {}
+    check("پاداش معرف ۱۰٪ مبلغ پرداختی ثبت شد (۲۷هزار)", _comms.get("referrer") == 27000)
+    check("اسنپ‌شات معرف سراسری ذخیره شد",
+          _snap.get("referral_reward_percent") == 10.0 and _snap.get("referral_discount_amount") == 30000)
+o_noref = orders.create_order(u1_id, product_id, "wallet", server_id=server_id,
+                              idempotency_key="v12-noref")
+check("کاربر بدون معرف تخفیف نمی‌گیرد", o_noref.amount == 300000)
+
+# یافتن معرف با نام کاربری/شماره موبایل
+check("نرمال‌سازی شماره موبایل (+98 و ارقام فارسی)",
+      referral_svc.normalize_phone("+98 912 345 6789") == "9123456789"
+      and referral_svc.normalize_phone("۰۹۱۲۳۴۵۶۷۸۹") == "9123456789")
+with SessionLocal() as db:
+    _u3 = User(telegram_id=3003, first_name="Ref", username="SmokeRef", phone_number="09120001122")
+    db.add(_u3); db.commit(); _u3_id = _u3.id
+    _u4 = User(telegram_id=3004, first_name="Buyer4")
+    db.add(_u4); db.commit(); _u4_id = _u4.id
+_ref_by_name = referral_svc.find_referrer("@smokeref")
+_ref_by_phone = referral_svc.find_referrer("+989120001122")
+check("معرف با نام کاربری و با شماره موبایل پیدا می‌شود",
+      _ref_by_name is not None and _ref_by_name.id == _u3_id
+      and _ref_by_phone is not None and _ref_by_phone.id == _u3_id)
+check("کاربر نمی‌تواند خودش را معرف خودش کند",
+      referral_svc.find_referrer("@SmokeRef", exclude_user_id=_u3_id) is None)
+_ok_s, _m_s = referral_svc.set_referrer_by_identifier(_u4_id, "09120001122")
+check("ثبت معرف با شماره موبایل", _ok_s is True)
+_ok_s2, _ = referral_svc.set_referrer_by_identifier(_u4_id, "@SmokeRef")
+check("ثبت دوباره معرف رد می‌شود", _ok_s2 is False)
+
+# پروویژنینگ با پروفایل متصل به محصول
+_bound_state = {"profiles": ["VIP30", "OTHER"], "users": [], "assigned": [], "calls": []}
+class _BoundApi:
+    def __call__(self, path, **kw):
+        _bound_state["calls"].append((path, kw))
+        where = kw.get("where") or ()
+        if path == "/user-manager/profile/print":
+            for _n in _bound_state["profiles"]:
+                yield {"name": _n}
+        elif path == "/user-manager/user/print":
+            for _u in _bound_state["users"]:
+                if len(where) == 3 and str(_u.get(where[0])) != str(where[2]):
+                    continue
+                yield dict(_u)
+        elif path == "/user-manager/user/add":
+            _u = {"name": kw.get("name") or kw.get("username"),
+                  "shared-users": kw.get("shared-users"), ".id": "*77"}
+            _bound_state["users"].append(_u)
+            yield {".id": "*77"}
+        elif path == "/user-manager/user-profile/print":
+            for _a in _bound_state["assigned"]:
+                if len(where) == 3 and str(_a.get(where[0])) != str(where[2]):
+                    continue
+                yield dict(_a)
+        elif path == "/user-manager/user-profile/add":
+            _bound_state["assigned"].append(
+                {"user": kw.get("user"), "profile": kw.get("profile"), ".id": "*5"})
+            yield {}
+        elif path == "/user-manager/user-profile/remove":
+            yield {}
+        else:
+            yield {}
+@_cm
+def _bound_get_api(sid):
+    yield _BoundApi()
+um.get_api = _bound_get_api  # type: ignore
+check("فهرست پروفایل‌های UM خوانده می‌شود", um.list_um_profiles(server_id) == ["VIP30", "OTHER"])
+_bound_prod = admin_service.create_product({
+    "name": "بسته VIP", "price": 50000, "duration_days": 30, "volume_bytes": 0,
+    "um_profile_name": "VIP30"})
+_o_bound = orders.create_order(_u4_id, _bound_prod.id, "wallet", server_id=server_id,
+                               idempotency_key="v12-bound")
+_r_bound = provisioning.provision_order(_o_bound.id)
+_add_calls = [kw for pth, kw in _bound_state["calls"] if pth == "/user-manager/user-profile/add"]
+_prod_paths = [pth for pth, _ in _bound_state["calls"]]
+check("خرید محصول پروفایل‌دار: یوزر با همان پروفایل ساخته شد (بدون ساخت پروفایل خودکار)",
+      _r_bound["username"].startswith("vpn")
+      and any(kw.get("profile") == "VIP30" for kw in _add_calls)
+      and "/user-manager/profile/add" not in _prod_paths)
+check("با پروفایل متصل shared-users تحمیل نمی‌شود (پیش‌فرض MikroTik)",
+      all("shared-users" not in kw for pth, kw in _bound_state["calls"]
+          if pth == "/user-manager/user/add"))
+
+# پروفایل ناموجود روی سرور → خطای واضح قبل از ساخت کاربر
+_bound_state["profiles"] = ["OTHER"]
+_bound_state["calls"] = []
+_o_missing = orders.create_order(_u4_id, _bound_prod.id, "wallet", server_id=server_id,
+                                 fingerprint="missing-prof", idempotency_key="v12-missing")
+_missing_msg = ""
+try:
+    provisioning.provision_order(_o_missing.id)
+except Exception as e:  # noqa: BLE001
+    _missing_msg = str(e)
+check("پروفایل ناموجود روی سرور خطای واضح می‌دهد و کاربری ساخته نمی‌شود",
+      "یافت نشد" in _missing_msg and "/user-manager/user/add" not in [p for p, _ in _bound_state["calls"]])
+
+# تمدید با پروفایل متصل: حذف انتساب قبلی و فعال‌سازی دوباره همان پروفایل
+_bound_state["profiles"] = ["VIP30"]
+_bound_state["calls"] = []
+_o_renew_bound = orders.create_order(_u4_id, _bound_prod.id, "wallet", server_id=server_id,
+                                     account_id=_r_bound["account_id"],
+                                     idempotency_key="v12-bound-renew")
+provisioning.provision_order(_o_renew_bound.id)
+_ren_paths = [p for p, _ in _bound_state["calls"]]
+check("تمدید پروفایل‌دار: انتساب قبلی حذف و VIP30 دوباره فعال شد",
+      "/user-manager/user-profile/remove" in _ren_paths
+      and any(kw.get("profile") == "VIP30" for pth, kw in _bound_state["calls"]
+              if pth == "/user-manager/user-profile/add"))
+um.get_api = _orig_get_api  # type: ignore
+
+# دکمه‌های ناوبری نتیجه (بازگشت + شروع مجدد + پنل مدیریت فقط مدیر)
+def _nav_labels(markup):
+    return [b.text for row in markup.inline_keyboard for b in row]
+check("ناوبری نتیجه کاربر: بازگشت + شروع مجدد",
+      "🔙 بازگشت" in _nav_labels(result_nav("main")) and "🏠 شروع مجدد" in _nav_labels(result_nav("main")))
+check("ناوبری نتیجه مدیر: بازگشت + شروع مجدد + پنل مدیریت",
+      "🛠 پنل مدیریت" in _nav_labels(result_nav("adm:products", is_admin=True)))
+
+# هندلر پرسش معرف: /start اولین ورود → سؤال؛ «نه» → ثبت prompted؛ «بله» + شماره موبایل → معرف
+from app.bot import main as _main_h
+_tg_new = 3006
+with SessionLocal() as db:
+    db.query(User).filter_by(telegram_id=_tg_new).delete(); db.commit()
+_start_upd = _NS(
+    message=_NS(text="/start", reply_text=_AMock()),
+    callback_query=None,
+    effective_user=_NS(id=_tg_new, first_name="New", last_name="", username=None),
+    effective_chat=_NS(id=_tg_new))
+_start_ctx = _NS(user_data={"stale": 1}, bot=_AMock())
+_asyncio.run(_main_h.start(_start_upd, _start_ctx))
+_start_text = str(_start_upd.message.reply_text.call_args.args[0])
+_start_kb = _start_upd.message.reply_text.call_args.kwargs.get("reply_markup")
+check("/start اولین ورود سؤال «معرف داری؟» را نشان می‌دهد",
+      "معرف" in _start_text and _start_ctx.user_data.get("stale") is None
+      and _markup_cbs(_start_kb) == ["ref:yes", "ref:no", "ref:later"])
+
+_upd, _q = _fake_cb("ref:no", tg=_tg_new)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, "ref:no", _tg_new))
+with SessionLocal() as db:
+    _nu = db.query(User).filter_by(telegram_id=_tg_new).first()
+    check("پاسخ «نه» سؤال معرف ثبت و منوی اصلی نمایش داده شد",
+          _nu is not None and _nu.referral_prompted is True and _nu.referrer_id is None)
+
+with SessionLocal() as db:
+    _u5 = User(telegram_id=3005, first_name="Buyer5")
+    db.add(_u5); db.commit(); _u5_id = _u5.id
+_upd, _q = _fake_cb("ref:yes", tg=3005)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, "ref:yes", 3005))
+check("دکمه «بله، معرف دارم» حالت ورود معرف را فعال می‌کند",
+      (_ctx.user_data.get("state") or {}).get("kind") == "ref_ask")
+_txt_upd = _NS(effective_user=_NS(id=3005),
+               message=_NS(text="09120001122", reply_text=_AMock()))
+_asyncio.run(_usr_h.handle_text(_txt_upd, _ctx, _ctx.user_data["state"], "09120001122"))
+with SessionLocal() as db:
+    _u5db = db.get(User, _u5_id)
+    check("ورود شماره موبایل معرف، معرف را ثبت کرد",
+          _u5db.referrer_id == _u3_id and _u5db.referral_prompted is True)
+check("پیام موفقیت ثبت معرف دکمه‌های ناوبری دارد",
+      "✅" in str(_txt_upd.message.reply_text.call_args.args[0])
+      and bool(_txt_upd.message.reply_text.call_args.kwargs.get("reply_markup")))
+
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

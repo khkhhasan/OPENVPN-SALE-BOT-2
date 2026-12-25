@@ -57,7 +57,8 @@ def get_or_create_user(update: Update) -> User:
             user = User(
                 telegram_id=tg.id, first_name=tg.first_name,
                 last_name=tg.last_name, username=tg.username,
-                referrer_id=referrer_id)
+                referrer_id=referrer_id,
+                referral_prompted=referrer_id is not None)
             db.add(user)
             db.commit()
             db.refresh(user)

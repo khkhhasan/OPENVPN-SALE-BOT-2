@@ -74,6 +74,14 @@ def create_order(
 
         # تعیین فروشنده (اولویت: پارامتر صریح، سپس معرف)
         referrer_id = db.scalar(select(User.referrer_id).where(User.id == user_id))
+
+        # تخفیف معرف (سراسری از تنظیمات ربات — از نسخه 1.2)
+        from app.services import referral as referral_svc
+        ref_discount_pct = referral_svc.discount_percent() if referrer_id else 0.0
+        ref_discount = int(amount * ref_discount_pct / 100) if ref_discount_pct else 0
+        ref_discount = min(ref_discount, amount)
+        amount -= ref_discount
+        discount += ref_discount
         if seller_id is None and referrer_id:
             seller = db.scalar(select(Seller).where(
                 Seller.telegram_id == db.scalar(
@@ -82,11 +90,14 @@ def create_order(
             ))
             seller_id = seller.id if seller else None
 
-        # اسنپ‌شات پورسانت
+        # اسنپ‌شات پورسانت (پورسانت معرف سراسری است، نه روی محصول — نسخه 1.2)
         snapshot = {
-            "product_commission_rate": product.commission_rate,
+            "product_commission_rate": product.commission_rate,  # قدیمی، فقط برای سازگاری تاریخچه
             "seller_id": seller_id,
             "referrer_id": referrer_id,
+            "referral_reward_percent": referral_svc.reward_percent() if referrer_id else 0.0,
+            "referral_discount_percent": ref_discount_pct,
+            "referral_discount_amount": ref_discount,
             "original_price": product.price,
             "discount": discount,
             "coupon_code": coupon_code,
@@ -156,14 +167,15 @@ def _record_commissions(db, order: Order, product: Product) -> None:
                 amount=int(order.amount * rate / 100),
                 status="pending",
             ))
-    # پورسانت معرف (کاربر)
+    # پورسانت معرف (کاربر) — نرخ سراسری اسنپ‌شات‌شده در زمان سفارش (نسخه 1.2)
     referral_on = db.scalar(select(SystemSetting.value).where(
         SystemSetting.key == "referral_enabled"))
-    if referral_on != "false" and snap.get("referrer_id") and product.commission_rate > 0:
+    rate = float(snap.get("referral_reward_percent") or 0.0)
+    if referral_on != "false" and snap.get("referrer_id") and rate > 0:
         db.add(Commission(
             order_id=order.id, beneficiary_user_id=snap["referrer_id"],
-            type="referrer", rate=product.commission_rate,
-            amount=int(order.amount * product.commission_rate / 100),
+            type="referrer", rate=rate,
+            amount=int(order.amount * rate / 100),
             status="pending",
         ))
 

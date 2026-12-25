@@ -1,0 +1,143 @@
+"""سیستم معرف سراسری (از نسخه 1.2).
+
+- درصد پورسانت معرف و درصد تخفیف خریدار از تنظیمات سراسری ربات خوانده می‌شود
+  (کلیدهای referral_reward_percent / referral_discount_percent در SystemSetting)
+  و روی محصول دیگر پرسیده نمی‌شود.
+- کاربر هنگام اولین ورود با دکمه «معرف داری؟» پرسیده می‌شود؛ معرف با نام کاربری
+  تلگرام (با یا بدون @) یا شماره موبایل پیدا می‌شود.
+"""
+from __future__ import annotations
+from typing import Optional
+
+from sqlalchemy import func, select
+
+from app.database import SessionLocal
+from app.models import SystemSetting, User
+
+REWARD_KEY = "referral_reward_percent"
+DISCOUNT_KEY = "referral_discount_percent"
+ENABLED_KEY = "referral_enabled"
+
+
+def _setting(key: str, default: str) -> str:
+    with SessionLocal() as db:
+        v = db.scalar(select(SystemSetting.value).where(SystemSetting.key == key))
+        return default if v is None else v
+
+
+def referral_enabled() -> bool:
+    return _setting(ENABLED_KEY, "true") != "false"
+
+
+def reward_percent() -> float:
+    """درصد پاداش معرف از مبلغ پرداختی خریدار (سراسری)."""
+    if not referral_enabled():
+        return 0.0
+    try:
+        return max(0.0, min(100.0, float(_setting(REWARD_KEY, "5"))))
+    except (TypeError, ValueError):
+        return 5.0
+
+
+def discount_percent() -> float:
+    """درصد تخفیف خریدارِ دارای معرف (سراسری)."""
+    if not referral_enabled():
+        return 0.0
+    try:
+        return max(0.0, min(100.0, float(_setting(DISCOUNT_KEY, "0"))))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+_FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def normalize_phone(raw) -> str:
+    """نرمال‌سازی شماره موبایل ایران به ۱۰ رقم پایانی (بدون صفر ابتدایی)."""
+    s = str(raw or "").translate(_FA_DIGITS)
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if digits.startswith("98") and len(digits) > 10:
+        digits = digits[2:]
+    if digits.startswith("0"):
+        digits = digits[1:]
+    return digits[-10:] if len(digits) >= 10 else digits
+
+
+def canonical_phone(raw) -> Optional[str]:
+    """فرمت ذخیره‌سازی: 0XXXXXXXXXX — اگر ورودی معتبر نباشد None."""
+    core = normalize_phone(raw)
+    return f"0{core}" if len(core) == 10 else None
+
+
+def find_referrer(identifier, exclude_user_id: Optional[int] = None) -> Optional[User]:
+    """یافتن کاربر معرف با نام کاربری تلگرام یا شماره موبایل."""
+    ident = str(identifier or "").strip()
+    if not ident:
+        return None
+    with SessionLocal() as db:
+        # ۱) نام کاربری تلگرام (با یا بدون @، بی‌حساس به بزرگی/کوچکی)
+        uname = ident.lstrip("@").lower()
+        if uname:
+            u = db.scalar(select(User).where(
+                func.lower(User.username) == uname))
+            if u and u.id != exclude_user_id:
+                db.expunge(u)
+                return u
+        # ۲) شماره موبایل
+        core = normalize_phone(ident)
+        if len(core) == 10:
+            for u in db.scalars(select(User).where(User.phone_number.is_not(None))).all():
+                if u.id == exclude_user_id:
+                    continue
+                if normalize_phone(u.phone_number) == core:
+                    db.expunge(u)
+                    return u
+    return None
+
+
+def user_by_tg(tg_id: int) -> Optional[User]:
+    with SessionLocal() as db:
+        u = db.scalar(select(User).where(User.telegram_id == tg_id))
+        if u:
+            db.expunge(u)
+        return u
+
+
+def set_referrer_by_identifier(user_id: int, identifier) -> tuple[bool, str]:
+    """ثبت معرف کاربر با نام کاربری/شماره موبایل. خروجی: (موفق، پیام)."""
+    with SessionLocal() as db:
+        user = db.get(User, user_id)
+        if not user:
+            return False, "کاربر یافت نشد"
+        if user.referrer_id:
+            return False, "معرف شما قبلاً ثبت شده است"
+        ref = find_referrer(identifier, exclude_user_id=user_id)
+        if not ref:
+            return False, ("کاربری با این نام کاربری/شماره موبایل یافت نشد. "
+                           "دقت کنید معرف قبلاً شماره موبایلش را در ربات ثبت کرده باشد.")
+        user.referrer_id = ref.id
+        user.referral_prompted = True
+        db.commit()
+        name = ref.first_name or ref.username or str(ref.telegram_id)
+        return True, f"معرف شما ثبت شد: {name}"
+
+
+def mark_prompted(user_id: int) -> None:
+    with SessionLocal() as db:
+        user = db.get(User, user_id)
+        if user:
+            user.referral_prompted = True
+            db.commit()
+
+
+def set_own_phone(user_id: int, raw_phone) -> tuple[bool, str]:
+    canon = canonical_phone(raw_phone)
+    if not canon:
+        return False, "شماره موبایل معتبر نیست (مثلاً 09123456789)"
+    with SessionLocal() as db:
+        user = db.get(User, user_id)
+        if not user:
+            return False, "کاربر یافت نشد"
+        user.phone_number = canon
+        db.commit()
+        return True, f"شماره موبایل شما ذخیره شد: {canon}"
