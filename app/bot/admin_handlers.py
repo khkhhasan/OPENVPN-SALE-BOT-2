@@ -433,6 +433,7 @@ def _acc_admin_text(c: dict) -> str:
                  if _sup else "")
     return (f"👤 اکانت OpenVPN: {c['username']}\nمالک تلگرام: {owner}\n{_sup_line}"
             f"وضعیت: {status_fa(c['status'])}\nسرور: {c['server_name']}\n"
+            f"📅 شروع: {fmt_dt(c.get('created_at'))}\n"
             f"انقضا: {fmt_dt(c['expires_at'])}\n"
             f"مصرف: {fmt_bytes(c['volume_used_bytes'], '0 B')} از {fmt_bytes(c['volume_limit_bytes'])}\n"
             f"⬇️ دانلود: {fmt_bytes(c.get('download_used_bytes', 0), '0 B')} — "

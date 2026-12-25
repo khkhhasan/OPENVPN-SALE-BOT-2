@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.19 است", APP_VERSION == "1.3.19")
+check("نسخه ربات 1.3.20 است", APP_VERSION == "1.3.20")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.19" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.20" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.19" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.20" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1961,7 +1961,7 @@ _upd, _q = _fake_cb(f"acc:{_zu_id}", tg=888040)
 _asyncio.run(_usr_h._show_account_detail(_upd, 888040, _zu_id))
 _zu_detail = str(_q.edit_message_text.call_args.args[0])
 check("جزئیات اکانت کاربر: مصرف صفر «0 B از 30.0 GB» است نه نامحدود",
-      "مصرف: 0 B از 30.0 GB" in _zu_detail and "مصرف: نامحدود" not in _zu_detail)
+      "مجموع (دانلود+آپلود): 0 B از 30.0 GB" in _zu_detail and "مصرف: نامحدود" not in _zu_detail)
 _zu_admin = _adm_h._acc_admin_text(admin_service.get_account_card(_zu_id))
 check("صفحه اکانت مدیر: مصرف صفر «0 B از 30.0 GB» است نه نامحدود",
       "مصرف: 0 B از 30.0 GB" in _zu_admin and "مصرف: نامحدود" not in _zu_admin)
@@ -2002,5 +2002,40 @@ _asyncio.run(_usr_h.show_main(_upd, 888020))
 _now_main = str(_q.edit_message_text.call_args.args[0])
 check("پایین صفحه اول کنار تاریخ، ساعت ایران با ثانیه درج شده است",
       bool(_re.search(r"ساعت \d\d:\d\d:\d\d \(به وقت ایران\)", _now_main)))
+
+print("== جزئیات کامل اکانت کاربر هنگام انتخاب اکانت (نسخه 1.3.20) ==")
+with SessionLocal() as db:
+    db.add(User(telegram_id=888050, first_name="DetailFull"))
+    db.commit()
+    _df_uid = db.query(User).filter_by(telegram_id=888050).first().id
+    _df_exp = _dt.now(_tz.utc) + _td(days=30)
+    _df_acc = UserAccount(user_id=_df_uid, username="vpndetail1", password_encrypted="x",
+                          server_id=server_id, status="active",
+                          created_at=_dt(2026, 12, 20, 8, 30, 15, tzinfo=_tz.utc),
+                          expires_at=_df_exp,
+                          volume_limit_bytes=30 * _GIB, volume_used_bytes=3 * _GIB,
+                          download_used_bytes=2 * _GIB, upload_used_bytes=_GIB)
+    db.add(_df_acc); db.commit(); _df_id = _df_acc.id
+_upd, _q = _fake_cb(f"acc:{_df_id}", tg=888050)
+_asyncio.run(_usr_h._show_account_detail(_upd, 888050, _df_id))
+_df_detail = str(_q.edit_message_text.call_args.args[0])
+check("جزئیات اکانت: شروع و انقضا با تاریخ شمسی و ساعت ایران نمایش داده می‌شود",
+      "📅 شروع: 1405/09/29 12:00:15" in _df_detail
+      and f"📅 انقضا: {_common.fmt_dt(_df_exp)}" in _df_detail)
+check("جزئیات اکانت: دانلود، آپلود، مجموع، حجم باقی‌مانده و مدت باقی‌مانده نمایش داده می‌شود",
+      "⬇️ دانلود: 2.0 GB" in _df_detail and "⬆️ آپلود: 1.0 GB" in _df_detail
+      and "📊 مجموع (دانلود+آپلود): 3.0 GB از 30.0 GB" in _df_detail
+      and "📦 حجم باقی‌مانده: 27.0 GB" in _df_detail
+      and "⏳ مدت باقی‌مانده:" in _df_detail)
+_df_admin = _adm_h._acc_admin_text(admin_service.get_account_card(_df_id))
+check("صفحه اکانت مدیر هم تاریخ شروع را نشان می‌دهد",
+      "📅 شروع: 1405/09/29 12:00:15" in _df_admin)
+with SessionLocal() as db:
+    _unlim_id = db.query(UserAccount).filter_by(username="vpnmaintest").first().id
+_upd, _q = _fake_cb(f"acc:{_unlim_id}", tg=888020)
+_asyncio.run(_usr_h._show_account_detail(_upd, 888020, _unlim_id))
+_unlim_detail = str(_q.edit_message_text.call_args.args[0])
+check("اکانت نامحدود در جزئیات: مجموع «حجم نامحدود» و باقی‌مانده «نامحدود» است",
+      "(حجم نامحدود)" in _unlim_detail and "📦 حجم باقی‌مانده: نامحدود" in _unlim_detail)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

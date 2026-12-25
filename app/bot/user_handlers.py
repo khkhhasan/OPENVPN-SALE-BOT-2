@@ -370,11 +370,21 @@ async def _show_account_detail(update: Update, tg_id: int, acc_id: int):
         await safe_edit(update.callback_query, "⛔ این اکانت متعلق به شما نیست.",
                         reply_markup=back_only("accounts"))
         return
+    _dl = int(card.get("download_used_bytes") or 0)
+    _ul = int(card.get("upload_used_bytes") or 0)
+    _total = _dl + _ul or int(card.get("volume_used_bytes") or 0)
+    _limit = int(card.get("volume_limit_bytes") or 0)
     text = (f"👤 اکانت: {card['username']}\n"
             f"وضعیت: {status_fa(card['status'])}\n"
             f"سرور: {card['server_name']}\n"
-            f"انقضا: {fmt_dt(card['expires_at'])}\n"
-            f"مصرف: {fmt_bytes(card['volume_used_bytes'], '0 B')} از {fmt_bytes(card['volume_limit_bytes'])}\n"
+            f"📅 شروع: {fmt_dt(card.get('created_at'))}\n"
+            f"📅 انقضا: {fmt_dt(card['expires_at'])}\n"
+            f"⬇️ دانلود: {fmt_bytes(_dl, '0 B')}\n"
+            f"⬆️ آپلود: {fmt_bytes(_ul, '0 B')}\n"
+            f"📊 مجموع (دانلود+آپلود): {fmt_bytes(_total, '0 B')}"
+            + (f" از {fmt_bytes(_limit)}" if _limit else " (حجم نامحدود)") + "\n"
+            f"📦 حجم باقی‌مانده: {fmt_bytes(max(_limit - _total, 0), '0 B') if _limit else 'نامحدود'}\n"
+            f"⏳ مدت باقی‌مانده: {common._remaining_time_label(card['expires_at'])}\n"
             f"اتصال همزمان مجاز: {card['concurrent_limit']}\n"
             + ("نوع: اکانت اضافی\n" if card["is_extra"] else "")
             + ("نوع: اکانت تست\n" if card["is_test"] else "")
