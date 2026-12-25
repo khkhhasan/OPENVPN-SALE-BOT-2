@@ -204,12 +204,24 @@ def auto_renew_job():
             continue
 
 
+def repair_concurrent_job():
+    """اصلاح shared-users اکانت‌های قبلی روی MikroTik (همگام با دیتابیس؛ پیش‌فرض ۳)."""
+    try:
+        from app.services.provisioning import repair_concurrent_limits
+        repair_concurrent_limits()
+    except Exception:  # noqa: BLE001 - اجرای دوره‌ای بعدی دوباره امتحان می‌شود
+        pass
+
+
 def start_scheduler():
     """زمان‌بند پس‌زمینه (بدون وابستگی به ایونت‌لوپ ربات)."""
     sched = BackgroundScheduler()
     sched.add_job(check_expiry_job, IntervalTrigger(minutes=10), id="expiry")
     sched.add_job(sync_usage_job, IntervalTrigger(minutes=15), id="sync")
     sched.add_job(auto_renew_job, IntervalTrigger(hours=1), id="autorenew")
+    # اصلاح اکانت‌های قبلی: اجرای فوری هنگام استارت ربات + تکرار هر ۱۲ ساعت
+    sched.add_job(repair_concurrent_job, IntervalTrigger(hours=12),
+                  id="repair_concurrent", next_run_time=_now())
     h, m = (settings.backup_time.split(":") + ["0", "0"])[:2]
     sched.add_job(backup_job, CronTrigger(hour=int(h), minute=int(m)), id="backup")
     sched.start()

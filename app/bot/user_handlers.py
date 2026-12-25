@@ -436,7 +436,7 @@ def _create_test_account_sync(user_id: int) -> dict:
                 raise ValueError(
                     f"پروفایل تست «{_bound}» روی این سرور یافت نشد؛ "
                     "از پنل مدیریت ← اکانت تست رایگان آن را اصلاح کنید.")
-            um.create_user(server.id, username, password, _bound, None)
+            um.create_user(server.id, username, password, _bound, 1)
         else:
             _mb = int((cfg.volume_bytes or 0) / (1024 * 1024))
             profile = um.ensure_profile_and_limitation(

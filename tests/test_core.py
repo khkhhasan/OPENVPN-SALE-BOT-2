@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.20 است", APP_VERSION == "1.3.20")
+check("نسخه ربات 1.3.21 است", APP_VERSION == "1.3.21")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.20" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.21" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.20" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.21" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -617,9 +617,10 @@ check("خرید محصول پروفایل‌دار: یوزر با همان پر�
       _r_bound["username"].startswith("vpn")
       and any(kw.get("profile") == "VIP30" for kw in _add_calls)
       and "/user-manager/profile/add" not in _prod_paths)
-check("با پروفایل متصل shared-users تحمیل نمی‌شود (پیش‌فرض MikroTik)",
-      all("shared-users" not in kw for pth, kw in _bound_state["calls"]
-          if pth == "/user-manager/user/add"))
+check("با پروفایل متصل هم shared-users روی یوزر UM ست می‌شود (پیش‌فرض ۳)",
+      [kw.get("shared-users") for pth, kw in _bound_state["calls"]
+       if pth == "/user-manager/user/add"] == [3]
+      and _bound_state["users"] and _bound_state["users"][0]["shared-users"] == 3)
 
 # پروفایل ناموجود روی سرور → خطای واضح قبل از ساخت کاربر
 _bound_state["profiles"] = ["OTHER"]
@@ -645,7 +646,9 @@ _ren_paths = [p for p, _ in _bound_state["calls"]]
 check("تمدید پروفایل‌دار: انتساب قبلی حذف و VIP30 دوباره فعال شد",
       "/user-manager/user-profile/remove" in _ren_paths
       and any(kw.get("profile") == "VIP30" for pth, kw in _bound_state["calls"]
-              if pth == "/user-manager/user-profile/add"))
+              if pth == "/user-manager/user-profile/add")
+      and any(kw.get("shared-users") == 3 for pth, kw in _bound_state["calls"]
+              if pth == "/user-manager/user/set"))
 um.get_api = _orig_get_api  # type: ignore
 
 # دکمه‌های ناوبری نتیجه (بازگشت + شروع مجدد + پنل مدیریت فقط مدیر)
@@ -1114,7 +1117,7 @@ with SessionLocal() as db:
 _tres2 = _usr_h._create_test_account_sync(_tu2_id)
 check("تست با پروفایل انتخابی مدیر ساخته شد (بدون ساخت پروفایل خودکار)",
       len(_cap2.get("args") or ()) >= 5 and _cap2["args"][3] == "TESTPROF"
-      and _cap2["args"][4] is None and not _cap2.get("ensured"))
+      and _cap2["args"][4] == 1 and not _cap2.get("ensured"))
 _usr_h.um.list_um_profiles = lambda sid: ["OTHER"]  # type: ignore
 _missing_prof = ""
 with SessionLocal() as db:
@@ -2037,5 +2040,46 @@ _asyncio.run(_usr_h._show_account_detail(_upd, 888020, _unlim_id))
 _unlim_detail = str(_q.edit_message_text.call_args.args[0])
 check("اکانت نامحدود در جزئیات: مجموع «حجم نامحدود» و باقی‌مانده «نامحدود» است",
       "(حجم نامحدود)" in _unlim_detail and "📦 حجم باقی‌مانده: نامحدود" in _unlim_detail)
+
+print("== اصلاح shared-users اکانت‌های قبلی روی MikroTik (نسخه 1.3.21) ==")
+with SessionLocal() as db:
+    db.add(User(telegram_id=888060, first_name="RepairConc"))
+    db.commit()
+    _rc_uid = db.query(User).filter_by(telegram_id=888060).first().id
+    db.add_all([
+        UserAccount(user_id=_rc_uid, username="vpnrepair1", password_encrypted="x",
+                    server_id=server_id, status="active", concurrent_limit=3),
+        UserAccount(user_id=_rc_uid, username="vpnrepair2", password_encrypted="x",
+                    server_id=server_id, status="active", concurrent_limit=3),
+        UserAccount(user_id=_rc_uid, username="vpnrepair3", password_encrypted="x",
+                    server_id=server_id, status="active", concurrent_limit=0),
+    ])
+    db.commit()
+    _rc3_id = db.query(UserAccount).filter_by(username="vpnrepair3").first().id
+_rc_set_calls = []
+_orig_fetch_rc = provisioning.um.fetch_existing_users
+_orig_set_rc = provisioning.um.set_concurrent_limit
+provisioning.um.fetch_existing_users = lambda sid: ([
+    {"source": "user-manager", "username": "vpnrepair1", "shared_users": "1"},
+    {"source": "user-manager", "username": "vpnrepair2", "shared_users": "3"},
+    {"source": "user-manager", "username": "vpnrepair3", "shared_users": "1"},
+], [])
+provisioning.um.set_concurrent_limit = (
+    lambda sid, uname, n: _rc_set_calls.append((sid, uname, n)))
+_rc_result = provisioning.repair_concurrent_limits()
+provisioning.um.fetch_existing_users = _orig_fetch_rc
+provisioning.um.set_concurrent_limit = _orig_set_rc
+check("اصلاح اکانت قبلی: فقط یوزرهای با shared-users اشتباه روی ۳ ست می‌شوند",
+      sorted(_rc_set_calls) == [(server_id, "vpnrepair1", 3), (server_id, "vpnrepair3", 3)]
+      and _rc_result["fixed"] == 2)
+with SessionLocal() as db:
+    check("مقدار نامعتبر concurrent_limit دیتابیس هم به ۳ نرمال می‌شود",
+          db.get(UserAccount, _rc3_id).concurrent_limit == 3)
+with open(os.path.join(os.path.dirname(__file__), "..", "app", "scheduler", "jobs.py"),
+          encoding="utf-8") as _f:
+    _jobs_src2 = _f.read()
+check("اصلاح اکانت‌های قبلی هنگام استارت ربات به‌صورت خودکار اجرا می‌شود",
+      "def repair_concurrent_job" in _jobs_src2
+      and 'id="repair_concurrent"' in _jobs_src2 and "next_run_time=_now()" in _jobs_src2)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
