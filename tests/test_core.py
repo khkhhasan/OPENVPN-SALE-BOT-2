@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.8 است", APP_VERSION == "1.3.8")
+check("نسخه ربات 1.3.9 است", APP_VERSION == "1.3.9")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.8" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.9" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.8" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.9" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1413,5 +1413,63 @@ for _pn in ("محصول لیست پروفایل", "محصول پروفایل د�
     _pp = _prod_by_name(_pn)
     if _pp:
         admin_service.delete_product(_pp.id)
+
+print("== اکانت تست رایگان است و شماره کارت نمایش نمی‌دهد (نسخه 1.3.9) ==")
+def _outgoing_texts(_q):
+    _parts = []
+    for _call in (list(_q.edit_message_text.call_args_list)
+                  + list(_q.bot.send_message.call_args_list)
+                  + list(_q.bot.send_document.call_args_list)):
+        for _v in list(_call.args) + list(_call.kwargs.values()):
+            if isinstance(_v, bytes):
+                _parts.append(_v.decode("utf-8", errors="ignore"))
+            elif isinstance(_v, str):
+                _parts.append(_v)
+    return "\n".join(_parts)
+
+
+admin_service.set_setting("card_number", "6037-SENTINEL-CARD")
+admin_service.set_setting("card_holder", "SENTINEL-HOLDER")
+admin_service.set_setting("card_note", "SENTINEL-NOTE")
+admin_service.update_test_config("server_id", server_id)
+admin_service.update_test_config("um_profile_name", "-")
+admin_service.update_test_config("max_per_user", 1)
+admin_service.update_test_config("is_active", True)
+_orig_t_ens = _usr_h.um.ensure_profile_and_limitation
+_orig_t_cu = _usr_h.um.create_user
+_usr_h.um.ensure_profile_and_limitation = lambda *a, **k: "vpn-test-prof"  # type: ignore
+_usr_h.um.create_user = lambda *a, **k: a[1]  # type: ignore
+with SessionLocal() as db:
+    db.add(User(telegram_id=888010, first_name="TesterFree"))
+    db.add(User(telegram_id=888011, first_name="TesterInactive"))
+    db.commit()
+_upd, _q = _fake_cb("test", tg=888010)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, "test", 888010))
+_free_out = _outgoing_texts(_q)
+check("اکانت تست با پیام رایگان/بدون پرداخت و بدون شماره کارت تحویل داده می‌شود",
+      "اکانت تست رایگان فعال شد (بدون پرداخت)" in _free_out
+      and "SENTINEL-CARD" not in _free_out and "SENTINEL-HOLDER" not in _free_out
+      and "SENTINEL-NOTE" not in _free_out and "شماره کارت" not in _free_out)
+_upd, _q = _fake_cb("test", tg=888010)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, "test", 888010))
+_used_out = _outgoing_texts(_q)
+check("خطای استفاده مجدد از تست هم شماره کارت نمایش نمی‌دهد",
+      "قبلاً از اکانت تست استفاده کرده‌اید" in _used_out
+      and "نیازی به پرداخت نیست" in _used_out and "SENTINEL-CARD" not in _used_out)
+admin_service.update_test_config("is_active", False)
+_upd, _q = _fake_cb("test", tg=888011)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx, "test", 888011))
+_inactive_out = _outgoing_texts(_q)
+check("خطای غیرفعال بودن تست هم شماره کارت نمایش نمی‌دهد",
+      "اکانت تست در حال حاضر غیرفعال است" in _inactive_out
+      and "SENTINEL-CARD" not in _inactive_out and "شماره کارت" not in _inactive_out)
+_usr_h.um.ensure_profile_and_limitation = _orig_t_ens  # type: ignore
+_usr_h.um.create_user = _orig_t_cu  # type: ignore
+admin_service.set_setting("card_number", settings.card_number)
+admin_service.set_setting("card_holder", settings.card_holder)
+admin_service.set_setting("card_note", settings.card_note)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

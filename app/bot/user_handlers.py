@@ -446,10 +446,12 @@ async def _give_test(update: Update, tg_id: int):
     try:
         result = await asyncio.to_thread(_create_test_account_sync, uid)
     except (ValueError, MikroTikClientError) as e:
-        await safe_edit(update.callback_query, f"🚫 {e}", reply_markup=back_only("main"))
+        await safe_edit(update.callback_query,
+                        f"🚫 {e}\n🎁 اکانت تست رایگان است و نیازی به پرداخت نیست.",
+                        reply_markup=back_only("main"))
         return
     await safe_edit(update.callback_query,
-                    f"✅ اکانت تست فعال شد!\nنام کاربری: {result['username']}\n"
+                    f"🎁 اکانت تست رایگان فعال شد (بدون پرداخت)!\nنام کاربری: {result['username']}\n"
                     f"انقضا: {fmt_dt(result['expires_at'], False)}",
                     reply_markup=result_keyboard(tg_id, "main"))
     await update.callback_query.bot.send_message(
