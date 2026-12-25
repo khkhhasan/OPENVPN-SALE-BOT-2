@@ -52,6 +52,7 @@ SECTIONS = [
     ("📊 گزارش‌ها", "adm:reports", "reports"),
     ("🖥 مانیتورینگ", "adm:monitor", "monitoring"),
     ("⚙️ تنظیمات", "adm:settings", "settings"),
+    ("🧪 اکانت تست رایگان", "adm:testcfg", "settings"),
     ("🔄 آپدیت ربات", "adm:update", "settings"),
     ("💾 بکاپ", "adm:backup", "backup"),
     ("📤 خروجی Excel", "adm:exports", "reports"),
@@ -687,6 +688,29 @@ async def _show_settings_admin(update: Update, tg_id: int):
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "admin"))
 
 
+async def _show_test_config_admin(update: Update, tg_id: int):
+    if await _deny(update, tg_id, "settings"):
+        return
+    cfg = admin_service.get_test_config()
+    _mb = (cfg.volume_bytes or 0) / (1024 * 1024)
+    _vol = "نامحدود" if not cfg.volume_bytes else f"{_mb:g} مگابایت"
+    _srv = admin_service.get_server(cfg.server_id) if cfg.server_id else None
+    text = ("🧪 تنظیمات اکانت تست رایگان\n\n"
+            f"وضعیت: {'✅ فعال' if cfg.is_active else '⏸ غیرفعال'}\n"
+            f"⏱ مدت هر تست: {cfg.duration_hours} ساعت\n"
+            f"📶 حجم هر تست: {_vol}\n"
+            f"🔢 سقف استفاده هر کاربر: {cfg.max_per_user} بار\n"
+            f"🖥 سرور تست: {_srv.name if _srv else '— تنظیم نشده —'}")
+    rows = [
+        [("⏱ مدت تست (ساعت)", "adm:testcfg_hours")],
+        [("📶 حجم تست (مگابایت)", "adm:testcfg_volume")],
+        [("🔢 سقف استفاده هر کاربر", "adm:testcfg_max")],
+        [("🖥 سرور تست", "adm:testcfgsrvpick")],
+        [("⏯ فعال/غیرفعال کردن تست رایگان", "adm:testcfgtoggle")],
+    ]
+    await safe_edit(update.callback_query, text, reply_markup=menu(rows, "admin"))
+
+
 async def _show_backup_admin(update: Update, tg_id: int):
     if await _deny(update, tg_id, "backup"):
         return
@@ -1238,6 +1262,46 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if field == "channel_url":
             _hint = "\n(لینک کامل مثل https://t.me/... یا @نام_کانال؛ برای حذف نمایش دکمه «-» بفرستید)"
         await safe_edit(q, f"مقدار جدید را ارسال کنید{_hint}:", reply_markup=back_only("adm:settings"))
+    elif route.startswith("testcfgsrv:"):
+        if await _deny(update, tg_id, "settings"):
+            return True
+        _sid = int(route.split(":")[1])
+        admin_service.update_test_config("server_id", _sid or None)
+        await _show_test_config_admin(update, tg_id)
+    elif route == "testcfgsrvpick":
+        if await _deny(update, tg_id, "settings"):
+            return True
+        _rows = [[(f"🖥 {sv.name} ({sv.host})", f"adm:testcfgsrv:{sv.id}")]
+                 for sv in admin_service.list_servers()]
+        _rows.append([("🚫 بدون سرور (حذف انتخاب)", "adm:testcfgsrv:0")])
+        await safe_edit(q, "🖥 سرور ساخت اکانت تست را انتخاب کنید:",
+                        reply_markup=menu(_rows, "adm:testcfg"))
+    elif route == "testcfg":
+        await _show_test_config_admin(update, tg_id)
+    elif route == "testcfg_hours":
+        if await _deny(update, tg_id, "settings"):
+            return True
+        set_state(context, "adm_test_hours")
+        await safe_edit(q, "⏱ مدت اکانت تست را به ساعت ارسال کنید (مثلاً 2):",
+                        reply_markup=back_only("adm:testcfg"))
+    elif route == "testcfg_volume":
+        if await _deny(update, tg_id, "settings"):
+            return True
+        set_state(context, "adm_test_volume")
+        await safe_edit(q, "📶 حجم اکانت تست را به مگابایت ارسال کنید (مثلاً 500؛ 0 = نامحدود):",
+                        reply_markup=back_only("adm:testcfg"))
+    elif route == "testcfg_max":
+        if await _deny(update, tg_id, "settings"):
+            return True
+        set_state(context, "adm_test_max")
+        await safe_edit(q, "🔢 هر کاربر چند بار می‌تواند اکانت تست بگیرد؟:",
+                        reply_markup=back_only("adm:testcfg"))
+    elif route == "testcfgtoggle":
+        if await _deny(update, tg_id, "settings"):
+            return True
+        _cfg = admin_service.get_test_config()
+        admin_service.update_test_config("is_active", not _cfg.is_active)
+        await _show_test_config_admin(update, tg_id)
     elif route == "setovpn":
         if await _deny(update, tg_id, "settings"):
             return True
@@ -1796,6 +1860,22 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("admin"))
             return True
         await update.message.reply_text("✅ هزینه ثبت شد.", reply_markup=back_only("admin"))
+        return True
+
+    if kind in ("adm_test_hours", "adm_test_volume", "adm_test_max"):
+        clear_state(context)
+        _field = {"adm_test_hours": "duration_hours", "adm_test_volume": "volume_mb",
+                  "adm_test_max": "max_per_user"}[kind]
+        _label = {"duration_hours": "مدت تست (ساعت)", "volume_mb": "حجم تست (مگابایت)",
+                  "max_per_user": "سقف استفاده هر کاربر"}[_field]
+        try:
+            _v = _num(text, _label)
+            admin_service.update_test_config(_field, _v)
+        except ValueError as e:
+            await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("adm:testcfg"))
+            return True
+        await update.message.reply_text(f"✅ {_label} ذخیره شد.",
+                                        reply_markup=back_only("adm:testcfg"))
         return True
 
     if kind == "adm_set_card":

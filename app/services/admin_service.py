@@ -552,6 +552,62 @@ def list_users(page: int = 1, per_page: int = 10) -> dict:
                 "pages": max(1, (total + per_page - 1) // per_page)}
 
 
+def get_test_config() -> TestAccountConfig:
+    """تنظیمات اکانت تست رایگان (اگر نبود، با پیش‌فرض ساخته می‌شود)."""
+    with SessionLocal() as db:
+        cfg = db.scalar(select(TestAccountConfig).order_by(TestAccountConfig.id))
+        if not cfg:
+            cfg = TestAccountConfig(volume_bytes=500 * 1024 * 1024, duration_hours=1,
+                                    max_per_user=1, is_active=False)
+            db.add(cfg)
+            db.commit()
+            db.refresh(cfg)
+        db.expunge(cfg)
+        return cfg
+
+
+def update_test_config(field: str, value) -> TestAccountConfig:
+    """ویرایش تنظیمات تست از پنل مدیریت.
+
+    fieldها: duration_hours (ساعت)، volume_mb (مگابایت؛ ۰=نامحدود)،
+    max_per_user (سقف استفاده هر کاربر)، server_id، is_active
+    """
+    with SessionLocal() as db:
+        cfg = db.scalar(select(TestAccountConfig).order_by(TestAccountConfig.id))
+        if not cfg:
+            cfg = TestAccountConfig(volume_bytes=500 * 1024 * 1024, duration_hours=1,
+                                    max_per_user=1, is_active=False)
+            db.add(cfg)
+            db.flush()
+        if field == "duration_hours":
+            h = int(value)
+            if h < 1 or h > 8760:
+                raise ValueError("مدت تست باید بین ۱ تا ۸۷۶۰ ساعت باشد")
+            cfg.duration_hours = h
+        elif field == "volume_mb":
+            mb = int(value)
+            if mb < 0 or mb > 102400:
+                raise ValueError("حجم تست باید بین ۰ تا ۱۰۲۴۰۰ مگابایت باشد (۰ = نامحدود)")
+            cfg.volume_bytes = mb * 1024 * 1024
+        elif field == "max_per_user":
+            n = int(value)
+            if n < 1 or n > 100:
+                raise ValueError("سقف استفاده هر کاربر باید بین ۱ تا ۱۰۰ باشد")
+            cfg.max_per_user = n
+        elif field == "server_id":
+            cfg.server_id = int(value) if value else None
+            if cfg.server_id and not db.get(MikroTikServer, cfg.server_id):
+                raise ValueError("سرور انتخاب‌شده یافت نشد")
+        elif field == "is_active":
+            cfg.is_active = bool(value)
+        else:
+            raise ValueError("فیلد ناشناخته است")
+        db.commit()
+        db.refresh(cfg)
+        db.expunge(cfg)
+        return cfg
+
+
 def get_user_card(user_id: int) -> Optional[dict]:
     with SessionLocal() as db:
         u = db.get(User, user_id)

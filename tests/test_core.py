@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.1 است", APP_VERSION == "1.3.1")
+check("نسخه ربات 1.3.2 است", APP_VERSION == "1.3.2")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.1" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.2" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -511,7 +511,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.1" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.2" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1012,5 +1012,75 @@ _asyncio.run(_adm_h.handle_text(_txt_upd, _ctx, _ctx.user_data["state"], "رضا
 _rs_kb = _txt_upd.message.reply_text.call_args.kwargs.get("reply_markup")
 check("نتیجه جستجو به‌صورت دکمه قابل انتخاب است",
       f"adm:user:{_su_id}" in _markup_cbs(_rs_kb))
+
+
+print("== تنظیم مدت/حجم اکانت تست از پنل مدیریت (نسخه 1.3.2) ==")
+_tc = admin_service.get_test_config()
+check("تنظیمات تست پیش‌فرض دارد (حجم مگابایتی/مدت ساعتی)",
+      _tc.duration_hours >= 1 and _tc.volume_bytes == 500 * 1024 * 1024)
+admin_service.update_test_config("duration_hours", 5)
+admin_service.update_test_config("volume_mb", 250)
+_tc = admin_service.get_test_config()
+check("تغییر مدت به ساعت و حجم به مگابایت از سرویس اعمال شد",
+      _tc.duration_hours == 5 and _tc.volume_bytes == 250 * 1024 * 1024)
+_bad_h = ""
+try:
+    admin_service.update_test_config("duration_hours", 0)
+except ValueError as e:
+    _bad_h = str(e)
+check("مدت صفر رد می‌شود", "ساعت" in _bad_h and admin_service.get_test_config().duration_hours == 5)
+_upd, _q = _fake_cb("adm:testcfg", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:testcfg", 111))
+_cfg_kb = _q.edit_message_text.call_args.kwargs.get("reply_markup")
+_cfg_cbs = _markup_cbs(_cfg_kb)
+_cfg_text = str(_q.edit_message_text.call_args.args[0])
+check("پنل تنظیمات تست مدت/حجم/سرور را نشان می‌دهد",
+      "ساعت" in _cfg_text and "مگابایت" in _cfg_text
+      and "adm:testcfg_hours" in _cfg_cbs and "adm:testcfg_volume" in _cfg_cbs
+      and "adm:testcfgsrvpick" in _cfg_cbs)
+_upd, _q = _fake_cb("adm:testcfg_hours", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:testcfg_hours", 111))
+_txt_upd = _NS(effective_user=_NS(id=111), message=_NS(text="3", reply_text=_AMock()))
+_asyncio.run(_adm_h.handle_text(_txt_upd, _ctx, _ctx.user_data["state"], "3"))
+check("مدیر مدت تست را به ساعت از پنل تنظیم کرد",
+      admin_service.get_test_config().duration_hours == 3
+      and "✅" in str(_txt_upd.message.reply_text.call_args.args[0]))
+_upd, _q = _fake_cb("adm:testcfgsrvpick", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:testcfgsrvpick", 111))
+_srv_kb = _q.edit_message_text.call_args.kwargs.get("reply_markup")
+check("انتخاب سرور تست از لیست سرورها نمایش داده می‌شود",
+      f"adm:testcfgsrv:{server_id}" in _markup_cbs(_srv_kb))
+_upd, _q = _fake_cb(f"adm:testcfgsrv:{server_id}", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, f"adm:testcfgsrv:{server_id}", 111))
+check("سرور تست تنظیم شد", admin_service.get_test_config().server_id == server_id)
+
+admin_service.update_test_config("is_active", True)
+admin_service.update_test_config("volume_mb", 100)
+_cap = {}
+_orig_ens = _usr_h.um.ensure_profile_and_limitation
+_orig_cu = _usr_h.um.create_user
+def _cap_ens(sid, pname, vol, validity="30d", rate_limit_mb=0):
+    _cap["pname"] = pname; _cap["vol"] = vol; _cap["validity"] = validity
+    return "vpn-test-prof"
+_usr_h.um.ensure_profile_and_limitation = _cap_ens  # type: ignore
+_usr_h.um.create_user = lambda *a, **k: a[1]  # type: ignore
+with SessionLocal() as db:
+    _tu = User(telegram_id=888001, first_name="Tester")
+    db.add(_tu); db.commit(); _tu_id = _tu.id
+_before = _dt.now(_tz.utc)
+_tres = _usr_h._create_test_account_sync(_tu_id)
+_after = _dt.now(_tz.utc)
+_usr_h.um.ensure_profile_and_limitation = _orig_ens  # type: ignore
+_usr_h.um.create_user = _orig_cu  # type: ignore
+from datetime import timedelta as _td
+check("اکانت تست با مدت/حجم تنظیم‌شده ساخته شد",
+      _cap.get("validity") == "3h" and _cap.get("vol") == 100 * 1024 * 1024
+      and "test-3h-100mb" in _cap.get("pname", "")
+      and _before + _td(hours=3) - _td(seconds=5) <= _tres["expires_at"] <= _after + _td(hours=3, seconds=5))
+admin_service.update_test_config("is_active", False)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

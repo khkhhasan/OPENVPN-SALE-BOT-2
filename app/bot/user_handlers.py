@@ -392,8 +392,10 @@ def _create_test_account_sync(user_id: int) -> dict:
         if not server:
             raise ValueError("سرور تست تنظیم نشده است.")
         username, password = gen_username(), gen_password()
+        _mb = int((cfg.volume_bytes or 0) / (1024 * 1024))
         profile = um.ensure_profile_and_limitation(
-            server.id, "test", cfg.volume_bytes, f"{cfg.duration_hours}h")
+            server.id, f"test-{cfg.duration_hours}h-{_mb}mb",
+            cfg.volume_bytes, f"{cfg.duration_hours}h")
         um.create_user(server.id, username, password, profile, 1)
         expiry = datetime.now(timezone.utc) + timedelta(hours=cfg.duration_hours)
         acc = UserAccount(
