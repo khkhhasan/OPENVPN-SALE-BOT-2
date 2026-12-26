@@ -127,7 +127,7 @@ async def _show_admin_home(update: Update, tg_id: int):
                     reply_markup=list_keyboard(items, "main", cols=2))
 
 
-async def _show_pending_receipts(update: Update, tg_id: int):
+async def _show_pending_receipts(update: Update, tg_id: int, notice: str | None = None):
     if await _deny(update, tg_id, "receipts"):
         return
     admin_service.backfill_support_admins()
@@ -155,12 +155,14 @@ async def _show_pending_receipts(update: Update, tg_id: int):
                          (f"❌ رد #{r.id}", f"receipt:{r.id}:r")])
             if len(rows) >= 20:
                 break
+    _prefix = f"{notice}\n\n" if notice else ""
     if not rows:
-        await safe_edit(update.callback_query, "✅ رسید در انتظار بررسی وجود ندارد.",
+        await safe_edit(update.callback_query,
+                        _prefix + "✅ رسید در انتظار بررسی وجود ندارد.",
                         reply_markup=back_only("admin"))
         return
     await safe_edit(update.callback_query,
-                    "🧾 رسیدهای در انتظار:\n\n" + "\n".join(lines),
+                    _prefix + "🧾 رسیدهای در انتظار:\n\n" + "\n".join(lines),
                     reply_markup=menu(rows, "admin"))
 
 
@@ -245,8 +247,7 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
     with SessionLocal() as db:
         pr = db.get(PaymentReceipt, receipt_id)
         if not pr or pr.status != "pending":
-            await safe_edit(q, "این رسید قبلاً بررسی شده است.",
-                            reply_markup=back_only("admin"))
+            await _show_pending_receipts(update, tg_id, notice="این رسید قبلاً بررسی شده است.")
             return
         order = db.get(Order, pr.order_id)
         user = db.get(User, pr.user_id)
@@ -256,8 +257,8 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
         # با تأیید فروش، کاربر و پشتیبان فروش او در mark_paid ثبت می‌شوند.
         _scope = _support_scope_id(tg_id)
         if _scope is not None and user.support_admin_id not in (None, _scope):
-            await safe_edit(q, "⛔ این کاربر متعلق به پشتیبان فروش دیگری است.",
-                            reply_markup=back_only("admin"))
+            await _show_pending_receipts(
+                update, tg_id, notice="⛔ این کاربر متعلق به پشتیبان فروش دیگری است.")
             return
         user_tg, user_id, order_id, amount = (
             user.telegram_id, user.id, order.id, order.amount)
@@ -272,12 +273,15 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
             pr.note = "رسید نامعتبر تشخیص داده شد."
             order.status = "rejected"
             db.commit()
-            await safe_edit(q, f"❌ رسید #{receipt_id} رد شد.",
-                            reply_markup=back_only("admin"))
-            await context.bot.send_message(
-                chat_id=user_tg,
-                text="❌ رسید شما تأیید نشد. در صورت واریز، با پشتیبانی در تماس باشید.",
-                reply_markup=common.result_keyboard(user_tg, "main"))
+            try:
+                await context.bot.send_message(
+                    chat_id=user_tg,
+                    text="❌ رسید شما تأیید نشد. در صورت واریز، با پشتیبانی در تماس باشید.",
+                    reply_markup=common.result_keyboard(user_tg, "main"))
+            except Exception:  # noqa: BLE001 — اطلاع کاربر نباید مدیر را از لیست رسیدها بیرون کند
+                pass
+            await _show_pending_receipts(
+                update, tg_id, notice=f"❌ رسید #{receipt_id} رد شد.")
             return
 
     if is_charge:
@@ -290,19 +294,23 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 pr.status = "approved"
                 pr.reviewed_by = reviewer_id
                 db.commit()
-        await safe_edit(q, f"✅ رسید #{receipt_id} تأیید شد و کیف پول شارژ شد.",
-                        reply_markup=back_only("admin"))
-        await context.bot.send_message(
-            chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.",
-            reply_markup=common.result_keyboard(user_tg, "wallet"))
+        try:
+            await context.bot.send_message(
+                chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.",
+                reply_markup=common.result_keyboard(user_tg, "wallet"))
+        except Exception:  # noqa: BLE001
+            pass
+        await _show_pending_receipts(
+            update, tg_id, notice=f"✅ رسید #{receipt_id} تأیید شد و کیف پول شارژ شد.")
         return
 
     # سفارش محصول: ابتدا پروویژنینگ (بدون پرداخت پورسانت/شارژ در صورت خطای سرور)
     try:
         result = await asyncio.to_thread(provision_order, order_id)
     except MikroTikClientError as e:
-        await safe_edit(q, f"⚠️ پروویژنینگ روی MikroTik ناموفق بود، رسید همچنان در انتظار است:\n{e}",
-                        reply_markup=back_only("admin"))
+        await _show_pending_receipts(
+            update, tg_id,
+            notice=f"⚠️ پروویژنینگ روی MikroTik ناموفق بود، رسید همچنان در انتظار است:\n{e}")
         return
     if not already_credited:
         wallet_svc.credit(user_id, amount, "receipt", receipt_id)
@@ -314,15 +322,18 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
             pr.reviewed_by = reviewer_id
             db.commit()
     expiry = fmt_dt(result["expires_at"])
-    await safe_edit(q, f"✅ رسید #{receipt_id} تأیید و سرویس فعال شد.\n"
-                    f"نام کاربری: {result['username']}\n🔑 رمز عبور: {result['password']}\nانقضا: {expiry}",
-                    reply_markup=back_only("admin"))
     # به‌محض تأیید مدیر: پیام «پرداخت تأیید شد» + یوزر/پسورد جدا (قابل کپی) + فایل کانفیگ
     # برای کاربر فرستاده می‌شود؛ خطای ارسال هرکدام مانع بقیه نمی‌شود.
     await common.deliver_account(
         context.bot, user_tg, result,
         intro_text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry),
         with_credentials=not common.credentials_locked(result))
+    # مدیر در همان صفحه رسیدها می‌ماند تا رسیدهای بعدی را پشت سر هم بررسی کند؛
+    # نتیجه این رسید بالای لیست به‌روز شده نمایش داده می‌شود.
+    await _show_pending_receipts(
+        update, tg_id,
+        notice=(f"✅ رسید #{receipt_id} تأیید و سرویس فعال شد.\n"
+                f"نام کاربری: {result['username']}\n🔑 رمز عبور: {result['password']}\nانقضا: {expiry}"))
 
 
 # ---------------------------------------------------------------------------

@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.28 است", APP_VERSION == "1.3.28")
+check("نسخه ربات 1.3.29 است", APP_VERSION == "1.3.29")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.28" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.29" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.28" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.29" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2416,6 +2416,36 @@ _copy_call = _ctx_copy.bot.send_message.call_args
 check("fallback دکمه کپی، شماره را در پیام قابل‌کپی HTML می‌فرستد",
       _copy_call is not None and _copy_call.kwargs.get("parse_mode") == "HTML"
       and f"<code>{_card_no}</code>" in str(_copy_call.kwargs.get("text", "")))
+
+print("== ماندن مدیر در صفحه رسیدها بعد از قبول/رد هر رسید (نسخه 1.3.29) ==")
+with SessionLocal() as db:
+    db.add(User(telegram_id=888080, first_name="ReceiptStay"))
+    db.commit()
+    _stay_uid = db.query(User).filter_by(telegram_id=888080).first().id
+_stay_rcpts = []
+for _amt in (60000, 70000):
+    _so = orders.create_wallet_charge_order(_stay_uid, _amt)
+    with SessionLocal() as db:
+        db.add(_PR(order_id=_so.id, user_id=_stay_uid,
+                   photo_file_id="PH-STAY", status="pending"))
+        db.commit()
+        _stay_rcpts.append(db.query(_PR).filter_by(order_id=_so.id).first().id)
+_upd, _q = _fake_cb(f"receipt:{_stay_rcpts[0]}:a", tg=111)
+_ctx_stay = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h._review_receipt(_upd, _ctx_stay, _stay_rcpts[0], "a", 111))
+_stay_text = str(_q.edit_message_text.call_args.args[0])
+_stay_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs.get("reply_markup"))
+check("بعد از تأیید یک رسید، مدیر در صفحه رسیدها می‌ماند و رسید بعدی همان‌جاست",
+      "کیف پول شارژ شد" in _stay_text
+      and f"receipt:{_stay_rcpts[1]}:a" in _stay_cbs
+      and f"receipt:{_stay_rcpts[0]}:a" not in _stay_cbs)
+_upd, _q = _fake_cb(f"receipt:{_stay_rcpts[1]}:r", tg=111)
+_ctx_stay2 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h._review_receipt(_upd, _ctx_stay2, _stay_rcpts[1], "r", 111))
+_stay_text2 = str(_q.edit_message_text.call_args.args[0])
+_stay_cbs2 = _markup_cbs(_q.edit_message_text.call_args.kwargs.get("reply_markup"))
+check("بعد از رد رسید هم در همان صفحه می‌ماند و رسید ردشده از لیست حذف شده است",
+      "رد شد" in _stay_text2 and f"receipt:{_stay_rcpts[1]}:r" not in _stay_cbs2)
 
 print("== مهاجرت جدول تأیید هویت روی دیتابیس قدیمی؛ پنل مدیریت نباید خطا بدهد (نسخه 1.3.27) ==")
 from sqlalchemy import inspect as _sa_inspect, text as _sa_text
