@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.65")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.66")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.65" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.66" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.65" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.66" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3727,5 +3727,169 @@ _app65 = build_application()
 check("همه پیام‌های ارسالی ربات در چت مدیر اصلی برای پاک‌سازی ردیابی می‌شوند",
       type(_app65.bot).__name__ == "_TrackingExtBot"
       and "send_message" in type(_app65.bot).__dict__)
+
+print("== لیست کاربران به تفکیک میکروتیک و ربات + حذف کامل (نسخه 1.3.66) ==")
+_prod66 = admin_service.create_product({"name": "محصول میکروتیک تست", "price": 3000,
+                                       "duration_days": 30, "volume_bytes": 0})
+with SessionLocal() as db:
+    _u66 = User(telegram_id=889906, first_name="کاربر میکروتیک تست")
+    db.add(_u66)
+    db.commit()
+    _u66_id = _u66.id
+    db.add(UserAccount(user_id=_u66_id, username="mktbot66a", password_encrypted="",
+                       server_id=server_id, product_id=_prod66.id, status="active"))
+    # اکانت ایمپورت‌شده قبلی از میکروتیک: بدون مالک در ربات ثبت شده است
+    db.add(UserAccount(user_id=None, username="mktimp66b", password_encrypted="",
+                       server_id=server_id, product_id=None, status="active",
+                       is_imported=True))
+    db.commit()
+    _acc66a = db.query(UserAccount).filter_by(username="mktbot66a").first().id
+    _acc66b = db.query(UserAccount).filter_by(username="mktimp66b").first().id
+    _o66 = Order(user_id=_u66_id, product_id=_prod66.id, amount=3000,
+                 payment_method="card", status="completed", account_id=_acc66a)
+    db.add(_o66)
+    db.commit()
+    _ord66_id = _o66.id
+_mkt66_users = [
+    {"source": "user-manager", "username": "mktbot66a", "disabled": False, "shared_users": 2},
+    {"source": "user-manager", "username": "mktimp66b", "disabled": True, "shared_users": 1},
+    {"source": "ppp-secret", "username": "mktimp66b", "disabled": False},
+    {"source": "user-manager", "username": "mktonly66c", "disabled": False, "shared_users": 3},
+    {"source": "ppp-secret", "username": "mktonly66c", "disabled": False},
+]
+_del_calls66 = []
+_orig_fetch66 = _prov_exp.um.fetch_existing_users
+_orig_del66 = _prov_exp.um.delete_user
+
+
+def _fetch66(_sid):
+    return (list(_mkt66_users), [])
+
+
+def _del66(_sid, _uname):
+    _del_calls66.append((_sid, _uname))
+    _mkt66_users[:] = [u for u in _mkt66_users
+                       if str(u.get("username")) != str(_uname)]
+
+
+_prov_exp.um.fetch_existing_users = _fetch66
+_prov_exp.um.delete_user = _del66
+try:
+    _upd, _q = _fake_cb("adm:userssplit", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        "adm:userssplit", 111))
+    _split66_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+    _upd, _q = _fake_cb("adm:userssplit", tg=2001)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        "adm:userssplit", 2001))
+    _split66_sup_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+    check("صفحه تفکیک کاربران: مدیر اصلی هر دو بخش ربات و میکروتیک را می‌بیند، پشتیبان فقط ربات",
+          "adm:users" in _split66_cbs and "adm:mktusers" in _split66_cbs
+          and "adm:users" in _split66_sup_cbs and "adm:mktusers" not in _split66_sup_cbs)
+
+    _upd, _q = _fake_cb("adm:mktusers", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        "adm:mktusers", 111))
+    _srv66_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+    _upd, _q = _fake_cb("adm:mktusers", tg=2001)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        "adm:mktusers", 2001))
+    _srv66_sup_txt = str(_q.edit_message_text.call_args.args[0])
+    _srv66_sup_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+    check("انتخاب سرور میکروتیک فقط برای مدیر اصلی است",
+          f"adm:mktlist:{server_id}:1:all" in _srv66_cbs
+          and "فقط برای مدیر اصلی" in _srv66_sup_txt
+          and not any(c.startswith("adm:mktlist:") for c in _srv66_sup_cbs))
+
+    _upd, _q = _fake_cb(f"adm:mktlist:{server_id}:1:all", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:mktlist:{server_id}:1:all", 111))
+    _list66_txt = str(_q.edit_message_text.call_args.args[0])
+    _list66_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+    _upd, _q = _fake_cb(f"adm:mktlist:{server_id}:1:onlymk", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:mktlist:{server_id}:1:onlymk", 111))
+    _only66_txt = str(_q.edit_message_text.call_args.args[0])
+    _only66_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+    check("لیست زنده میکروتیک تفکیک ربات/میکروتیک را نشان می‌دهد (ایمپورت‌شده بدون مالک هم در ربات است)",
+          "روی سرور: 3 کاربر" in _list66_txt and "فقط میکروتیک: 1" in _list66_txt
+          and "مالک تلگرام: 889906" in _list66_txt
+          and "بدون مالک (ایمپورت‌شده)" in _list66_txt
+          and "⚠️ فقط میکروتیک — در ربات نیست" in _list66_txt
+          and "منبع: User Manager + PPP Secret" in _list66_txt
+          and f"adm:mktdel:{server_id}:1:all:0" in _list66_cbs
+          and f"adm:mktdel:{server_id}:1:all:2" in _list66_cbs
+          and f"adm:acc:{_acc66a}" in _list66_cbs
+          and "mktonly66c" in _only66_txt and "mktbot66a" not in _only66_txt
+          and f"adm:mktdel:{server_id}:1:onlymk:0" in _only66_cbs)
+
+    _upd, _q = _fake_cb(f"adm:mktdel:{server_id}:1:all:0", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:mktdel:{server_id}:1:all:0", 111))
+    _confirm66_txt = str(_q.edit_message_text.call_args.args[0])
+    _confirm66_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+    _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:all:0", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:mktdelok:{server_id}:1:all:0", 111))
+    _after66_txt = str(_q.edit_message_text.call_args.args[0])
+    with SessionLocal() as db:
+        _gone66a = db.get(UserAccount, _acc66a) is None
+        _ord66_row = db.get(Order, _ord66_id)
+        _ord66_link = _ord66_row.account_id if _ord66_row else "gone"
+    check("حذف کامل کاربر ربات از لیست میکروتیک: از میکروتیک و دیتابیس پاک، برگشت مستقیم به همان لیست",
+          "mktbot66a" in _confirm66_txt and "حذف کامل" in _confirm66_txt
+          and f"adm:mktdelok:{server_id}:1:all:0" in _confirm66_cbs
+          and "کاربران میکروتیک" in _after66_txt and "mktbot66a" not in _after66_txt
+          and "mktimp66b" in _after66_txt
+          and _gone66a and _ord66_link is None
+          and _del_calls66 == [(server_id, "mktbot66a")])
+
+    _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:onlymk:0", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:mktdelok:{server_id}:1:onlymk:0", 111))
+    _after66b_txt = str(_q.edit_message_text.call_args.args[0])
+    check("حذف کاربر فقط-میکروتیک از فیلتر «فقط میکروتیک‌ها» کامل انجام می‌شود و مستقیم به همان فیلتر برمی‌گردد",
+          "mktonly66c" not in _after66b_txt and "mktimp66b" not in _after66b_txt
+          and _del_calls66 == [(server_id, "mktbot66a"), (server_id, "mktonly66c")])
+
+    _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:all:0", tg=2001)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:mktdelok:{server_id}:1:all:0", 2001))
+    _sup66_txt = str(_q.edit_message_text.call_args.args[0])
+    check("پشتیبان نمی‌تواند از لیست میکروتیک حذف کند",
+          "⛔" in _sup66_txt and len(_del_calls66) == 2)
+
+    def _del66_err(_sid, _uname):
+        raise _MtErr("قطع اتصال به سرور")
+
+    _prov_exp.um.delete_user = _del66_err
+    try:
+        _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:all:0", tg=111)
+        _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                            f"adm:mktdelok:{server_id}:1:all:0", 111))
+        _err66_txt = str(_q.edit_message_text.call_args.args[0])
+    finally:
+        _prov_exp.um.delete_user = _del66
+    with SessionLocal() as db:
+        _still66b = db.get(UserAccount, _acc66b) is not None
+    check("خطای میکروتیک هنگام حذف کامل: اکانت ایمپورت‌شده در ربات دست‌نخورده می‌ماند",
+          "حذف انجام نشد" in _err66_txt and "قطع اتصال به سرور" in _err66_txt
+          and _still66b and len(_del_calls66) == 2)
+finally:
+    _prov_exp.um.fetch_existing_users = _orig_fetch66
+    _prov_exp.um.delete_user = _orig_del66
+with SessionLocal() as db:
+    _clean66b = db.get(UserAccount, _acc66b)
+    if _clean66b:
+        db.delete(_clean66b)
+    _clean66o = db.get(Order, _ord66_id)
+    if _clean66o:
+        db.delete(_clean66o)
+    _clean66u = db.get(User, _u66_id)
+    if _clean66u:
+        db.delete(_clean66u)
+    db.commit()
+admin_service.delete_product(_prod66.id)
+
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

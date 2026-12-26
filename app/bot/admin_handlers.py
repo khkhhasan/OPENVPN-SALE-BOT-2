@@ -19,8 +19,9 @@ from app.services import admin_service, updater, wallet as wallet_svc
 from app.services import export as export_svc
 from app.services.orders import archive_old_orders, mark_paid
 from app.services.provisioning import (
-    admin_account_config_result, delete_account_for_admin, generate_claim_code,
-    import_server_users,
+    admin_account_config_result, delete_account_for_admin,
+    delete_mikrotik_user_for_admin, generate_claim_code, import_server_users,
+    list_mikrotik_users_for_admin,
     list_pending_identity_requests, provision_order, refresh_account_expiry_from_server,
     resume_account,
     review_identity_request, set_account_concurrent,
@@ -48,7 +49,7 @@ def back_only(back: str):
 SECTIONS = [
     ("📦 محصولات", "adm:products", "products"),
     ("🖥 سرورها", "adm:servers", "servers"),
-    ("👥 کاربران", "adm:users", "users"),
+    ("👥 کاربران", "adm:userssplit", "users"),
     ("🧾 سفارش‌ها", "adm:orders", "orders"),
     ("🏪 نمایندگان", "adm:sellers", "sellers"),
     ("🎟 کدهای تخفیف", "adm:coupons", "coupons"),
@@ -879,6 +880,148 @@ async def _show_users_admin(update: Update, tg_id: int, page: int = 1):
     text = (f"{_title} ({data['total']} کاربر — صفحه {data['page']} از {data['pages']}):\n"
             "روی هر کاربر بزنید تا پنل او باز شود و هر کاری لازم بود انجام دهید." + extra)
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "admin"))
+
+
+# ---------------------------------------------------------------------------
+# کاربران به تفکیک میکروتیک و ربات (لیست زنده میکروتیک + حذف کامل)
+# ---------------------------------------------------------------------------
+async def _show_users_split_admin(update: Update, tg_id: int):
+    """صفحه انتخاب منبع کاربران: ربات (دیتابیس) یا میکروتیک (زنده از سرور)."""
+    if await _deny(update, tg_id, "users"):
+        return
+    rows = [[("🤖 کاربران ربات", "adm:users")]]
+    if _is_super_admin(tg_id):
+        rows.append([("🛰 کاربران میکروتیک (زنده از سرور)", "adm:mktusers")])
+    await safe_edit(update.callback_query,
+                    "👥 کاربران — به تفکیک منبع:\n\n"
+                    "🤖 کاربران ربات: کاربران تلگرامی ثبت‌شده در ربات و اکانت‌هایشان؛ "
+                    "حذف هر اکانت از همان‌جا از میکروتیک و ربات انجام می‌شود.\n\n"
+                    "🛰 کاربران میکروتیک: فهرست زنده کاربران روی سرور (User Manager)؛ "
+                    "مشخص است هر کاربر در ربات هم هست یا فقط روی میکروتیک است و "
+                    "حذفش به‌صورت کامل از هر دو جا انجام می‌شود (فقط مدیر اصلی).",
+                    reply_markup=menu(rows, "admin"))
+
+
+def _mkt_filtered_items(data: dict, flt: str) -> list[dict]:
+    """اعمال فیلتر تفکیک: all = همه کاربران سرور، onlymk = فقط آن‌هایی که در ربات نیستند."""
+    items = data.get("items") or []
+    if flt == "onlymk":
+        return [i for i in items if not i.get("in_bot")]
+    return list(items)
+
+
+def _mkt_pick_item(server_id: int, flt: str, fidx: int) -> tuple[dict, dict | None]:
+    """خواندن دوباره فهرست زنده و انتخاب کاربر با اندیس در همان فیلتر (برای تأیید/حذف)."""
+    data = list_mikrotik_users_for_admin(server_id)
+    items = _mkt_filtered_items(data, flt)
+    if 0 <= fidx < len(items):
+        return data, items[fidx]
+    return data, None
+
+
+async def _show_mikrotik_servers_admin(update: Update, tg_id: int):
+    """انتخاب سرور برای دیدن کاربران زنده میکروتیک (فقط مدیر اصلی)."""
+    if await _deny(update, tg_id, "users"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(update.callback_query,
+                        "⛔ لیست کاربران میکروتیک فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    servers = admin_service.list_servers()
+    if not servers:
+        await safe_edit(update.callback_query, "⚠️ سروری ثبت نشده است.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    items = [(f"🖥 {s.name} — {s.host}:{s.effective_port}",
+              f"adm:mktlist:{s.id}:1:all") for s in servers]
+    await safe_edit(update.callback_query,
+                    "🛰 کاربران میکروتیک — سرور را انتخاب کنید:\n"
+                    "فهرست زنده از User Manager خوانده می‌شود و وضعیت هر کاربر در ربات هم کنارش نوشته می‌شود.",
+                    reply_markup=list_keyboard(items, "adm:userssplit", cols=1))
+
+
+async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
+                                     page: int = 1, flt: str = "all"):
+    """فهرست صفحه‌بندی‌شده کاربران زنده یک MikroTik با تفکیک «در ربات / فقط میکروتیک».
+
+    حذف هر کاربر فقط برای مدیر اصلی و با صفحه تأیید است؛ حذف از میکروتیک و ربات
+    کامل انجام می‌شود و مستقیم به همین فهرست (همان صفحه و فیلتر) برمی‌گردد.
+    """
+    if await _deny(update, tg_id, "users"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(update.callback_query,
+                        "⛔ لیست کاربران میکروتیک فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    if flt not in ("all", "onlymk"):
+        flt = "all"
+    try:
+        data = await asyncio.to_thread(list_mikrotik_users_for_admin, sid)
+    except MikroTikClientError as e:
+        await safe_edit(update.callback_query,
+                        f"⚠️ خطا در خواندن کاربران از MikroTik:\n{e}",
+                        reply_markup=back_only("adm:mktusers"))
+        return
+    all_items = data.get("items") or []
+    items = _mkt_filtered_items(data, flt)
+    per_page = 10
+    total = len(items)
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = min(max(1, int(page or 1)), pages)
+    start = (page - 1) * per_page
+    page_items = items[start:start + per_page]
+    only_mk = sum(1 for i in all_items if not i.get("in_bot"))
+    _flt_fa = ("فقط کاربران میکروتیک (نیستند در ربات)" if flt == "onlymk"
+               else "همه کاربران روی سرور")
+    lines = [f"🛰 کاربران میکروتیک — {data.get('server_name') or sid}",
+             f"روی سرور: {len(all_items)} کاربر | 🤖 در ربات: {len(all_items) - only_mk} | "
+             f"⚠️ فقط میکروتیک: {only_mk}",
+             f"نمایش: {_flt_fa} — صفحه {page} از {pages} ({total} کاربر)", ""]
+    if not page_items:
+        lines.append("• کاربری برای نمایش نیست.")
+    rows = []
+    for pos, it in enumerate(page_items):
+        fidx = start + pos
+        src_fa = " + ".join(
+            "User Manager" if src == "user-manager" else
+            ("PPP Secret" if src == "ppp-secret" else str(src))
+            for src in (it.get("sources") or [])) or "—"
+        _st = "⛔ غیرفعال" if it.get("disabled") else "🟢 فعال"
+        _sh = (f" | 🔗 اتصال همزمان: {it['shared_users']}"
+               if it.get("shared_users") else "")
+        if it.get("in_bot"):
+            _own = (f"مالک تلگرام: {it['owner_telegram_id']}"
+                    if it.get("owner_telegram_id")
+                    else "بدون مالک (ایمپورت‌شده)")
+            _badge = f"🤖 در ربات — {_own}"
+        else:
+            _badge = "⚠️ فقط میکروتیک — در ربات نیست"
+        lines.append(f"• {it['username']} — {_st} — منبع: {src_fa}{_sh}\n   {_badge}")
+        _row = []
+        if it.get("bot_account_id"):
+            _row.append((f"👤 {it['username']}", f"adm:acc:{it['bot_account_id']}"))
+        _row.append(("🗑 حذف", f"adm:mktdel:{sid}:{page}:{flt}:{fidx}"))
+        rows.append(_row)
+    if data.get("errors"):
+        lines.append("\n⚠️ خطا در خواندن بعضی منابع روی سرور: "
+                     + " | ".join(str(e) for e in data["errors"]))
+    rows.append([("✅ همه کاربران" if flt == "all" else "همه کاربران",
+                  f"adm:mktlist:{sid}:1:all"),
+                 ("✅ فقط میکروتیک‌ها" if flt == "onlymk" else "⚠️ فقط میکروتیک‌ها",
+                  f"adm:mktlist:{sid}:1:onlymk")])
+    rows.append([("📥 Import این سرور به ربات", f"adm:srvimport:{sid}")])
+    if pages > 1:
+        _nav = []
+        if page > 1:
+            _nav.append(("⏮ صفحه قبل", f"adm:mktlist:{sid}:{page - 1}:{flt}"))
+        if page < pages:
+            _nav.append(("⏭ صفحه بعد", f"adm:mktlist:{sid}:{page + 1}:{flt}"))
+        if _nav:
+            rows.append(_nav)
+    await safe_edit(update.callback_query, "\n".join(lines),
+                    reply_markup=menu(rows, "adm:mktusers"))
 
 
 # ---------------------------------------------------------------------------
@@ -1780,6 +1923,80 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _show_users_admin(update, tg_id, 1)
     elif route.startswith("userspage:"):
         await _show_users_admin(update, tg_id, int(route.split(":")[1]))
+    elif route == "userssplit":
+        await _show_users_split_admin(update, tg_id)
+    elif route == "mktusers":
+        await _show_mikrotik_servers_admin(update, tg_id)
+    elif route.startswith("mktlist:"):
+        _mp = route.split(":")
+        await _show_mikrotik_users_admin(
+            update, tg_id, int(_mp[1]), int(_mp[2]) if len(_mp) > 2 else 1,
+            _mp[3] if len(_mp) > 3 else "all")
+    elif route.startswith("mktdelok:"):
+        _mp = route.split(":")
+        _sid, _mpage, _mflt, _mfidx = int(_mp[1]), int(_mp[2]), _mp[3], int(_mp[4])
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ حذف کاربر میکروتیک فقط برای مدیر اصلی است.",
+                            reply_markup=back_only(f"adm:mktlist:{_sid}:{_mpage}:{_mflt}"))
+            return True
+        if await _deny(update, tg_id, "users"):
+            return True
+        try:
+            _mdata, _mitem = await asyncio.to_thread(_mkt_pick_item, _sid, _mflt, _mfidx)
+        except MikroTikClientError as e:
+            await safe_edit(q, f"⚠️ خطا در خواندن کاربران از MikroTik:\n{e}",
+                            reply_markup=back_only(f"adm:mktlist:{_sid}:{_mpage}:{_mflt}"))
+            return True
+        if not _mitem:
+            # فهرست عوض شده؛ همان فهرست تازه نشان داده می‌شود تا چیزی اشتباه حذف نشود
+            await _show_mikrotik_users_admin(update, tg_id, _sid, _mpage, _mflt)
+            return True
+        try:
+            await asyncio.to_thread(delete_mikrotik_user_for_admin,
+                                    _sid, _mitem["username"], tg_id)
+        except (ValueError, MikroTikClientError) as e:
+            await safe_edit(q, f"⚠️ حذف انجام نشد: {e}",
+                            reply_markup=back_only(f"adm:mktlist:{_sid}:{_mpage}:{_mflt}"))
+            return True
+        # مستقیم به همان فهرست برمی‌گردد تا حذف بعدی همان‌جا انجام شود
+        await _show_mikrotik_users_admin(update, tg_id, _sid, _mpage, _mflt)
+    elif route.startswith("mktdel:"):
+        _mp = route.split(":")
+        _sid, _mpage, _mflt, _mfidx = int(_mp[1]), int(_mp[2]), _mp[3], int(_mp[4])
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ حذف کاربر میکروتیک فقط برای مدیر اصلی است.",
+                            reply_markup=back_only(f"adm:mktlist:{_sid}:{_mpage}:{_mflt}"))
+            return True
+        if await _deny(update, tg_id, "users"):
+            return True
+        try:
+            _mdata, _mitem = await asyncio.to_thread(_mkt_pick_item, _sid, _mflt, _mfidx)
+        except MikroTikClientError as e:
+            await safe_edit(q, f"⚠️ خطا در خواندن کاربران از MikroTik:\n{e}",
+                            reply_markup=back_only(f"adm:mktlist:{_sid}:{_mpage}:{_mflt}"))
+            return True
+        if not _mitem:
+            await _show_mikrotik_users_admin(update, tg_id, _sid, _mpage, _mflt)
+            return True
+        if _mitem.get("in_bot"):
+            _own66 = (f"مالک تلگرام: {_mitem['owner_telegram_id']}"
+                      if _mitem.get("owner_telegram_id")
+                      else "بدون مالک (ایمپورت‌شده)")
+            _bot_line = (f"🤖 این کاربر در ربات هم هست ({_own66})؛ "
+                         "سطر اکانتش از دیتابیس ربات هم پاک می‌شود.")
+        else:
+            _bot_line = "⚠️ این کاربر فقط روی میکروتیک است و در ربات نیست."
+        await safe_edit(q,
+                        f"👤 کاربر MikroTik:\n"
+                        f"<code>{_html.escape(str(_mitem['username']))}</code>\n\n"
+                        f"{_bot_line}\n\n"
+                        "⚠️ <b>حذف کامل</b>: این کاربر از روی MikroTik (User Manager و "
+                        "PPP Secret) حذف می‌شود و قابل برگشت نیست. مطمئن هستید؟",
+                        reply_markup=menu(
+                            [[("✅ بله، حذف شود",
+                               f"adm:mktdelok:{_sid}:{_mpage}:{_mflt}:{_mfidx}")]],
+                            f"adm:mktlist:{_sid}:{_mpage}:{_mflt}"),
+                        parse_mode="HTML")
     elif route == "usersearch":
         if await _deny(update, tg_id, "users"):
             return True

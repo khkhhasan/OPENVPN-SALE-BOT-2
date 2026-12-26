@@ -442,6 +442,110 @@ def delete_account_for_admin(account_id: int, actor_id: Optional[int] = None) ->
                 "user_id": _user_id}
 
 
+def list_mikrotik_users_for_admin(server_id: int) -> dict:
+    """فهرست زنده کاربران روی MikroTik (User Manager + PPP Secret) با وضعیتشان در ربات.
+
+    کاربران دو منبع با نام کاربری یکی ادغام می‌شوند (کاربر غیرفعال است اگر در همه
+    منابع غیرفعال باشد). برای هر کاربر مشخص می‌شود در دیتابیس ربات هم هست یا نه
+    (با مالک تلگرام یا بدون مالک/ایمپورت‌شده) تا در پنل «به تفکیک میکروتیک و ربات»
+    دیده شود. برمی‌گرداند: {"server_id", "server_name", "items", "total", "errors"}.
+    """
+    server_id = int(server_id)
+    if hasattr(um, "fetch_existing_users"):
+        raw, fetch_errors = um.fetch_existing_users(server_id)
+    else:  # سازگاری با Mockهای قدیمی
+        raw, fetch_errors = um.import_existing_users(server_id), []
+    merged: dict[str, dict] = {}
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        _raw_name = item.get("username")
+        name = "" if _raw_name is None else str(_raw_name).strip()
+        if not name:
+            continue
+        m = merged.setdefault(name, {"username": name, "disabled": True,
+                                     "sources": [], "shared_users": None})
+        _src = str(item.get("source") or "").strip()
+        if _src and _src not in m["sources"]:
+            m["sources"].append(_src)
+        if not item.get("disabled"):
+            m["disabled"] = False
+        try:
+            _sh = int(item.get("shared_users") or 0)
+        except (TypeError, ValueError):
+            _sh = 0
+        if _sh and (m["shared_users"] is None or _sh > m["shared_users"]):
+            m["shared_users"] = _sh
+    with SessionLocal() as db:
+        server = db.get(MikroTikServer, server_id)
+        server_name = server.name if server else f"سرور #{server_id}"
+        by_name: dict[str, dict] = {}
+        by_lower: dict[str, dict] = {}
+        for a in db.scalars(select(UserAccount).where(
+                UserAccount.server_id == server_id)).all():
+            _info = {"account_id": a.id, "user_id": a.user_id,
+                     "owner_telegram_id": None}
+            if a.user_id:
+                _owner = db.get(User, a.user_id)
+                _info["owner_telegram_id"] = _owner.telegram_id if _owner else None
+            by_name[str(a.username)] = _info
+            by_lower[str(a.username).lower()] = _info
+    items = []
+    for name in sorted(merged, key=lambda n: n.lower()):
+        m = merged[name]
+        _bot = by_name.get(name) or by_lower.get(name.lower())
+        items.append({
+            "username": m["username"], "disabled": m["disabled"],
+            "sources": m["sources"], "shared_users": m["shared_users"],
+            "in_bot": _bot is not None,
+            "bot_account_id": _bot["account_id"] if _bot else None,
+            "owner_user_id": _bot["user_id"] if _bot else None,
+            "owner_telegram_id": _bot["owner_telegram_id"] if _bot else None,
+        })
+    return {"server_id": server_id, "server_name": server_name,
+            "items": items, "total": len(items),
+            "errors": list(fetch_errors or [])}
+
+
+def delete_mikrotik_user_for_admin(server_id: int, username: str,
+                                   actor_id: Optional[int] = None) -> dict:
+    """حذف کامل کاربر از MikroTik و (اگر بود) از دیتابیس ربات — فقط مدیر اصلی از پنل.
+
+    اول کاربر از روی MikroTik حذف می‌شود (User Manager و PPP Secret هم‌نام)؛ اگر
+    سرور خطا بدهد دیتابیس دست‌نخورده می‌ماند. بعد اگر اکانت(هایی) با همان نام روی
+    همان سرور در ربات بود، سطرشان با پاک‌کردن ارجاع سفارش‌ها و درخواست‌های تأیید
+    هویت حذف می‌شود.
+    """
+    server_id = int(server_id)
+    username = str(username or "").strip()
+    if not username:
+        raise ValueError("نام کاربری خالی است")
+    um.delete_user(server_id, username)
+    _acc_ids: list[int] = []
+    _owner_ids: list[int] = []
+    with SessionLocal() as db:
+        rows = db.scalars(select(UserAccount).where(
+            UserAccount.server_id == server_id,
+            UserAccount.username == username)).all()
+        for acc in rows:
+            _acc_ids.append(acc.id)
+            if acc.user_id:
+                _owner_ids.append(acc.user_id)
+            db.execute(update(Order).where(Order.account_id == acc.id)
+                       .values(account_id=None))
+            db.execute(delete(IdentityVerificationRequest)
+                       .where(IdentityVerificationRequest.account_id == acc.id))
+            db.delete(acc)
+        db.add(AuditLog(
+            actor_type="admin" if actor_id else "system", actor_id=actor_id,
+            action="mikrotik_user_deleted", entity="mikrotik_server",
+            entity_id=server_id,
+            detail={"username": username, "bot_account_ids": _acc_ids}))
+        db.commit()
+    return {"username": username, "server_id": server_id,
+            "bot_account_ids": _acc_ids, "owner_user_ids": _owner_ids}
+
+
 def add_extra_account(parent_id: int, user_id: int) -> dict:
     """افزودن اکانت اضافی برای همان محصول (تا سقف allowed_accounts)."""
     with SessionLocal() as db:
