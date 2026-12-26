@@ -73,8 +73,15 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data in ("main", "admin", "adm:home"):
         # بازگشت به خانه = شروع تازه (پاک‌شدن هر مرحله ورودی متنی باقی‌مانده)
         context.user_data.clear()
+        if common.is_admin(tg_id):
+            # مدیر: اول سابقه چت پاک می‌شود، بعد پنل اجرا می‌شود (پیام جاری پنل می‌ماند تا روی همان ویرایش شود)
+            _keep = getattr(getattr(q, "message", None), "message_id", None)
+            await common.clear_admin_chat_history(context.bot, tg_id, keep_message_id=_keep)
     if data == "admin" or data == "adm_receipts" or data.startswith(("adm:", "receipt:")):
         await admin_handlers.handle_callback(update, context, data, tg_id)
+    elif data == "main" and common.is_admin(tg_id):
+        # «شروع مجدد» برای مدیر = بازگشت به پنل مدیریت (مثل /start مدیر)
+        await admin_handlers.handle_callback(update, context, "admin", tg_id)
     else:
         await user_handlers.handle_callback(update, context, data, tg_id)
 

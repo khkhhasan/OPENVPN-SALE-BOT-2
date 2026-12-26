@@ -776,7 +776,7 @@ async def clear_admin_chat_history(bot, tg_id: int, keep_message_id=None) -> int
             deleted += 1
         except Exception:  # noqa: BLE001 — پیام قدیمی/حذف‌شده؛ رد شو
             pass
-    if keep is not None and keep in ids:
+    if keep is not None:
         _TRACKED_MSG_IDS[cid] = [keep]
     return deleted
 

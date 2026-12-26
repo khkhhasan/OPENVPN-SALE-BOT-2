@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.45")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.46")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.45" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.46" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.45" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.46" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2882,5 +2882,47 @@ check("صفحه بکاپ دکمه بکاپ سریع و ارسال خودکار �
       "adm:backupauto" in _markup_cbs(_pm_bp2)
       and any("بکاپ سریع" in b.text for row in _pm_bp2.inline_keyboard for b in row)
       and "ارسال خودکار روزانه: روشن" in str(_q.edit_message_text.call_args.args[0]))
+
+print("== پاک‌سازی سابقه چت مدیر با «شروع مجدد» و «پنل مدیریت»؛ فقط برای مدیرها (نسخه 1.3.46) ==")
+_common._TRACKED_MSG_IDS.pop(111, None)
+_common.track_sent_message(111, _NS(message_id=9401))
+_common.track_sent_message(111, _NS(message_id=9402))
+_upd, _q = _fake_cb("main", tg=111)
+_q.message.message_id = 9402
+_ctx_rs = _NS(user_data={"stale": 1}, bot=_AMock())
+_asyncio.run(_main_h.button(_upd, _ctx_rs))
+_rs_deleted = sorted(c.kwargs.get("message_id") for c in _ctx_rs.bot.delete_message.call_args_list)
+check("مدیر با «شروع مجدد»: اول سابقه پاک، بعد مستقیم پنل مدیریت اجرا می‌شود",
+      _rs_deleted == [9401]
+      and _common.tracked_message_ids(111) == [9402]
+      and "پنل مدیریت" in str(_q.edit_message_text.call_args.args[0])
+      and _ctx_rs.user_data == {})
+_common.track_sent_message(111, _NS(message_id=9501))
+_common.track_sent_message(111, _NS(message_id=9502))
+_upd, _q = _fake_cb("admin", tg=111)
+_q.message.message_id = 9502
+_ctx_rs2 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_main_h.button(_upd, _ctx_rs2))
+_rs2_deleted = sorted(c.kwargs.get("message_id") for c in _ctx_rs2.bot.delete_message.call_args_list)
+check("مدیر با «پنل مدیریت»: اول سابقه پاک، بعد پنل اجرا می‌شود",
+      _rs2_deleted == [9402, 9501]
+      and _common.tracked_message_ids(111) == [9502]
+      and "پنل مدیریت" in str(_q.edit_message_text.call_args.args[0]))
+_common._TRACKED_MSG_IDS[888090] = [9601]
+_upd, _q = _fake_cb("main", tg=888090)
+_q.message.message_id = 9601
+_ctx_rs3 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_main_h.button(_upd, _ctx_rs3))
+check("کاربر عادی با «شروع مجدد»: سابقه چتش پاک نمی‌شود (فقط مدیرها)",
+      _ctx_rs3.bot.delete_message.await_count == 0
+      and _common.tracked_message_ids(888090) == [9601])
+_common._TRACKED_MSG_IDS.pop(888090, None)
+_common._TRACKED_MSG_IDS[111] = [9701]
+_rs_keep_bot = _AMock()
+_asyncio.run(_common.clear_admin_chat_history(_rs_keep_bot, 111, keep_message_id=9702))
+check("پیام جاری پنل حتی اگر قبلاً ردیابی نشده باشد برای پاک‌سازی بعدی نگه داشته می‌شود",
+      [c.kwargs.get("message_id") for c in _rs_keep_bot.delete_message.call_args_list] == [9701]
+      and _common.tracked_message_ids(111) == [9702])
+_common._TRACKED_MSG_IDS.pop(111, None)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
