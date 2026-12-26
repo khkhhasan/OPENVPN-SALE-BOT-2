@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.39")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.40")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.39" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.40" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.39" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.40" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2680,5 +2680,119 @@ _ctx_home = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx_home, "admin", 111))
 check("بعد از مهاجرت، صفحه اصلی پنل مدیریت بدون خطا باز می‌شود",
       "پنل مدیریت" in str(_q.edit_message_text.call_args.args[0]))
+
+print("== بکاپ روزانه: ساعت از پنل + ارسال فقط به کانال + بازگردانی (نسخه 1.3.40) ==")
+from app.scheduler import jobs as _jobs_bp
+from pathlib import Path as _Path_bp
+check("پارس ساعت بکاپ: 3:5 به 03:05 نرمال می‌شود و نامعتبر رد می‌شود",
+      admin_service.parse_backup_time("3:5") == "03:05"
+      and admin_service.parse_backup_time("99:99") is None
+      and admin_service.parse_backup_time("abc") is None)
+admin_service.set_backup_time("4:30")
+check("ساعت بکاپ در تنظیمات ذخیره و خوانده می‌شود", admin_service.get_backup_time() == "04:30")
+_rec_bp = _jobs_bp.backup_job()
+check("بکاپ فوری فایل رمزنگاری‌شده تاریخ‌دار می‌سازد",
+      _rec_bp["status"] == "ok" and _rec_bp["filename"].startswith("backup_")
+      and _rec_bp["filename"].endswith(".db.enc")
+      and (_Path_bp(_rec_bp["path"]) / _rec_bp["filename"]).is_file())
+_staged_bp = _jobs_bp.decrypt_backup_to_staged(_Path_bp(_rec_bp["path"]) / _rec_bp["filename"])
+check("رمزگشایی بکاپ: هدر SQLite معتبر است", _staged_bp.read_bytes()[:16] == b"SQLite format 3\x00")
+# ارسال فقط به کانال
+admin_service.set_backup_channel_id("-100123456789")
+_sent_bot = _NS(send_document=_AMock(return_value=_NS(message_id=7)))
+check("بکاپ به کانال مقصد ارسال می‌شود",
+      _asyncio.run(_jobs_bp.send_backup_to_channel(_sent_bot, _rec_bp)) is True
+      and _sent_bot.send_document.call_args.kwargs["chat_id"] == "-100123456789"
+      and _sent_bot.send_document.call_args.kwargs["filename"] == _rec_bp["filename"])
+admin_service.set_backup_channel_id("")
+check("بدون کانال مقصد، بکاپ جایی ارسال نمی‌شود",
+      _asyncio.run(_jobs_bp.send_backup_to_channel(_sent_bot, _rec_bp)) is False
+      and _sent_bot.send_document.await_count == 1)
+# ثبت جاب روزانه روی JobQueue با ساعت تنظیمات
+class _FakeJob:
+    def __init__(self, name, time_):
+        self.name, self.time, self.removed = name, time_, False
+    def schedule_removal(self):
+        self.removed = True
+class _FakeJQ:
+    def __init__(self):
+        self.jobs = []
+    def get_jobs_by_name(self, name):
+        return [j for j in self.jobs if j.name == name]
+    def run_daily(self, fn, time=None, name=None):
+        _j = _FakeJob(name, time)
+        self.jobs.append(_j)
+        return _j
+admin_service.set_backup_time("02:15")
+_jq_bp = _FakeJQ()
+_jobs_bp.schedule_daily_backup(_jq_bp)
+_jobs_bp.schedule_daily_backup(_jq_bp)
+check("جاب روزانه بکاپ با ساعت پنل ثبت و هنگام تغییر ساعت قبلی حذف می‌شود",
+      len(_jq_bp.jobs) == 2 and _jq_bp.jobs[0].removed is True
+      and _jq_bp.jobs[1].time.hour == 2 and _jq_bp.jobs[1].time.minute == 15
+      and _jq_bp.jobs[1].time.tzinfo is not None)
+# صفحه بکاپ در پنل
+_upd, _q = _fake_cb("adm:backup", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:backup", 111))
+_cbs_bp = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+check("صفحه بکاپ: دکمه ساعت، اتصال کانال و بازگردانی دارد",
+      "adm:backuptime" in _cbs_bp and "adm:backupchannel" in _cbs_bp
+      and any(c.startswith("adm:backuprestore:") for c in _cbs_bp)
+      and "02:15" in str(_q.edit_message_text.call_args.args[0]))
+# ساعت نامعتبر از پنل رد می‌شود
+_txt_bp = _NS(effective_user=_NS(id=111), message=_NS(text="99:99", reply_text=_AMock()))
+_ctx_bp = _NS(user_data={"state": {"kind": "adm_backup_time"}}, bot=_AMock())
+_asyncio.run(_adm_h.handle_text(_txt_bp, _ctx_bp, _ctx_bp.user_data["state"], "99:99"))
+check("ساعت نامعتبر از پنل رد می‌شود و قبلی می‌ماند",
+      admin_service.get_backup_time() == "02:15"
+      and "⚠️" in str(_txt_bp.message.reply_text.call_args.args[0]))
+# ساعت معتبر از پنل + reschedule
+_txt_bp2 = _NS(effective_user=_NS(id=111), message=_NS(text="5:45", reply_text=_AMock()))
+_ctx_bp2 = _NS(user_data={"state": {"kind": "adm_backup_time"}}, bot=_AMock(),
+               application=_NS(job_queue=_jq_bp))
+_asyncio.run(_adm_h.handle_text(_txt_bp2, _ctx_bp2, _ctx_bp2.user_data["state"], "5:45"))
+check("ساعت معتبر از پنل ذخیره و جاب روزانه دوباره ثبت می‌شود",
+      admin_service.get_backup_time() == "05:45" and _jq_bp.jobs[-1].time.hour == 5)
+# اتصال کانال با فوروارد پیام کانال
+_fwd_msg = _NS(forward_origin=_NS(chat=_NS(id=-100999888777, type="channel",
+                                            title="BackupChan", username=None)),
+              forward_from_chat=None, reply_text=_AMock())
+_upd_bp = _NS(effective_user=_NS(id=111), effective_message=_fwd_msg, message=_fwd_msg)
+_ctx_bp3 = _NS(user_data={"state": {"kind": "adm_backup_channel"}}, bot=_AMock())
+_asyncio.run(_adm_h.handle_text(_upd_bp, _ctx_bp3, _ctx_bp3.user_data["state"], "متن فوروارد"))
+check("فوروارد پیام کانال، همان کانال را مقصد بکاپ می‌کند",
+      admin_service.get_backup_channel_id() == "-100999888777")
+# لینک دعوت رد می‌شود
+_txt_bp3 = _NS(effective_user=_NS(id=111),
+               message=_NS(text="https://t.me/+AbCdEf123", reply_text=_AMock(),
+                           forward_origin=None, forward_from_chat=None))
+_ctx_bp4 = _NS(user_data={"state": {"kind": "adm_backup_channel"}}, bot=_AMock())
+_asyncio.run(_adm_h.handle_text(_txt_bp3, _ctx_bp4, _ctx_bp4.user_data["state"], "https://t.me/+AbCdEf123"))
+check("لینک دعوت کانال مستقیم رد می‌شود (قابل ارسال با API نیست)",
+      admin_service.get_backup_channel_id() == "-100999888777"
+      and "لینک دعوت" in str(_txt_bp3.message.reply_text.call_args.args[0]))
+# صفحه تأیید بازگردانی
+_upd, _q = _fake_cb(f"adm:backuprestore:{_rec_bp['id']}", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, f"adm:backuprestore:{_rec_bp['id']}", 111))
+check("بازگردانی صفحه تأیید با دکمه انجام دارد",
+      f"adm:backuprestoreok:{_rec_bp['id']}" in _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"]))
+# اعمال بازگردانی روی یک دیتابیس کپی (بدون دست‌کاری دیتابیس تست جاری)
+import sqlite3 as _sqlite3_bp
+_tgt_bp = _Path_bp(_tmp) / "restore_target.db"
+_orig_url_bp = _jobs_bp.settings.database_url
+try:
+    _jobs_bp.settings.database_url = f"sqlite:///{_tgt_bp}"
+    _jobs_bp.apply_restored_backup(_staged_bp)
+finally:
+    _jobs_bp.settings.database_url = _orig_url_bp
+_conn_bp = _sqlite3_bp.connect(str(_tgt_bp))
+_n_users_bp = _conn_bp.execute("SELECT count(*) FROM users").fetchone()[0]
+_conn_bp.close()
+_staged_bp.unlink(missing_ok=True)
+check("بازگردانی: فایل خام روی دیتابیس مقصد اعمال می‌شود و جدول‌ها سالم‌اند",
+      _tgt_bp.is_file() and _n_users_bp >= 1
+      and len(admin_service.list_backups(1)) == 1)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

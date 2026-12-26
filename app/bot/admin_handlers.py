@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import html as _html
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from app.config import settings
-from app.database import SessionLocal
+from app.database import SessionLocal, engine
 from app.models import Admin, Order, PaymentReceipt, User, WalletTransaction
 from app.version import APP_VERSION
 from app.services import admin_service, updater, wallet as wallet_svc
@@ -25,7 +26,9 @@ from app.services.provisioning import (
 from app.mikrotik import client as mt_client
 from app.mikrotik import user_manager as um
 from app.mikrotik.client import MikroTikClientError
-from app.scheduler.jobs import backup_job
+from app.scheduler.jobs import (apply_restored_backup, backup_job,
+                                decrypt_backup_to_staged, schedule_daily_backup,
+                                send_backup_to_channel)
 from app.bot import common
 from app.bot.common import (
     clear_state, method_fa, fmt_bytes, fmt_dt, has_perm, is_admin, rial,
@@ -1038,17 +1041,123 @@ async def _show_test_config_admin(update: Update, tg_id: int):
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "admin"))
 
 
+def _forwarded_chat(message):
+    """چت مبدأ پیام فورواردشده (کانال/گروه) یا None."""
+    if message is None:
+        return None
+    _origin = getattr(message, "forward_origin", None)
+    _chat = getattr(_origin, "chat", None) if _origin is not None else None
+    if _chat is None:
+        _chat = getattr(message, "forward_from_chat", None)
+    if _chat is None:
+        return None
+    _cid = getattr(_chat, "id", None)
+    try:
+        _cid = int(_cid)
+    except (TypeError, ValueError):
+        return None
+    _ctype = getattr(_chat, "type", "") or ""
+    if _ctype and _ctype not in ("channel", "supergroup", "group"):
+        return None
+    _title = getattr(_chat, "title", None) or getattr(_chat, "username", None) or ""
+    return _cid, _ctype, _title
+
+
+async def handle_backup_channel_forward(update: Update, context, state=None) -> bool:
+    """پیام فورواردشده از کانال = اتصال همان کانال به‌عنوان مقصد بکاپ (فقط مدیر اصلی)."""
+    _found = _forwarded_chat(getattr(update, "message", None) or getattr(update, "effective_message", None))
+    if not _found:
+        return False
+    _tg = getattr(getattr(update, "effective_user", None), "id", None)
+    if _tg is None:
+        return False
+    if not _is_super_admin(_tg):
+        return False
+    _cid, _ctype, _title = _found
+    admin_service.set_backup_channel_id(str(_cid))
+    clear_state(context)
+    await update.message.reply_text(
+        f"✅ کانال مقصد بکاپ ذخیره شد:\n{_title or _cid}\n🆔 {_cid}\n"
+        "از این به بعد بکاپ‌ها فقط به همین کانال ارسال می‌شوند.",
+        reply_markup=back_only("adm:backup"))
+    return True
+
+
+async def _restore_backup_confirmed(update: Update, context, tg_id: int, bid: int) -> bool:
+    """بازگردانی تأییدشده: بکاپ ایمنی -> رمزگشایی/اعتبارسنجی -> بستن اتصال‌ها -> اعمال -> ری‌استارت."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "backup"):
+        return True
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ بازگردانی بکاپ فقط برای مدیر اصلی مجاز است.",
+                        reply_markup=back_only("adm:backup"))
+        return True
+    b = next((x for x in admin_service.list_backups(30) if x["id"] == bid), None)
+    if not b:
+        await safe_edit(q, "⚠️ بکاپ یافت نشد.", reply_markup=back_only("adm:backup"))
+        return True
+    path = Path(b["path"]) / b["filename"]
+    if not path.is_file():
+        await safe_edit(q, "⚠️ فایل بکاپ روی سرور یافت نشد.", reply_markup=back_only("adm:backup"))
+        return True
+    await safe_edit(q, "⏳ در حال ساخت بکاپ ایمنی از وضعیت فعلی و آماده‌سازی بازگردانی...",
+                    reply_markup=back_only("adm:backup"))
+    try:
+        await asyncio.to_thread(path.touch)  # حذف نشود (پرون بکاپ ایمنی آن را قدیمی‌ترین نمی‌بیند)
+        safety = await asyncio.to_thread(backup_job)
+    except Exception as e:  # noqa: BLE001
+        safety = {"status": f"error: {e}", "filename": ""}
+    if not safety or safety.get("status") != "ok":
+        await safe_edit(q, f"⚠️ بکاپ ایمنی ساخته نشد؛ بازگردانی متوقف شد.\n{(safety or {}).get('status', '')}",
+                        reply_markup=back_only("adm:backup"))
+        return True
+    staged = None
+    try:
+        staged = await asyncio.to_thread(decrypt_backup_to_staged, path)
+        await asyncio.to_thread(engine.dispose)
+        await asyncio.to_thread(apply_restored_backup, staged)
+    except Exception as e:  # noqa: BLE001
+        await safe_edit(q, "⚠️ بازگردانی ناموفق بود؛ تغییری در دیتابیس اعمال نشد.\n"
+                        f"بکاپ ایمنی ساخته شد: {safety.get('filename', '')}\nعلت: {str(e)[:300]}",
+                        reply_markup=back_only("adm:backup"))
+        return True
+    finally:
+        if staged is not None:
+            try:
+                Path(staged).unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
+    await safe_edit(q, f"✅ بازگردانی بکاپ «{b['filename']}» انجام شد.\n"
+                    "ربات در حال راه‌اندازی مجدد است؛ چند ثانیه بعد در دسترس خواهد بود.",
+                    reply_markup=back_only("admin"))
+    asyncio.create_task(_restart_after_update())
+    return True
+
+
 async def _show_backup_admin(update: Update, tg_id: int):
     if await _deny(update, tg_id, "backup"):
         return
+    try:
+        admin_service.ensure_backup_defaults()
+    except Exception:  # noqa: BLE001
+        pass
     backups = admin_service.list_backups(7)
-    lines = ["💾 بکاپ‌های سیستم (رمزنگاری‌شده):\n"]
-    rows = [[("🔄 بکاپ فوری رمزنگاری‌شده", "adm:backupnow")]]
+    _time_s = admin_service.get_backup_time()
+    _chan = admin_service.get_backup_channel_id() or "— تنظیم نشده"
+    lines = ["💾 بکاپ‌های سیستم (رمزنگاری‌شده):\n",
+             f"🕒 ساعت بکاپ روزانه: {_time_s} (به وقت ایران)",
+             f"📣 کانال دریافت بکاپ: {_chan}\n"]
+    rows = [
+        [("🔄 بکاپ فوری + ارسال به کانال", "adm:backupnow")],
+        [("🕒 ساعت بکاپ روزانه", "adm:backuptime")],
+        [("📣 اتصال کانال بکاپ", "adm:backupchannel")],
+    ]
     for b in backups:
         lines.append(f"• {b['filename']} — {b['status']} — "
                      f"{'🔒' if b['is_encrypted'] else 'بدون رمز'} — {fmt_bytes(b['size_bytes'])} — "
                      f"{fmt_dt(b['created_at'], False)}")
-        rows.append([(f"📤 ارسال {b['filename'][:26]}", f"adm:backupsend:{b['id']}")])
+        rows.append([(f"📤 به کانال {b['filename'][:20]}", f"adm:backupsend:{b['id']}"),
+                     ("♻️ بازگردانی", f"adm:backuprestore:{b['id']}")])
     await safe_edit(update.callback_query, "\n".join(lines),
                     reply_markup=menu(rows, "admin"))
 
@@ -1847,16 +1956,26 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     elif route == "backupnow":
         if await _deny(update, tg_id, "backup"):
             return True
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ ساخت و ارسال بکاپ فقط برای مدیر اصلی مجاز است.",
+                            reply_markup=back_only("adm:backup"))
+            return True
         await asyncio.to_thread(backup_job)
         latest = admin_service.latest_backup()
         if latest and latest["status"] == "ok":
-            path = Path(latest["path"]) / latest["filename"]
-            data = await asyncio.to_thread(path.read_bytes)
-            await context.bot.send_document(
-                chat_id=tg_id, document=data, filename=latest["filename"],
-                caption="💾 بکاپ رمزنگاری‌شده سیستم", reply_markup=back_only("admin"))
-            await safe_edit(q, "✅ بکاپ رمزنگاری‌شده ساخته و ارسال شد.",
-                            reply_markup=back_only("adm:backup"))
+            if not admin_service.get_backup_channel_id():
+                await safe_edit(q, "✅ بکاپ ساخته شد ولی هنوز کانال مقصد تنظیم نشده است؛ "
+                                "فایل فقط روی سرور ذخیره شد و جایی ارسال نشد.\n"
+                                "از دکمه «📣 اتصال کانال بکاپ» کانال را وصل کنید.",
+                                reply_markup=back_only("adm:backup"))
+            else:
+                try:
+                    await send_backup_to_channel(context.bot, latest)
+                    await safe_edit(q, "✅ بکاپ رمزنگاری‌شده ساخته و به کانال ارسال شد.",
+                                    reply_markup=back_only("adm:backup"))
+                except Exception as e:  # noqa: BLE001
+                    await safe_edit(q, f"⚠️ بکاپ ساخته شد ولی ارسال به کانال ناموفق بود:\n{str(e)[:300]}",
+                                    reply_markup=back_only("adm:backup"))
         else:
             await safe_edit(q, f"⚠️ بکاپ ناموفق بود: {(latest or {}).get('status')}",
                             reply_markup=back_only("adm:backup"))
@@ -1864,15 +1983,71 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         bid = int(route.split(":")[1])
         if await _deny(update, tg_id, "backup"):
             return True
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ ارسال بکاپ فقط برای مدیر اصلی مجاز است.",
+                            reply_markup=back_only("adm:backup"))
+            return True
         b = next((x for x in admin_service.list_backups(30) if x["id"] == bid), None)
         if not b:
             await safe_edit(q, "⚠️ بکاپ یافت نشد.", reply_markup=back_only("adm:backup"))
             return True
-        path = Path(b["path"]) / b["filename"]
-        data = await asyncio.to_thread(path.read_bytes)
-        await context.bot.send_document(chat_id=tg_id, document=data, filename=b["filename"],
-                                        caption="💾 فایل بکاپ (رمزنگاری‌شده)",
-                                        reply_markup=back_only("admin"))
+        if not admin_service.get_backup_channel_id():
+            await safe_edit(q, "⚠️ هنوز کانال مقصد بکاپ تنظیم نشده است؛ فایل جایی ارسال نشد.\n"
+                            "از دکمه «📣 اتصال کانال بکاپ» کانال را وصل کنید.",
+                            reply_markup=back_only("adm:backup"))
+            return True
+        try:
+            await send_backup_to_channel(context.bot, b)
+            await safe_edit(q, "✅ فایل بکاپ به کانال ارسال شد.",
+                            reply_markup=back_only("adm:backup"))
+        except Exception as e:  # noqa: BLE001
+            await safe_edit(q, f"⚠️ ارسال به کانال ناموفق بود:\n{str(e)[:300]}",
+                            reply_markup=back_only("adm:backup"))
+    elif route == "backuptime":
+        if await _deny(update, tg_id, "backup"):
+            return True
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ تغییر ساعت بکاپ فقط برای مدیر اصلی مجاز است.",
+                            reply_markup=back_only("adm:backup"))
+            return True
+        set_state(context, "adm_backup_time")
+        await safe_edit(q, f"🕒 ساعت بکاپ روزانه را به وقت ایران ارسال کنید (مثلاً 03:00 یا 3:30).\n"
+                        f"ساعت فعلی: {admin_service.get_backup_time()}",
+                        reply_markup=back_only("adm:backup"))
+    elif route == "backupchannel":
+        if await _deny(update, tg_id, "backup"):
+            return True
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ اتصال کانال بکاپ فقط برای مدیر اصلی مجاز است.",
+                            reply_markup=back_only("adm:backup"))
+            return True
+        set_state(context, "adm_backup_channel")
+        await safe_edit(q, "📣 کانال مقصد بکاپ را وصل کنید:\n"
+                        "۱) هر پیامی را از داخل کانال (که ربات در آن ادمین است) به همین چت فوروارد کنید، یا\n"
+                        "۲) شناسه عددی کانال (مثل -1001234567890) یا @نام_عمومی_کانال را بفرستید.\n"
+                        "⚠️ لینک دعوت https://t.me/+... برای ارسال مستقیم قابل استفاده نیست.\n"
+                        "برای حذف مقصد «-» بفرستید.",
+                        reply_markup=back_only("adm:backup"))
+    elif route.startswith("backuprestoreok:"):
+        _bid = int(route.split(":")[1])
+        await _restore_backup_confirmed(update, context, tg_id, _bid)
+    elif route.startswith("backuprestore:"):
+        _bid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "backup"):
+            return True
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ بازگردانی بکاپ فقط برای مدیر اصلی مجاز است.",
+                            reply_markup=back_only("adm:backup"))
+            return True
+        _b = next((x for x in admin_service.list_backups(30) if x["id"] == _bid), None)
+        if not _b:
+            await safe_edit(q, "⚠️ بکاپ یافت نشد.", reply_markup=back_only("adm:backup"))
+            return True
+        await safe_edit(q, f"♻️ بازگردانی بکاپ «{_b['filename']}» ({fmt_dt(_b['created_at'], False)})؟\n\n"
+                        "⚠️ دیتابیس فعلی با محتوای این بکاپ جایگزین می‌شود و تغییرات بعد از آن بکاپ از بین می‌رود.\n"
+                        "قبل از بازگردانی، یک بکاپ ایمنی از وضعیت فعلی ساخته می‌شود.",
+                        reply_markup=menu([[("✅ بله، بازگردانی کن", f"adm:backuprestoreok:{_bid}")],
+                                           [("❌ انصراف", "adm:backup")]], "adm:backup"))
     elif route == "exports":
         await _show_exports_admin(update, tg_id)
     elif route.startswith("exp:"):
@@ -2385,6 +2560,73 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("admin"))
             return True
         await update.message.reply_text("✅ هزینه ثبت شد.", reply_markup=back_only("admin"))
+        return True
+
+    if kind == "adm_backup_time":
+        clear_state(context)
+        try:
+            _norm = admin_service.set_backup_time(text or "")
+        except ValueError:
+            await update.message.reply_text(
+                "⚠️ ساعت معتبر نیست؛ مثلاً به شکل 03:00 یا 3:30 (به وقت ایران) بفرستید.",
+                reply_markup=back_only("adm:backup"))
+            return True
+        try:
+            _jq = getattr(getattr(context, "application", None), "job_queue", None)
+            if _jq:
+                schedule_daily_backup(_jq)
+        except Exception:  # noqa: BLE001
+            pass
+        await update.message.reply_text(
+            f"✅ ساعت بکاپ روزانه {_norm} (به وقت ایران) ذخیره شد.",
+            reply_markup=back_only("adm:backup"))
+        return True
+
+    if kind == "adm_backup_channel":
+        if await handle_backup_channel_forward(update, context, state):
+            return True
+        clear_state(context)
+        _raw = (text or "").strip()
+        if _raw == "-":
+            admin_service.set_backup_channel_id("")
+            await update.message.reply_text(
+                "✅ کانال مقصد بکاپ حذف شد؛ بکاپ‌ها دیگر جایی ارسال نمی‌شوند.",
+                reply_markup=back_only("adm:backup"))
+            return True
+        _dest, _err = None, None
+        if _raw.startswith("@"):
+            if re.fullmatch(r"@[A-Za-z0-9_]{5,32}", _raw):
+                _dest = _raw
+            else:
+                _err = "نام عمومی کانال معتبر نیست (مثل @mybackupchannel)."
+        elif re.search(r"t\.me/\+", _raw):
+            _err = ("لینک دعوت (https://t.me/+...) مستقیم قابل استفاده نیست؛ "
+                    "یک پیام از داخل کانال فوروارد کنید یا شناسه عددی کانال (-100...) بفرستید.")
+        elif "t.me/" in _raw:
+            _uname = _raw.split("t.me/", 1)[1].strip("/").split("/")[0].split("?")[0]
+            if re.fullmatch(r"[A-Za-z0-9_]{5,32}", _uname or ""):
+                _dest = "@" + _uname
+            else:
+                _err = "لینک کانال معتبر نیست."
+        elif re.fullmatch(r"-\d+", _raw):
+            _dest = _raw
+        else:
+            _err = "شناسه کانال باید عددی و با -100 شروع شود، یا @نام_عمومی_کانال باشد."
+        if _err or not _dest:
+            await update.message.reply_text(f"⚠️ {_err}", reply_markup=back_only("adm:backup"))
+            return True
+        if _dest.startswith("@"):
+            try:
+                _chat = await context.bot.get_chat(_dest)
+                _cid = getattr(_chat, "id", None)
+                if isinstance(_cid, int):
+                    _dest = str(_cid)
+            except Exception:  # noqa: BLE001 — نام عمومی خودش هم مقصد معتبر است
+                pass
+        admin_service.set_backup_channel_id(_dest)
+        await update.message.reply_text(
+            f"✅ کانال مقصد بکاپ ذخیره شد: {_dest}\nبکاپ‌ها فقط به همین کانال ارسال می‌شوند.",
+            reply_markup=back_only("adm:backup"))
         return True
 
     if kind == "adm_test_profile":

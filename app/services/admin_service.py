@@ -6,6 +6,7 @@
 from __future__ import annotations
 import os
 import random
+import re
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Optional
 
 from sqlalchemy import and_, delete as sa_delete, func, or_, select, update as sa_update
 
+from app.config import settings
 from app.database import SessionLocal
 from app.models import (
     Admin, Backup, BotButton, BotMessage, Commission, Coupon, Expense, MikroTikServer,
@@ -240,6 +242,64 @@ def toggle_setting(key: str) -> str:
     new = "false" if cur == "true" else "true"
     set_setting(key, new)
     return new
+
+
+# ---------------------------------------------------------------------------
+# تنظیمات بکاپ روزانه: ساعت اجرا + کانال مقصد (ذخیره در دیتابیس، قابل تغییر از پنل مدیر)
+# ---------------------------------------------------------------------------
+BACKUP_TIME_KEY = "backup_time"
+BACKUP_CHANNEL_KEY = "backup_channel_id"
+_BACKUP_TIME_RE = re.compile(r"^\s*(\d{1,2})[:.](\d{1,2})\s*$")
+
+
+def parse_backup_time(value) -> Optional[str]:
+    """«3:5»/«03:05» -> «03:05»؛ ورودی نامعتبر -> None."""
+    m = _BACKUP_TIME_RE.match(str(value or ""))
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2))
+    if not (0 <= h <= 23 and 0 <= mi <= 59):
+        return None
+    return f"{h:02d}:{mi:02d}"
+
+
+def get_backup_time() -> str:
+    """ساعت بکاپ روزانه (HH:MM به وقت ایران): تنظیم پنل، وگرنه env، وگرنه 03:00."""
+    return (parse_backup_time(get_setting(BACKUP_TIME_KEY))
+            or parse_backup_time(getattr(settings, "backup_time", ""))
+            or "03:00")
+
+
+def set_backup_time(value: str) -> str:
+    norm = parse_backup_time(value)
+    if norm is None:
+        raise ValueError("format")
+    set_setting(BACKUP_TIME_KEY, norm)
+    return norm
+
+
+def get_backup_channel_id() -> str:
+    """مقصد ارسال بکاپ: شناسه عددی کانال (مثل -100...) یا @نام عمومی کانال."""
+    for key in (BACKUP_CHANNEL_KEY, "backup_channel", "backup_chat_id"):
+        v = (get_setting(key) or "").strip()
+        if v:
+            return v
+    return (getattr(settings, "backup_channel_id", "") or "").strip()
+
+
+def set_backup_channel_id(value: str) -> str:
+    v = str(value or "").strip()
+    set_setting(BACKUP_CHANNEL_KEY, v)
+    return v
+
+
+def ensure_backup_defaults() -> None:
+    """مقداردهی اولیه تنظیمات بکاپ از env وقتی هنوز در دیتابیس نیستند."""
+    if get_setting(BACKUP_TIME_KEY) is None:
+        set_setting(BACKUP_TIME_KEY, get_backup_time())
+    _chan_env = (getattr(settings, "backup_channel_id", "") or "").strip()
+    if _chan_env and get_setting(BACKUP_CHANNEL_KEY) is None:
+        set_setting(BACKUP_CHANNEL_KEY, _chan_env)
 
 
 def get_message_text(key: str) -> Optional[str]:

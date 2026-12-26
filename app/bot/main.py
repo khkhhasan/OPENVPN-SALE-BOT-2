@@ -31,7 +31,7 @@ from app.bot.common import build_ovpn_config, get_or_create_user  # re-export (�
 from app.bot.i18n import PAYMENT_RECEIPT_SENT
 from app.services import admin_service
 from app.services import referral as referral_svc
-from app.scheduler.jobs import send_expiry_reminders, start_scheduler
+from app.scheduler.jobs import schedule_daily_backup, send_expiry_reminders, start_scheduler
 
 __all__ = ["build_application", "build_ovpn_config", "get_or_create_user", "main"]
 
@@ -100,6 +100,10 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """دریافت تصویر رسید کارت‌به‌کارت و اطلاع به مدیران."""
+    _state = common.get_state(context)
+    if _state and _state.get("kind") == "adm_backup_channel":
+        await admin_handlers.handle_backup_channel_forward(update, context, _state)
+        return
     if not update.message or not update.message.photo:
         return
     tg_id = update.message.from_user.id
@@ -151,6 +155,9 @@ async def media_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     state = common.get_state(context)
     kind = (state or {}).get("kind") or ""
+    if kind == "adm_backup_channel":
+        await admin_handlers.handle_backup_channel_forward(update, context, state)
+        return
     if kind in ("adm_srv_ovpn", "adm_default_ovpn"):
         await admin_handlers.handle_document(update, context, state)
         return
@@ -205,6 +212,8 @@ def build_application() -> Application:
     if app.job_queue:
         app.job_queue.run_repeating(_reminder_callback, interval=6 * 3600, first=60,
                                     name="expiry_reminders")
+        # بکاپ روزانه: ساعت از تنظیمات پنل (به وقت ایران)؛ ارسال فایل فقط به کانال مقصد
+        schedule_daily_backup(app.job_queue)
     return app
 
 
@@ -213,7 +222,7 @@ def main():
         print("⚠️ TELEGRAM_BOT_TOKEN تنظیم نشده است. ربات اجرا نمی‌شود.")
         return
     app = build_application()
-    start_scheduler()
+    start_scheduler(schedule_backup=app.job_queue is None)
     print(f"🤖 ربات در حال اجراست... (نسخه {APP_VERSION})")
     app.run_polling(allowed_updates=["message", "callback_query"])
 

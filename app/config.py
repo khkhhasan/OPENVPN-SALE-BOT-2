@@ -47,6 +47,7 @@ class Settings(BaseModel):
     backup_dir: str = Field(default="./data/backups", alias="BACKUP_DIR")
     backup_retention: int = Field(default=7, alias="BACKUP_RETENTION")
     backup_time: str = Field(default="03:00", alias="BACKUP_TIME")
+    backup_channel_id: str = Field(default="", alias="BACKUP_CHANNEL_ID")
 
     @classmethod
     def load(cls) -> "Settings":
@@ -79,6 +80,7 @@ class Settings(BaseModel):
             "BACKUP_DIR": os.getenv("BACKUP_DIR", "./data/backups"),
             "BACKUP_RETENTION": int(os.getenv("BACKUP_RETENTION", "7")),
             "BACKUP_TIME": os.getenv("BACKUP_TIME", "03:00"),
+            "BACKUP_CHANNEL_ID": os.getenv("BACKUP_CHANNEL_ID", ""),
         }
         return cls(**raw)
 

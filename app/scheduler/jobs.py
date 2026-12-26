@@ -6,10 +6,19 @@
   قانون Thread/Event-Loop ربات نقض نشود.
 """
 from __future__ import annotations
+import asyncio
+import logging
 import os
 import subprocess
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
+from datetime import time as _dtime
+
+try:
+    from zoneinfo import ZoneInfo
+    _BACKUP_TZ = ZoneInfo("Asia/Tehran")
+except Exception:  # noqa: BLE001
+    _BACKUP_TZ = timezone(timedelta(hours=3, minutes=30), name="Asia/Tehran")
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -21,6 +30,10 @@ from app.models import UserAccount, User, AuditLog, Backup
 from app.mikrotik import user_manager as um
 from app.mikrotik.client import MikroTikClientError
 from app.config import settings
+from app.security.crypto import decrypt_bytes, encrypt_bytes
+from app.services.admin_service import ensure_backup_defaults, get_backup_channel_id, get_backup_time
+
+logger = logging.getLogger(__name__)
 
 
 def _now() -> datetime:
@@ -141,16 +154,21 @@ def sync_usage_job():
                 continue
 
 
+def _backup_dir() -> Path:
+    d = settings.data_dir / "backups"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def backup_job():
-    """بکاپ روزانه رمزنگاری‌شده دیتابیس (Fernet با ENCRYPTION_KEY).
+    """بکاپ رمزنگاری‌شده دیتابیس (Fernet با ENCRYPTION_KEY) با تاریخ و ساعت ایران روی نام فایل.
 
-    بازیابی: اسکریپت scripts/restore_backup.py فایل .enc را رمزگشایی می‌کند.
+    بازیابی: از پنل مدیریت (بکاپ ← بازگردانی) یا اسکریپت scripts/restore_backup.py.
+    خروجی: دیکشنری رکورد بکاپ (filename/path/status/...) برای ارسال به کانال.
     """
-    from app.security.crypto import encrypt_bytes
-
-    backup_dir = settings.data_dir / "backups"
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    ts = _now().strftime("%Y%m%d_%H%M%S")
+    backup_dir = _backup_dir()
+    # تاریخ روی نام فایل به وقت ایران است تا با ساعت بکاپ روزانه (مثلاً 03:00) یکی باشد.
+    ts = _now().astimezone(_BACKUP_TZ).strftime("%Y%m%d_%H%M%S")
     url = settings.database_url
     status, size, filename = "ok", 0, f"backup_{ts}"
     try:
@@ -159,7 +177,7 @@ def backup_job():
             raw = src.read_bytes()
             suffix = ".db.enc"
         else:
-            raw = subprocess.run(["pg_dump", url], capture_output=True,
+            raw = subprocess.run(["pg_dump", "--clean", "--if-exists", url], capture_output=True,
                                  check=True, env={**os.environ}).stdout
             suffix = ".sql.enc"
         enc = encrypt_bytes(raw)
@@ -169,17 +187,110 @@ def backup_job():
         size = len(enc)
     except Exception as e:  # noqa: BLE001
         status = f"error: {e}"
+    record = {"filename": filename, "status": status, "size_bytes": size,
+              "is_encrypted": (status == "ok"), "path": str(backup_dir),
+              "created_at": _now()}
     with SessionLocal() as db:
-        db.add(Backup(filename=filename, created_at=_now(),
-                      status=status, size_bytes=size,
-                      is_encrypted=(status == "ok"), path=str(backup_dir)))
+        row = Backup(filename=filename, created_at=record["created_at"],
+                     status=status, size_bytes=size,
+                     is_encrypted=(status == "ok"), path=str(backup_dir))
+        db.add(row)
         db.commit()
+        record["id"] = row.id
     try:
         files = sorted(backup_dir.glob("backup_*"), key=lambda x: x.stat().st_mtime)
         for old in files[: max(0, len(files) - settings.backup_retention)]:
             old.unlink(missing_ok=True)
     except Exception:  # noqa: BLE001
         pass
+    return record
+
+
+async def send_backup_to_channel(bot, backup) -> bool:
+    """ارسال فایل بکاپ فقط به کانال مقصد (تنظیم از پنل مدیر). False یعنی کانال تنظیم نشده."""
+    chat_id = get_backup_channel_id()
+    if not chat_id:
+        return False
+    path = Path(backup.get("path") or "") / backup.get("filename", "")
+    if not path.is_file():
+        raise FileNotFoundError(f"فایل بکاپ یافت نشد: {path}")
+    data = await asyncio.to_thread(path.read_bytes)
+    caption = f"💾 بکاپ سیستم (رمزنگاری‌شده)\n📄 {backup.get('filename', '')}"
+    try:
+        from app.bot.common import fmt_dt as _fmt_dt_b
+        _created = backup.get("created_at")
+        if _created is not None:
+            caption += f"\n📅 تاریخ بکاپ: {_fmt_dt_b(_created)} (به وقت ایران)"
+    except Exception:  # noqa: BLE001
+        pass
+    await bot.send_document(chat_id=chat_id, document=data,
+                            filename=path.name, caption=caption, reply_markup=None)
+    return True
+
+
+async def daily_backup_callback(context):
+    """بکاپ روزانه (JobQueue ربات، ساعت ایران از تنظیم پنل) + ارسال فقط به کانال."""
+    backup = await asyncio.to_thread(backup_job)
+    if not backup or backup.get("status") != "ok":
+        logger.error("بکاپ روزانه ناموفق بود: %s", (backup or {}).get("status"))
+        return
+    try:
+        sent = await send_backup_to_channel(context.bot, backup)
+        if not sent:
+            logger.warning("بکاپ روزانه ساخته شد ولی کانال مقصد تنظیم نشده است: %s",
+                           backup.get("filename"))
+    except Exception:  # noqa: BLE001
+        logger.exception("ارسال بکاپ روزانه به کانال ناموفق بود")
+
+
+def schedule_daily_backup(job_queue):
+    """ثبت/به‌روزرسانی جاب روزانه بکاپ روی JobQueue با ساعت فعلی تنظیمات (به وقت ایران)."""
+    if not job_queue:
+        return None
+    try:
+        for _job in job_queue.get_jobs_by_name("daily_backup"):
+            _job.schedule_removal()
+    except Exception:  # noqa: BLE001
+        pass
+    _hhmm = get_backup_time()
+    _h, _m = (int(x) for x in _hhmm.split(":"))
+    return job_queue.run_daily(daily_backup_callback,
+                               time=_dtime(_h, _m, tzinfo=_BACKUP_TZ),
+                               name="daily_backup")
+
+
+def decrypt_backup_to_staged(encrypted_path) -> Path:
+    """رمزگشایی فایل بکاپ و نوشتن نسخه خام کنار آن (فایل آماده بازگردانی). خطا = توقف، بدون تغییر دیتابیس."""
+    src = Path(encrypted_path)
+    raw = decrypt_bytes(src.read_bytes())
+    if src.name.endswith(".sql.enc"):
+        if not (b"PostgreSQL database dump" in raw or b"CREATE TABLE" in raw or b"COPY " in raw):
+            raise ValueError("محتوای بکاپ SQL معتبر نیست")
+    else:
+        if raw[:16] != b"SQLite format 3\x00":
+            raise ValueError("محتوای بکاپ SQLite معتبر نیست")
+    staged = src.parent / (".restore-staging-" + src.name.removesuffix(".enc"))
+    staged.write_bytes(raw)
+    return staged
+
+
+def apply_restored_backup(staged_path) -> None:
+    """اعمال فایل خام بازگردانی روی دیتابیس زنده (فراخواننده باید اول اتصال‌ها را ببندد)."""
+    staged = Path(staged_path)
+    url = settings.database_url
+    if url.startswith("sqlite"):
+        target = Path(url.replace("sqlite:///", ""))
+        if not str(target) or str(target) == ":memory:":
+            raise ValueError("بازگردانی روی دیتابیس حافظه‌ای مجاز نیست")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.parent / (target.name + ".restore-tmp")
+        tmp.write_bytes(staged.read_bytes())
+        for _suf in ("-wal", "-shm", "-journal"):
+            Path(str(target) + _suf).unlink(missing_ok=True)
+        os.replace(tmp, target)
+    else:
+        subprocess.run(["psql", url, "-v", "ON_ERROR_STOP=1", "-f", str(staged)],
+                       check=True, capture_output=True, text=True, env={**os.environ})
 
 
 async def send_expiry_reminders(bot):
@@ -263,8 +374,17 @@ def repair_concurrent_job():
         pass
 
 
-def start_scheduler():
-    """زمان‌بند پس‌زمینه (بدون وابستگی به ایونت‌لوپ ربات)."""
+def start_scheduler(schedule_backup: bool = True):
+    """زمان‌بند پس‌زمینه (بدون وابستگی به ایونت‌لوپ ربات).
+
+    بکاپ روزانه اصلی روی JobQueue ربات ثبت می‌شود (schedule_daily_backup در main)
+    تا هم ساعت آن از پنل قابل تغییر باشد و هم ارسال به کانال داخل ایونت‌لوپ انجام شود؛
+    schedule_backup=True فقط برای وقتی است که JobQueue در دسترس نباشد.
+    """
+    try:
+        ensure_backup_defaults()
+    except Exception:  # noqa: BLE001
+        pass
     sched = BackgroundScheduler()
     sched.add_job(check_expiry_job, IntervalTrigger(minutes=10), id="expiry")
     # سینک مصرف: اجرای فوری هنگام استارت (پر شدن مصرف یوزرهای ایمپورت‌شده) + هر ۱۵ دقیقه
@@ -273,7 +393,9 @@ def start_scheduler():
     # اصلاح اکانت‌های قبلی: اجرای فوری هنگام استارت ربات + تکرار هر ۱۲ ساعت
     sched.add_job(repair_concurrent_job, IntervalTrigger(hours=12),
                   id="repair_concurrent", next_run_time=_now())
-    h, m = (settings.backup_time.split(":") + ["0", "0"])[:2]
-    sched.add_job(backup_job, CronTrigger(hour=int(h), minute=int(m)), id="backup")
+    if schedule_backup:
+        _bh, _bm = (int(x) for x in get_backup_time().split(":"))
+        sched.add_job(backup_job, CronTrigger(hour=_bh, minute=_bm,
+                                              timezone=_BACKUP_TZ), id="backup")
     sched.start()
     return sched
