@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.49")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.50")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.49" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.50" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.49" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.50" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2988,10 +2988,10 @@ try:
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_imp_id}", 111))
     _pm_pw = _q.edit_message_text.call_args.kwargs["reply_markup"]
     _cbs_pw = _markup_cbs(_pm_pw)
-    check("اکانت بدون رمز ذخیره‌شده: دکمه خواندن رمز از سرور هست و کانفیگ هنوز نیست",
-          f"adm:accpwset:{_ac_imp_id}" in _cbs_pw and f"adm:accfg:{_ac_imp_id}" not in _cbs_pw
-          and any("خواندن رمز از سرور" in b.text for row in _pm_pw.inline_keyboard for b in row)
-          and "در سیستم ذخیره نشده است" in str(_q.edit_message_text.call_args.args[0]))
+    check("با بازشدن صفحه اکانت بدون رمز: رمز خودکار از سرور خوانده و پسورد+کانفیگ همان اول حاضرند",
+          f"adm:accfg:{_ac_imp_id}" in _cbs_pw and f"adm:accpwset:{_ac_imp_id}" not in _cbs_pw
+          and "ExistingPw123" in str(_q.edit_message_text.call_args.args[0])
+          and _pw_set_calls == [])
     _pw_get_calls.clear()
     _upd2, _q2 = _fake_cb(f"adm:accpwset:{_ac_imp_id}", tg=2001)
     _asyncio.run(_adm_h.handle_callback(_upd2, _NS(user_data={}, bot=_AMock()), f"adm:accpwset:{_ac_imp_id}", 2001))
@@ -3004,8 +3004,7 @@ try:
     _txt_pw = str(_q.edit_message_text.call_args.args[0])
     _cbs_pw2 = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
     check("رمز فعلی از MikroTik خوانده و پسورد در صفحه نشان داده می‌شود (رمز جدید ست نشد)",
-          len(_pw_get_calls) == 1 and _pw_get_calls[0][1] == "vpnadmimp"
-          and _pw_set_calls == []
+          _pw_get_calls == [] and _pw_set_calls == []
           and _card_pw["password"] == "ExistingPw123" and "ExistingPw123" in _txt_pw)
     check("بعد از خواندن رمز دکمه دریافت کانفیگ فعال می‌شود",
           f"adm:accfg:{_ac_imp_id}" in _cbs_pw2 and f"adm:accpwset:{_ac_imp_id}" not in _cbs_pw2)
@@ -3015,5 +3014,55 @@ try:
 finally:
     _prov_pw.um.get_user_password = _orig_get_pw
     _prov_pw.um.set_user_password = _orig_set_pw2
+
+print("== نمایش همه اطلاعات اکانت از همان پیام اول جستجو (نسخه 1.3.50) ==")
+check("تعداد روزهای مانده: بدون انقضا نامحدود، گذشته صفر، ۳۶ ساعت گردبه‌بالا دو روز",
+      _common.remaining_days(None) is None
+      and _common.remaining_days(_dt.now(_tz.utc) - _td(days=1)) == 0
+      and _common.remaining_days(_dt.now(_tz.utc) + _td(hours=36)) == 2)
+from app.services import provisioning as _prov_auto
+_auto_get = []
+_auto_set = []
+_orig_get_auto = _prov_auto.um.get_user_password
+_orig_set_auto = _prov_auto.um.set_user_password
+def _fake_get_auto(server_id, username):
+    _auto_get.append((server_id, username))
+    return "AutoPw999"
+def _fake_set_auto(server_id, username, password):
+    _auto_set.append((server_id, username, password))
+_prov_auto.um.get_user_password = _fake_get_auto
+_prov_auto.um.set_user_password = _fake_set_auto
+try:
+    with SessionLocal() as db:
+        db.add(UserAccount(user_id=None, username="vpnadmimp3", password_encrypted="",
+                           server_id=server_id, status="active",
+                           expires_at=_dt.now(_tz.utc) + _td(days=30)))
+        db.commit()
+        _ac_imp3_id = db.query(UserAccount).filter_by(username="vpnadmimp3").first().id
+        db.add(UserAccount(user_id=None, username="vpnadmimp4", password_encrypted="",
+                           server_id=server_id, status="active",
+                           expires_at=_dt.now(_tz.utc) + _td(days=30)))
+        db.commit()
+        _ac_imp4_id = db.query(UserAccount).filter_by(username="vpnadmimp4").first().id
+    _upd, _q = _fake_cb(f"adm:acc:{_ac_imp3_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_imp3_id}", 111))
+    _txt_auto = str(_q.edit_message_text.call_args.args[0])
+    _cbs_auto = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+    check("از همان پیام اول جستجو: یوزر/پسورد خودکار از سرور خوانده و همه اطلاعات + دکمه کانفیگ حاضر است",
+          _auto_get == [(server_id, "vpnadmimp3")] and _auto_set == []
+          and "vpnadmimp3" in _txt_auto and "AutoPw999" in _txt_auto
+          and "📅 شروع:" in _txt_auto and "انقضا:" in _txt_auto
+          and "دانلود:" in _txt_auto and "آپلود:" in _txt_auto and "مصرف:" in _txt_auto
+          and "حجم باقی‌مانده:" in _txt_auto
+          and "روزهای باقی‌مانده از سرویس: 30 روز" in _txt_auto
+          and f"adm:accfg:{_ac_imp3_id}" in _cbs_auto)
+    _auto_get.clear()
+    _upd, _q = _fake_cb(f"adm:acc:{_ac_imp4_id}", tg=2001)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_imp4_id}", 2001))
+    check("خواندن خودکار رمز هنگام نمایش فقط برای مدیر اصلی انجام می‌شود",
+          _auto_get == [] and _auto_set == [])
+finally:
+    _prov_auto.um.get_user_password = _orig_get_auto
+    _prov_auto.um.set_user_password = _orig_set_auto
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

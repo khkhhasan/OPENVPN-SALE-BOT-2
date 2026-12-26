@@ -562,6 +562,8 @@ def _acc_admin_text(c: dict) -> str:
         _pw_line = "قابل خواندن نیست"
     else:
         _pw_line = "در سیستم ذخیره نشده است (با دکمه زیر رمز فعلی از سرور خوانده می‌شود)"
+    _days_left = common.remaining_days(c['expires_at'])
+    _days_line = "نامحدود" if _days_left is None else f"{_days_left} روز"
     return (f"👤 اکانت OpenVPN:\n<code>{_html.escape(str(c['username']))}</code>\n"
             f"🔑 رمز عبور (برای کپی روی آن ضربه بزنید):\n{_pw_line}\n"
             f"مالک تلگرام: {owner}\n{_sup_line}"
@@ -573,6 +575,7 @@ def _acc_admin_text(c: dict) -> str:
             f"⬆️ آپلود: {fmt_bytes(c.get('upload_used_bytes', 0), '0 B')}\n"
             f"📦 حجم باقی‌مانده: {fmt_bytes(max(int(c['volume_limit_bytes'] or 0) - int(c['volume_used_bytes'] or 0), 0), '0 B') if c['volume_limit_bytes'] else 'نامحدود'}"
             f" — ⏳ مدت باقی‌مانده: {common._remaining_time_label(c['expires_at'])}\n"
+            f"🗓 روزهای باقی‌مانده از سرویس: {_days_line}\n"
             f"🔗 اتصال همزمان مجاز: {c['concurrent_limit']}\n"
             f"نوع: {'اضافی' if c['is_extra'] else ('تست' if c['is_test'] else 'اصلی')}")
 
@@ -626,6 +629,16 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int, notice: s
                         "⚠️ اکانت یافت نشد یا متعلق به شما نیست.",
                         reply_markup=back_only("admin"))
         return
+    if not c.get("password") and _is_super_admin(tg_id):
+        # از همان اول: رمز فعلی اگر در سیستم نیست از سرور خوانده و ذخیره می‌شود
+        # تا یوزر/پسورد و دکمه کانفیگ بدون کلیک اضافه در همین پیام باشند.
+        try:
+            await asyncio.to_thread(fetch_account_password_for_admin, acc_id, tg_id)
+            _c2 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+            if _c2:
+                c = _c2
+        except Exception:  # noqa: BLE001 — نشد؛ دکمه خواندن دستی زیر پیام می‌ماند
+            pass
     back = f"adm:user:{c['user_id']}" if c.get("user_id") else "adm:users"
     rows = []
     if c.get("password"):

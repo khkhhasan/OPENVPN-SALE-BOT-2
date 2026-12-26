@@ -340,6 +340,19 @@ def _remaining_time_label(expires_at) -> str:
     return "کمتر از یک ساعت"
 
 
+
+def remaining_days(expires_at) -> Optional[int]:
+    """تعداد روزهای باقی‌مانده تا انقضا (گردبه‌بالا)؛ None یعنی بدون انقضا (نامحدود)."""
+    exp = aware(expires_at)
+    if not exp:
+        return None
+    _secs = (exp - datetime.now(timezone.utc)).total_seconds()
+    if _secs <= 0:
+        return 0
+    _full = int(_secs // 86400)
+    return _full + (1 if _secs % 86400 else 0)
+
+
 def user_accounts_summary(tg_id: int) -> str:
     """خلاصه مصرف اکانت‌های کاربر برای صفحه اول ربات.
 
