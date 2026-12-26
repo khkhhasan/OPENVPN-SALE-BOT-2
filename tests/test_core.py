@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.44")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.45")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.44" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.45" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.44" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.45" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2836,8 +2836,10 @@ _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:backup", 111))
 _pm_bp = _q.edit_message_text.call_args.kwargs["reply_markup"]
 _cbs_bp2 = _markup_cbs(_pm_bp)
 _btn_texts_bp = [b.text for row in _pm_bp.inline_keyboard for b in row]
-check("صفحه بکاپ دکمه ارسال به کانال و دکمه تغییر لینک کانال دارد",
-      "adm:backuplatest" in _cbs_bp2 and "adm:backupchannel" in _cbs_bp2
+check("صفحه بکاپ یک دکمه واحد بکاپ سریع+ارسال و دکمه تغییر لینک کانال دارد",
+      "adm:backupnow" in _cbs_bp2 and "adm:backuplatest" not in _cbs_bp2
+      and "adm:backupchannel" in _cbs_bp2
+      and any("بکاپ سریع و ارسال به کانال" in t for t in _btn_texts_bp)
       and any("تغییر لینک کانال بکاپ" in t for t in _btn_texts_bp))
 admin_service.set_backup_channel_id("-100111222333")
 _upd, _q = _fake_cb("adm:backuplatest", tg=111)

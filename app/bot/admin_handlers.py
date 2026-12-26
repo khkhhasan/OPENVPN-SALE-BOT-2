@@ -1181,8 +1181,7 @@ async def _show_backup_admin(update: Update, tg_id: int):
              f"🔁 ارسال خودکار روزانه: {'روشن ✅' if _auto_s else 'خاموش ❌'}",
              f"📣 کانال دریافت بکاپ: {_chan}\n"]
     rows = [
-        [("⚡ بکاپ سریع + ارسال به کانال", "adm:backupnow")],
-        [("📣 ارسال بکاپ به کانال", "adm:backuplatest")],
+        [("⚡ بکاپ سریع و ارسال به کانال", "adm:backupnow")],
         [("🔁 ارسال خودکار روزانه", "adm:backupauto")],
         [("🕒 ساعت بکاپ روزانه", "adm:backuptime")],
         [("🔗 تغییر لینک کانال بکاپ", "adm:backupchannel")],
