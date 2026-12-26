@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.36 است", APP_VERSION == "1.3.36")
+check("نسخه ربات 1.3.37 است", APP_VERSION == "1.3.37")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.36" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.37" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.36" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.37" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2573,6 +2573,14 @@ check("README: توضیحات نسخه‌ها بالای README نیست؛ هر 
       and "Release جدا برای هر نسخه در گیت‌هاب (۱.۳.۳۵)" not in _readme_src
       and "حذف /start از سابقه چت مدیر (۱.۳.۳۳)" not in _readme_src
       and "توضیح تغییرات هر نسخه در Release خودش" in _readme_src)
+check("README: تاریخچه آپدیت‌ها و قابلیت‌های قدیمی حذف شده و بعد از معرفی پروژه مستقیم نصب می‌آید",
+      "چه چیزی پیاده‌سازی و تست شده است" not in _readme_src
+      and "معماری محدودیت‌ها روی MikroTik" not in _readme_src
+      and "فاز ۲ — پیاده‌سازی شد" not in _readme_src
+      and "آپدیت ۱.۱ — رفع ایرادها" not in _readme_src
+      and "آپدیت ۱.۲ — پروفایل MikroTik" not in _readme_src
+      and "## ۱) نصب و اجرا" in _readme_src
+      and _readme_src.index("## ۱) نصب و اجرا") < _readme_src.index("#### روش ۱) نصب با Clone"))
 
 print("== ساخت خودکار GitHub Release جدا برای هر نسخه (نسخه 1.3.35) ==")
 _repo_root = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
