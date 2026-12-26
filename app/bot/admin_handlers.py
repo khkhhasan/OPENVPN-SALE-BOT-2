@@ -554,7 +554,7 @@ def _acc_admin_text(c: dict) -> str:
     """متن صفحه اکانت در پنل مدیریت (HTML)؛ یوزر/پسورد داخل <code> تا با یک ضربه کپی شوند."""
     owner = _html.escape(str(c.get("owner_telegram_id") or "بدون مالک (Claim نشده)"))
     _sup = c.get("support_admin") or {}
-    _sup_line = (f"پشتیبان فروش مالک: {_html.escape(str(_sup.get('display_name') or '—'))}\n"
+    _sup_line = (f"🛟 پشتیبان فروش مالک: {_html.escape(str(_sup.get('display_name') or '—'))}\n"
                  if _sup else "")
     _pw = c.get("password") or ""
     if _pw:
@@ -563,18 +563,20 @@ def _acc_admin_text(c: dict) -> str:
         _pw_line = "قابل خواندن نیست"
     else:
         _pw_line = "در سیستم ذخیره نشده است (با دکمه زیر رمز فعلی از سرور خوانده می‌شود)"
+    _status_icon = {"active": "🟢", "expired": "⏰", "disabled": "🔴",
+                    "suspended": "🟡", "blocked": "⛔"}.get(str(c.get("status") or ""), "⚙️")
     return (f"👤 اکانت OpenVPN:\n<code>{_html.escape(str(c['username']))}</code>\n"
             f"🔑 رمز عبور (برای کپی روی آن ضربه بزنید):\n{_pw_line}\n"
-            f"مالک تلگرام: {owner}\n{_sup_line}"
-            f"وضعیت: {_html.escape(status_fa(c['status']))}\nسرور: {_html.escape(str(c['server_name']))}\n"
+            f"👤 مالک تلگرام: {owner}\n{_sup_line}"
+            f"{_status_icon} وضعیت: {_html.escape(status_fa(c['status']))}\n🖥️ سرور: {_html.escape(str(c['server_name']))}\n"
             f"📅 شروع: {fmt_dt(c.get('created_at'))}\n"
-            f"انقضا: {fmt_dt(c['expires_at'])}\n"
-            f"📅 مصرف: {fmt_bytes(c['volume_used_bytes'], '0 B')} از {fmt_bytes(c['volume_limit_bytes'])}\n"
+            f"📅 انقضا: {fmt_dt(c['expires_at'])}\n"
+            f"📊 مصرف: {fmt_bytes(c['volume_used_bytes'], '0 B')} از {fmt_bytes(c['volume_limit_bytes'])}\n"
             f"⬇️ دانلود: {fmt_bytes(c.get('download_used_bytes', 0), '0 B')} — "
             f"⬆️ آپلود: {fmt_bytes(c.get('upload_used_bytes', 0), '0 B')}\n"
             f"📦 حجم باقی‌مانده: {fmt_bytes(max(int(c['volume_limit_bytes'] or 0) - int(c['volume_used_bytes'] or 0), 0), '0 B') if c['volume_limit_bytes'] else 'نامحدود'}\n"
             f"🔗 اتصال همزمان مجاز: {c['concurrent_limit']}\n"
-            f"نوع: {'اضافی' if c['is_extra'] else ('تست' if c['is_test'] else 'اصلی')}\n"
+            f"🏷️ نوع: {'اضافی' if c['is_extra'] else ('تست' if c['is_test'] else 'اصلی')}\n"
             f"⏳ مدت باقی‌مانده: {common._remaining_time_label(c['expires_at'])}")
 
 

@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.55")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.56")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.55" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.56" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.55" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.56" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3055,7 +3055,8 @@ try:
           and "📅 شروع:" in _txt_auto and "انقضا:" in _txt_auto
           and "دانلود:" in _txt_auto and "آپلود:" in _txt_auto and "مصرف:" in _txt_auto
           and "حجم باقی‌مانده:" in _txt_auto
-          and "روزهای باقی‌مانده از سرویس" not in _txt_auto and "📅 مصرف:" in _txt_auto
+          and "روزهای باقی‌مانده از سرویس" not in _txt_auto and "📊 مصرف:" in _txt_auto
+          and "📅 انقضا:" in _txt_auto
           and f"adm:accfg:{_ac_imp3_id}" in _cbs_auto)
     _auto_get.clear()
     _upd, _q = _fake_cb(f"adm:acc:{_ac_imp4_id}", tg=2001)
@@ -3296,8 +3297,23 @@ _txt55 = _adm_h._acc_admin_text(_acc55)
 check("خط اضافی «روزهای باقی‌مانده از سرویس» از پیام اکانت پنل مدیریت حذف شده است",
       "روزهای باقی‌مانده از سرویس" not in _txt55)
 check("کنار مصرف آیکون تاریخ آمده و مدت باقی‌مانده پایین پیام (بعد از نوع) است",
-      "📅 مصرف:" in _txt55
+      "📊 مصرف:" in _txt55
       and _txt55.index("⏳ مدت باقی‌مانده:") > _txt55.index("نوع:")
       and _txt55.index("⏳ مدت باقی‌مانده:") > _txt55.index("حجم باقی‌مانده:"))
+
+print("== آیکون متناسب پشت هر مورد پیام اکانت (نسخه 1.3.56) ==")
+_acc56 = dict(_acc55)
+_acc56["support_admin"] = {"display_name": "پشتیبان تست"}
+_txt56 = _adm_h._acc_admin_text(_acc56)
+check("پشت هر مورد پیام اکانت یک آیکون متناسب است (مالک/پشتیبان/وضعیت/سرور/انقضا/مصرف/نوع)",
+      all(_s56 in _txt56 for _s56 in (
+          "👤 مالک تلگرام:", "🛟 پشتیبان فروش مالک:", "🟢 وضعیت: فعال",
+          "🖥️ سرور:", "📅 شروع:", "📅 انقضا:", "📊 مصرف:",
+          "⬇️ دانلود:", "⬆️ آپلود:", "📦 حجم باقی‌مانده:",
+          "🔗 اتصال همزمان مجاز:", "🏷️ نوع:", "⏳ مدت باقی‌مانده:")))
+check("آیکون تاریخ پشت انقضاست نه مصرف و آیکون وضعیت با وضعیت اکانت عوض می‌شود",
+      "📅 مصرف:" not in _txt56
+      and "🔴 وضعیت:" in _adm_h._acc_admin_text({**_acc56, "status": "disabled"})
+      and "⏰ وضعیت:" in _adm_h._acc_admin_text({**_acc56, "status": "expired"}))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
