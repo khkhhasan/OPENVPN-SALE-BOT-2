@@ -60,7 +60,8 @@ async def show_main(update: Update, tg_id: int):
     if update.callback_query:
         await safe_edit(update.callback_query, text, reply_markup=kb)
     elif update.message:
-        await update.message.reply_text(text, reply_markup=kb)
+        common.track_sent_message(
+            tg_id, await update.message.reply_text(text, reply_markup=kb))
 
 
 async def show_referral_prompt(update: Update, tg_id: int):
@@ -73,7 +74,8 @@ async def show_referral_prompt(update: Update, tg_id: int):
     if update.callback_query:
         await safe_edit(update.callback_query, text, reply_markup=kb)
     elif update.message:
-        await update.message.reply_text(text, reply_markup=kb)
+        common.track_sent_message(
+            tg_id, await update.message.reply_text(text, reply_markup=kb))
 
 
 def _maint_blocked(update: Update, tg_id: int) -> bool:
@@ -91,8 +93,8 @@ async def _notify_admins(context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
             Admin.is_active.is_(True))).all())
     for tg in dict.fromkeys(ids):
         try:
-            await context.bot.send_message(chat_id=tg, text=text,
-                                           reply_markup=result_keyboard(tg, "admin"))
+            common.track_sent_message(tg, await context.bot.send_message(
+                chat_id=tg, text=text, reply_markup=result_keyboard(tg, "admin")))
         except Exception:  # noqa: BLE001
             continue
 
@@ -102,8 +104,8 @@ async def _notify_ticket_recipients(context: ContextTypes.DEFAULT_TYPE,
     """اعلان تیکت فقط به مسئول آن: پشتیبان فروش، یا مدیر اصلی پس از ارجاع."""
     for tg in admin_service.ticket_recipient_tg_ids(ticket_id):
         try:
-            await context.bot.send_message(chat_id=tg, text=text,
-                                           reply_markup=result_keyboard(tg, "admin"))
+            common.track_sent_message(tg, await context.bot.send_message(
+                chat_id=tg, text=text, reply_markup=result_keyboard(tg, "admin")))
         except Exception:  # noqa: BLE001
             continue
 
@@ -791,8 +793,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             "✅ با تأیید شما، کانفیگ و یوزر/پسورد برای کاربر ارسال می‌شود.")
         for _rtg in _recipients:
             try:
-                await context.bot.send_message(chat_id=_rtg, text=_idv_text,
-                                               reply_markup=_kb_idv)
+                common.track_sent_message(_rtg, await context.bot.send_message(
+                    chat_id=_rtg, text=_idv_text, reply_markup=_kb_idv))
             except Exception:  # noqa: BLE001
                 continue
         await safe_edit(

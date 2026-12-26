@@ -98,9 +98,7 @@ def _can_manage_account(tg_id: int, acc_id: int) -> bool:
 # ---------------------------------------------------------------------------
 # صفحه اصلی پنل و رسیدها
 # ---------------------------------------------------------------------------
-async def _show_admin_home(update: Update, tg_id: int):
-    if await _deny(update, tg_id):
-        return
+def _admin_home_content(tg_id: int):
     c = admin_service.dashboard_counts(_support_scope_id(tg_id))
     text = ("🛠 پنل مدیریت\n\n"
             f"👥 کاربران: {c['users']}\n✅ اکانت فعال: {c['active_accounts']}\n"
@@ -124,8 +122,33 @@ async def _show_admin_home(update: Update, tg_id: int):
     if has_perm(tg_id, "settings"):
         _chan_home = admin_service.get_setting("channel_url", "") or "—"
         items.append((f"📣 لینک کانال ({_chan_home[:28]})", "adm:setcard:channel_url"))
-    await safe_edit(update.callback_query, text,
-                    reply_markup=list_keyboard(items, "main", cols=2))
+    return text, list_keyboard(items, "main", cols=2)
+
+
+async def _show_admin_home(update: Update, tg_id: int):
+    if await _deny(update, tg_id):
+        return
+    text, kb = _admin_home_content(tg_id)
+    await safe_edit(update.callback_query, text, reply_markup=kb)
+
+
+async def show_admin_home_message(bot, tg_id: int):
+    """ارسال صفحه اصلی پنل به‌صورت پیام تازه (برای /start مدیر بعد از پاک‌سازی سابقه)."""
+    if not is_admin(tg_id):
+        return None
+    text, kb = _admin_home_content(tg_id)
+    msg = await bot.send_message(chat_id=tg_id, text=text, reply_markup=kb)
+    common.track_sent_message(tg_id, msg)
+    return msg
+
+
+async def _clear_admin_chat(update: Update, context: ContextTypes.DEFAULT_TYPE, tg_id: int):
+    """پاک‌کردن پیام‌های قبلی ربات در چت مدیر؛ پیام جاری پنل حفظ می‌شود."""
+    if not is_admin(tg_id):
+        return
+    q = update.callback_query
+    keep = getattr(getattr(q, "message", None), "message_id", None) if q else None
+    await common.clear_admin_chat_history(context.bot, tg_id, keep_message_id=keep)
 
 
 async def _show_pending_receipts(update: Update, tg_id: int, notice: str | None = None):
@@ -642,11 +665,11 @@ async def _send_account_config_to_admin(update: Update, context: ContextTypes.DE
     except Exception:  # noqa: BLE001 — روتر اصلی قبلاً پاسخ داده است
         pass
     try:
-        await context.bot.send_document(
+        common.track_sent_message(tg_id, await context.bot.send_document(
             chat_id=tg_id, document=common.ovpn_document_bytes(result),
             filename=f"{result['username']}.ovpn",
             caption=f"📄 کانفیگ اکانت {result['username']}",
-            reply_markup=back_only(f"adm:acc:{acc_id}"))
+            reply_markup=back_only(f"adm:acc:{acc_id}")))
     except Exception:  # noqa: BLE001 — ارسال فایل نشد؛ متن کانفیگ جایگزین می‌شود
         await context.bot.send_message(
             chat_id=tg_id,
@@ -1085,6 +1108,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                           data: str, tg_id: int) -> bool:
     q = update.callback_query
     if data == "admin":
+        await _clear_admin_chat(update, context, tg_id)
         await _show_admin_home(update, tg_id)
         return True
     if data == "adm_receipts" or data == "adm:receipts":
@@ -1099,6 +1123,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     route = data[4:]
 
     if route == "home":
+        await _clear_admin_chat(update, context, tg_id)
         await _show_admin_home(update, tg_id)
     elif route == "idvs":
         await _show_identity_requests(update, tg_id)

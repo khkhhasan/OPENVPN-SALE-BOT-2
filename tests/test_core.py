@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.30 است", APP_VERSION == "1.3.30")
+check("نسخه ربات 1.3.31 است", APP_VERSION == "1.3.31")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.30" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.31" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.30" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.31" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2494,6 +2494,42 @@ _ac_imp_text = str(_q.edit_message_text.call_args.args[0])
 _ac_imp_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs.get("reply_markup"))
 check("اکانت ایمپورت‌شده بدون پسورد ذخیره‌شده: پسورد «ذخیره نشده» است و دکمه کانفیگ ندارد",
       "در سیستم ذخیره نشده است" in _ac_imp_text and f"adm:accfg:{_ac_imp_id}" not in _ac_imp_cbs)
+
+print("== پاک‌شدن سابقه چت مدیر و باز شدن مستقیم پنل مدیریت (نسخه 1.3.31) ==")
+_common._TRACKED_MSG_IDS.pop(111, None)
+_common._TRACKED_MSG_IDS.pop(888090, None)
+_common.track_sent_message(111, _NS(message_id=9001))
+_common.track_sent_message(111, _NS(message_id=9002))
+_common.track_sent_message(888090, _NS(message_id=9003))
+check("فقط پیام‌های چت مدیر ردیابی می‌شوند (کاربر عادی نه)",
+      _common.tracked_message_ids(111) == [9001, 9002]
+      and _common.tracked_message_ids(888090) == [])
+_upd, _q = _fake_cb("admin", tg=111)
+_q.message.message_id = 9002
+_ctx_clean = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx_clean, "admin", 111))
+_clean_deleted = sorted(c.kwargs.get("message_id")
+                         for c in _ctx_clean.bot.delete_message.call_args_list)
+check("با ورود به پنل مدیریت، پیام‌های قبلی چت مدیر پاک می‌شوند و پیام جاری پنل می‌ماند",
+      _clean_deleted == [9001]
+      and "پنل مدیریت" in str(_q.edit_message_text.call_args.args[0])
+      and _common.tracked_message_ids(111) == [9002])
+_common.track_sent_message(111, _NS(message_id=9101))
+_start_admin_upd = _NS(
+    message=_NS(text="/start", reply_text=_AMock()),
+    callback_query=None,
+    effective_user=_NS(id=111, first_name="Admin", last_name="", username="admin"),
+    effective_chat=_NS(id=111))
+_start_admin_ctx = _NS(user_data={"stale": 1}, bot=_AMock())
+_asyncio.run(_main_h.start(_start_admin_upd, _start_admin_ctx))
+_start_deleted = sorted(c.kwargs.get("message_id")
+                        for c in _start_admin_ctx.bot.delete_message.call_args_list)
+_start_sent = str(_start_admin_ctx.bot.send_message.call_args.kwargs.get("text", ""))
+check("/start مدیر: سابقه قبلی پاک و مستقیم پنل مدیریت اجرا می‌شود",
+      _start_deleted == [9002, 9101]
+      and "پنل مدیریت" in _start_sent
+      and _start_admin_upd.message.reply_text.await_count == 0
+      and _start_admin_ctx.user_data.get("stale") is None)
 
 print("== مهاجرت جدول تأیید هویت روی دیتابیس قدیمی؛ پنل مدیریت نباید خطا بدهد (نسخه 1.3.27) ==")
 from sqlalchemy import inspect as _sa_inspect, text as _sa_text

@@ -44,6 +44,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("⛔ حساب کاربری شما مسدود است.",
                                         reply_markup=common.result_keyboard(user.telegram_id, "main"))
         return
+    if common.is_admin(user.telegram_id):
+        # مدیر همیشه مستقیم وارد پنل مدیریت می‌شود و سابقه پیام‌های قبلی ربات در
+        # چتش (تا جایی که این اجرا ردیابی کرده) پاک می‌شود تا فقط پنل فعلی بماند.
+        await common.clear_admin_chat_history(context.bot, user.telegram_id)
+        await admin_handlers.show_admin_home_message(context.bot, user.telegram_id)
+        return
     # اولین ورود: اگر معرف ندارد و سؤال «معرف داری؟» هنوز پرسیده نشده، اول آن را نشان بده
     # (مدیران و کاربران دارای معرف از لینک دعوت، نیازی به پرسش ندارند)
     if (not common.is_admin(user.telegram_id) and referral_svc.referral_enabled()
@@ -60,7 +66,7 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer()
     data = q.data or ""
     tg_id = q.from_user.id
-    if data in ("main", "admin"):
+    if data in ("main", "admin", "adm:home"):
         # بازگشت به خانه = شروع تازه (پاک‌شدن هر مرحله ورودی متنی باقی‌مانده)
         context.user_data.clear()
     if data == "admin" or data == "adm_receipts" or data.startswith(("adm:", "receipt:")):
@@ -119,11 +125,11 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup=common.result_keyboard(tg_id, "main"))
     for aid in dict.fromkeys(admin_ids):
         try:
-            await context.bot.send_message(
+            common.track_sent_message(aid, await context.bot.send_message(
                 chat_id=aid,
                 text=f"🧾 رسید جدید برای سفارش #{order_id} ثبت شد.\n"
                      "برای بررسی به پنل مدیریت ← رسیدهای در انتظار مراجعه کنید.",
-                reply_markup=common.result_keyboard(aid, "adm:receipts"))
+                reply_markup=common.result_keyboard(aid, "adm:receipts")))
         except Exception:  # noqa: BLE001
             continue
 

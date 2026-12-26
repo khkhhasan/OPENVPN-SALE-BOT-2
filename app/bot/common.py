@@ -606,22 +606,23 @@ async def deliver_account(bot, tg_id: int, result: dict, *, back: str = "main",
     kb = result_keyboard(tg_id, back)
     if intro_text:
         try:
-            await bot.send_message(chat_id=tg_id, text=intro_text, reply_markup=kb)
+            track_sent_message(tg_id, await bot.send_message(
+                chat_id=tg_id, text=intro_text, reply_markup=kb))
             sent["intro"] = True
         except Exception:  # noqa: BLE001
             logger.exception("ارسال پیام تأیید اکانت ناموفق بود (tg=%s)", tg_id)
     if not with_credentials:
         return sent
     try:
-        await bot.send_message(chat_id=tg_id, text=credentials_text(result),
-                               parse_mode="HTML", reply_markup=kb)
+        track_sent_message(tg_id, await bot.send_message(
+            chat_id=tg_id, text=credentials_text(result), parse_mode="HTML", reply_markup=kb))
         sent["credentials"] = True
     except Exception:  # noqa: BLE001
         logger.exception("ارسال پیام یوزر/پسورد ناموفق بود (tg=%s)", tg_id)
     try:
-        await bot.send_document(chat_id=tg_id, document=ovpn_document_bytes(result),
-                                filename=f"{result['username']}.ovpn",
-                                caption=caption, reply_markup=kb)
+        track_sent_message(tg_id, await bot.send_document(
+            chat_id=tg_id, document=ovpn_document_bytes(result),
+            filename=f"{result['username']}.ovpn", caption=caption, reply_markup=kb))
         sent["document"] = True
     except Exception:  # noqa: BLE001
         logger.exception("ارسال فایل کانفیگ ناموفق بود (tg=%s)", tg_id)
@@ -630,10 +631,10 @@ async def deliver_account(bot, tg_id: int, result: dict, *, back: str = "main",
                 result.get("host") or "", int(result.get("ovpn_port") or 1194),
                 result.get("ovpn_proto") or "tcp", int(result.get("server_id") or 0),
                 result.get("username") or "", result.get("password") or "")
-            await bot.send_message(
+            track_sent_message(tg_id, await bot.send_message(
                 chat_id=tg_id,
                 text=f"📄 ارسال فایل کانفیگ ممکن نشد؛ متن کانفیگ شما:\n{generated}",
-                reply_markup=kb)
+                reply_markup=kb))
             sent["fallback_text"] = True
         except Exception:  # noqa: BLE001
             logger.exception("ارسال متن جایگزین کانفیگ هم ناموفق بود (tg=%s)", tg_id)
@@ -704,6 +705,58 @@ def build_main_keyboard(tg_id: int):
     return kb
 
 
+# ردیابی پیام‌های ارسالی ربات در چت مدیران؛ برای «پاک‌کردن سابقه چت پنل مدیریت»
+# تلگرام API تاریخچه چت نمی‌دهد، پس فقط پیام‌هایی که این اجرا فرستاده/ویرایش کرده
+# شناخته می‌شوند و هنگام ورود دوباره به پنل، قبلی‌ها حذف می‌شوند تا فقط پیام
+# فعلی پنل بماند (حذف پیام قدیمی‌تر از محدودیت تلگرام بی‌صدا رد می‌شود).
+_TRACKED_MSG_IDS: dict[int, list[int]] = {}
+
+
+def track_sent_message(chat_id, message) -> None:
+    """ثبت شناسه پیام برای چت مدیر (message می‌تواند Message یا شناسه عددی باشد)."""
+    try:
+        cid = int(chat_id)
+        mid = int(getattr(message, "message_id", message))
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        if cid not in [int(x) for x in (settings.super_admin_ids or [])] and not is_admin(cid):
+            return
+    except Exception:  # noqa: BLE001
+        return
+    lst = _TRACKED_MSG_IDS.setdefault(cid, [])
+    if mid not in lst:
+        lst.append(mid)
+    del lst[:-300]
+
+
+def tracked_message_ids(chat_id) -> list[int]:
+    return list(_TRACKED_MSG_IDS.get(int(chat_id), []))
+
+
+async def clear_admin_chat_history(bot, tg_id: int, keep_message_id=None) -> int:
+    """حذف پیام‌های قبلی ربات در چت مدیر؛ پیام جاری پنل (keep) حفظ می‌شود."""
+    cid = int(tg_id)
+    ids = _TRACKED_MSG_IDS.pop(cid, [])
+    keep = None
+    try:
+        keep = int(keep_message_id) if keep_message_id is not None else None
+    except Exception:  # noqa: BLE001
+        keep = None
+    deleted = 0
+    for mid in ids:
+        if keep is not None and mid == keep:
+            continue
+        try:
+            await bot.delete_message(chat_id=cid, message_id=mid)
+            deleted += 1
+        except Exception:  # noqa: BLE001 — پیام قدیمی/حذف‌شده؛ رد شو
+            pass
+    if keep is not None and keep in ids:
+        _TRACKED_MSG_IDS[cid] = [keep]
+    return deleted
+
+
 async def safe_edit(query, text: str, reply_markup=None, parse_mode=None) -> None:
     if reply_markup is None:
         # شبکه ایمنی: هیچ متنی بدون دکمه‌های ناوبری نمی‌ماند
@@ -716,6 +769,9 @@ async def safe_edit(query, text: str, reply_markup=None, parse_mode=None) -> Non
     _edit_kwargs = {"reply_markup": reply_markup}
     if parse_mode:
         _edit_kwargs["parse_mode"] = parse_mode
+    _msg = getattr(query, "message", None)
+    track_sent_message(getattr(getattr(_msg, "chat", None), "id", None),
+                       getattr(_msg, "message_id", None))
     try:
         await query.edit_message_text(text, **_edit_kwargs)
     except BadRequest as e:
