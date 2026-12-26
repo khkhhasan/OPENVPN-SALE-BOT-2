@@ -70,7 +70,7 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer()
     data = q.data or ""
     tg_id = q.from_user.id
-    if data in ("main", "admin", "adm:home"):
+    if data in ("main", "admin", "adm:home", "usermain"):
         # بازگشت به خانه = شروع تازه (پاک‌شدن هر مرحله ورودی متنی باقی‌مانده)
         context.user_data.clear()
         if common.is_admin(tg_id):
@@ -82,6 +82,9 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "main" and common.is_admin(tg_id):
         # «شروع مجدد» برای مدیر = بازگشت به پنل مدیریت (مثل /start مدیر)
         await admin_handlers.handle_callback(update, context, "admin", tg_id)
+    elif data == "usermain":
+        # «بازگشت» از صفحه اصلی پنل مدیریت = منوی کاربری ربات (خرید/تست برای خود مدیر)
+        await user_handlers.handle_callback(update, context, "main", tg_id)
     else:
         await user_handlers.handle_callback(update, context, data, tg_id)
 

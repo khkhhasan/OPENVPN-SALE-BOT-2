@@ -126,7 +126,7 @@ def _admin_home_content(tg_id: int):
     if has_perm(tg_id, "settings"):
         _chan_home = admin_service.get_setting("channel_url", "") or "—"
         items.append((f"📣 لینک کانال ({_chan_home[:28]})", "adm:setcard:channel_url"))
-    return text, list_keyboard(items, "main", cols=2)
+    return text, list_keyboard(items, "usermain", cols=2)
 
 
 async def _show_admin_home(update: Update, tg_id: int):

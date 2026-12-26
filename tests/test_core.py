@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.50")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.51")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.50" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.51" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.50" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.51" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2917,7 +2917,8 @@ check("کاربر عادی با «شروع مجدد»: سابقه چتش پاک 
       _ctx_rs3.bot.delete_message.await_count == 0
       and _common.tracked_message_ids(888090) == [9601])
 _common._TRACKED_MSG_IDS.pop(888090, None)
-_common._TRACKED_MSG_IDS[111] = [9701]
+_common._TRACKED_MSG_IDS.pop(111, None)
+admin_service.set_setting("admin_msg_ids:111", "[9701]")
 _rs_keep_bot = _AMock()
 _asyncio.run(_common.clear_admin_chat_history(_rs_keep_bot, 111, keep_message_id=9702))
 check("پیام جاری پنل حتی اگر قبلاً ردیابی نشده باشد برای پاک‌سازی بعدی نگه داشته می‌شود",
@@ -3064,5 +3065,36 @@ try:
 finally:
     _prov_auto.um.get_user_password = _orig_get_auto
     _prov_auto.um.set_user_password = _orig_set_auto
+
+print("== بازگشت از پنل مدیریت به منوی کاربری + ماندگاری پاک‌سازی سابقه (نسخه 1.3.51) ==")
+_home_text_rs, _home_kb_rs = _adm_h._admin_home_content(111)
+_home_cbs_rs = [b.callback_data for row in _home_kb_rs.inline_keyboard for b in row]
+check("دکمه بازگشت پنل مدیریت به منوی کاربری (خرید/تست) می‌رود، شروع مجدد به پنل",
+      "usermain" in _home_cbs_rs and "main" in _home_cbs_rs)
+_common._TRACKED_MSG_IDS.pop(111, None)
+admin_service.set_setting("admin_msg_ids:111", "[]")
+_common.track_sent_message(111, _NS(message_id=9951))
+_common.track_sent_message(111, _NS(message_id=9952))
+_upd, _q = _fake_cb("usermain", tg=111)
+_q.message.message_id = 9952
+_ctx_rs4 = _NS(user_data={"stale": 1}, bot=_AMock())
+_asyncio.run(_main_h.button(_upd, _ctx_rs4))
+_rs4_deleted = sorted(c.kwargs.get("message_id") for c in _ctx_rs4.bot.delete_message.call_args_list)
+check("مدیر با دکمه بازگشت پنل: سابقه پاک و منوی کاربری (خرید/تست) اجرا می‌شود",
+      _rs4_deleted == [9951] and _ctx_rs4.user_data == {}
+      and "تاریخ امروز" in str(_q.edit_message_text.call_args.args[0]))
+_common._TRACKED_MSG_IDS.pop(111, None)
+admin_service.set_setting("admin_msg_ids:111", "[9961, 9962]")
+_rs_keep_bot2 = _AMock()
+_asyncio.run(_common.clear_admin_chat_history(_rs_keep_bot2, 111, keep_message_id=9962))
+import json as _json_rs
+check("بعد از شروع مجدد ربات هم سابقه از دیتابیس خوانده و پاک می‌شود (پیام انقضا بالای پنل نمی‌ماند)",
+      [c.kwargs.get("message_id") for c in _rs_keep_bot2.delete_message.call_args_list] == [9961]
+      and _json_rs.loads(admin_service.get_setting("admin_msg_ids:111")) == [9962]
+      and _common.tracked_message_ids(111) == [9962])
+check("پیام‌های یادآوری انقضا هم ردیابی می‌شوند تا بالای پنل نمانند",
+      "track_sent_message" in open("app/scheduler/jobs.py", encoding="utf-8").read())
+_common._TRACKED_MSG_IDS.pop(111, None)
+admin_service.set_setting("admin_msg_ids:111", "[]")
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

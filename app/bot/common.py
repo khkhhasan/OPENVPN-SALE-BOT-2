@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 import html as _html
+import json
 import logging
 import random
 import re
@@ -740,6 +741,37 @@ def build_main_keyboard(tg_id: int):
 _TRACKED_MSG_IDS: dict[int, list[int]] = {}
 
 
+def _admin_msg_ids_key(cid: int) -> str:
+    return f"admin_msg_ids:{cid}"
+
+
+def _load_persisted_msg_ids(cid: int) -> list[int]:
+    try:
+        with SessionLocal() as db:
+            _v = db.scalar(select(SystemSetting.value).where(
+                SystemSetting.key == _admin_msg_ids_key(cid)))
+        if _v:
+            return [int(x) for x in json.loads(_v)]
+    except Exception:  # noqa: BLE001
+        pass
+    return []
+
+
+def _persist_msg_ids(cid: int, ids) -> None:
+    try:
+        _key = _admin_msg_ids_key(cid)
+        _val = json.dumps(list(ids)[-300:])
+        with SessionLocal() as db:
+            _row = db.scalar(select(SystemSetting).where(SystemSetting.key == _key))
+            if _row:
+                _row.value = _val
+            else:
+                db.add(SystemSetting(key=_key, value=_val))
+            db.commit()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def track_sent_message(chat_id, message) -> None:
     """ثبت شناسه پیام برای چت مدیر (message می‌تواند Message یا شناسه عددی باشد)."""
     try:
@@ -753,9 +785,12 @@ def track_sent_message(chat_id, message) -> None:
     except Exception:  # noqa: BLE001
         return
     lst = _TRACKED_MSG_IDS.setdefault(cid, [])
+    _before = list(lst)
     if mid not in lst:
         lst.append(mid)
     del lst[:-300]
+    if lst != _before:
+        _persist_msg_ids(cid, lst)
 
 
 def tracked_message_ids(chat_id) -> list[int]:
@@ -775,6 +810,9 @@ async def clear_admin_chat_history(bot, tg_id: int, keep_message_id=None) -> int
     """حذف پیام‌های قبلی ربات در چت مدیر؛ پیام جاری پنل (keep) حفظ می‌شود."""
     cid = int(tg_id)
     ids = _TRACKED_MSG_IDS.pop(cid, [])
+    for _pid in _load_persisted_msg_ids(cid):
+        if _pid not in ids:
+            ids.append(_pid)
     keep = None
     try:
         keep = int(keep_message_id) if keep_message_id is not None else None
@@ -791,6 +829,9 @@ async def clear_admin_chat_history(bot, tg_id: int, keep_message_id=None) -> int
             pass
     if keep is not None:
         _TRACKED_MSG_IDS[cid] = [keep]
+        _persist_msg_ids(cid, [keep])
+    else:
+        _persist_msg_ids(cid, [])
     return deleted
 
 
