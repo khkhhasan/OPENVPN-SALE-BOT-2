@@ -17,7 +17,14 @@
 RADIUS تنظیم شده است.
 """
 from __future__ import annotations
+from datetime import datetime, timedelta, timezone
 from typing import Optional
+
+try:
+    from zoneinfo import ZoneInfo
+    _ROUTER_TZ = ZoneInfo("Asia/Tehran")
+except Exception:  # noqa: BLE001
+    _ROUTER_TZ = timezone(timedelta(hours=3, minutes=30), name="Asia/Tehran")
 
 from app.mikrotik.client import get_api, MikroTikClientError
 
@@ -422,6 +429,128 @@ def _limitation_total(row: dict) -> int:
         return transfer
     return (parse_ros_bytes(row.get("download-limit"))
             + parse_ros_bytes(row.get("upload-limit")))
+
+
+_EXPIRY_KEYS = ("valid-till", "valid-to", "valid-until", "expires-at",
+              "expiry-time", "expiry", "expires", "till")
+_MONTHS = {m: i + 1 for i, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))}
+
+
+def _parse_ros_datetime(value) -> Optional[datetime]:
+    """تبدیل تاریخ MikroTik (میلادی) به datetime آگاه UTC برای ذخیره در دیتابیس.
+
+    فرمت‌های ISO و فرمت RouterOS (مثل jan/15/2026) پشتیبانی می‌شوند؛ زمانِ بدون
+    منطقه زمانی، ساعت محلی روتر (تهران) فرض و به UTC تبدیل می‌شود تا نمایش
+    شمسی (fmt_dt) همان ساعت دیواری روتر را نشان دهد.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        _dt = value
+    else:
+        _s = str(value).strip()
+        if not _s:
+            return None
+        _dt = None
+        try:
+            _dt = datetime.fromisoformat(_s.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+        if _dt is None:
+            for _fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d",
+                         "%b/%d/%Y %H:%M:%S", "%b/%d/%Y %H:%M", "%b/%d/%Y",
+                         "%d/%b/%Y %H:%M:%S", "%d/%b/%Y"):
+                try:
+                    _dt = datetime.strptime(_s, _fmt)
+                    break
+                except ValueError:
+                    continue
+        if _dt is None:
+            import re as _re
+            _m = _re.match(r"([A-Za-z]{3,9})[/-](\d{1,2})[/-](\d{4})"
+                           r"(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?", _s) or \
+                _re.match(r"(\d{1,2})[/-]([A-Za-z]{3,9})[/-](\d{4})"
+                          r"(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?", _s)
+            if _m:
+                _g = _m.groups()
+                if _g[0].isalpha():
+                    _mon = _MONTHS.get(_g[0][:3].lower())
+                    _day, _yr = int(_g[1]), int(_g[2])
+                else:
+                    _mon = _MONTHS.get(_g[1][:3].lower())
+                    _day, _yr = int(_g[0]), int(_g[2])
+                if _mon:
+                    try:
+                        _dt = datetime(_yr, _mon, _day, int(_g[3] or 0),
+                                       int(_g[4] or 0), int(_g[5] or 0))
+                    except ValueError:
+                        _dt = None
+        if _dt is None:
+            return None
+    if _dt.tzinfo is None:
+        _dt = _dt.replace(tzinfo=_ROUTER_TZ)
+    return _dt.astimezone(timezone.utc)
+
+
+def _row_expiry(row: dict) -> Optional[datetime]:
+    for _k in _EXPIRY_KEYS:
+        if row.get(_k) not in (None, ""):
+            _dt = _parse_ros_datetime(row.get(_k))
+            if _dt is not None:
+                return _dt
+    return None
+
+
+def get_all_expiries(server_id: int) -> dict[str, datetime]:
+    """تاریخ انقضای هر کاربر UM از user-profile روی MikroTik: {username: expires_at}.
+
+    ردیف running-active ترجیح داده می‌شود؛ اگر user-profile چیزی برنگرداند، ردیف
+    خود کاربر UM هم برای فیلدهای انقضا بررسی می‌شود.
+    """
+    out: dict[str, datetime] = {}
+    with get_api(server_id) as api:
+        _by_user: dict[str, list] = {}
+        for up in list(api("/user-manager/user-profile/print")):
+            _uname = up.get("user") or up.get("username")
+            if _uname is None or not str(_uname).strip():
+                continue
+            _dt = _row_expiry(up)
+            if _dt is not None:
+                _by_user.setdefault(str(_uname), []).append(
+                    (str(up.get("state") or ""), _dt))
+        for _user, _vals in _by_user.items():
+            _chosen = [d for st, d in _vals if st == "running-active"] or [d for _, d in _vals]
+            if _chosen:
+                out[_user] = _chosen[0]
+        if not out:
+            for u in list(api("/user-manager/user/print")):
+                _uname = u.get("name") if u.get("name") is not None else u.get("username")
+                if _uname is None or not str(_uname).strip():
+                    continue
+                _dt = _row_expiry(u)
+                if _dt is not None:
+                    out[str(_uname)] = _dt
+    return out
+
+
+def get_user_expiry(server_id: int, username: str) -> Optional[datetime]:
+    """تاریخ انقضای یک کاربر UM از user-profile روی MikroTik (یا None)."""
+    with get_api(server_id) as api:
+        _rows = _rows_where(api, "/user-manager/user-profile/print", "user", username)
+        _vals = []
+        for _r in _rows:
+            _dt = _row_expiry(_r)
+            if _dt is not None:
+                _vals.append((str(_r.get("state") or ""), _dt))
+        if _vals:
+            _chosen = [d for st, d in _vals if st == "running-active"] or [d for _, d in _vals]
+            return _chosen[0]
+        for _r in _find_um_user(api, username):
+            _dt = _row_expiry(_r)
+            if _dt is not None:
+                return _dt
+    return None
 
 
 def get_all_volume_limits(server_id: int) -> dict[str, int]:

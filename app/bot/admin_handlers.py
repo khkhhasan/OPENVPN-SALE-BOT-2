@@ -20,7 +20,8 @@ from app.services import export as export_svc
 from app.services.orders import archive_old_orders, mark_paid
 from app.services.provisioning import (
     admin_account_config_result, generate_claim_code, import_server_users,
-    list_pending_identity_requests, provision_order, resume_account,
+    list_pending_identity_requests, provision_order, refresh_account_expiry_from_server,
+    resume_account,
     review_identity_request, set_account_concurrent,
     fetch_account_password_for_admin, suspend_account,
 )
@@ -629,6 +630,16 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int, notice: s
                         "⚠️ اکانت یافت نشد یا متعلق به شما نیست.",
                         reply_markup=back_only("admin"))
         return
+    if not c.get("expires_at"):
+        # انقضای اکانت‌های ایمپورت‌شده از user-profile روی MikroTik خوانده می‌شود
+        # (تاریخ میلادی سرور در دیتابیس UTC ذخیره و اینجا به شمسی نمایش داده می‌شود).
+        try:
+            await asyncio.to_thread(refresh_account_expiry_from_server, acc_id)
+            _c2 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+            if _c2:
+                c = _c2
+        except Exception:  # noqa: BLE001 — نشد؛ صفحه بدون تاریخ انقضا نشان داده می‌شود
+            pass
     if not c.get("password") and _is_super_admin(tg_id):
         # از همان اول: رمز فعلی اگر در سیستم نیست از سرور خوانده و ذخیره می‌شود
         # تا یوزر/پسورد و دکمه کانفیگ بدون کلیک اضافه در همین پیام باشند.

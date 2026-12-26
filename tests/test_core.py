@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.51")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.52")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.51" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.52" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.51" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.52" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3096,5 +3096,77 @@ check("پیام‌های یادآوری انقضا هم ردیابی می‌شو
       "track_sent_message" in open("app/scheduler/jobs.py", encoding="utf-8").read())
 _common._TRACKED_MSG_IDS.pop(111, None)
 admin_service.set_setting("admin_msg_ids:111", "[]")
+
+print("== خواندن انقضای اکانت ایمپورت‌شده از user-profile و نمایش شمسی (نسخه 1.3.52) ==")
+_p1_exp = um._parse_ros_datetime("2026-01-15 12:00:00")
+_p2_exp = um._parse_ros_datetime("jan/15/2026 12:00:00")
+check("تاریخ انقضای MikroTik: ISO و فرمت RouterOS هر دو به UTC تبدیل می‌شوند",
+      _p1_exp is not None and _p1_exp.hour == 8 and _p2_exp == _p1_exp)
+from contextlib import contextmanager as _cm_exp
+def _fake_api_exp(path, **_kw):
+    if path == "/user-manager/user-profile/print":
+        return iter([
+            {"user": "expuser1", "state": "suspended", "valid-till": "2026-01-20 00:00:00"},
+            {"user": "expuser1", "state": "running-active", "valid-till": "2026-02-01 00:00:00"},
+            {"user": "expuser2", "state": "inactive", "expires-at": "feb/03/2026"},
+        ])
+    return iter([])
+@_cm_exp
+def _fake_get_api_exp(_sid):
+    yield _fake_api_exp
+_orig_get_api_exp = um.get_api
+um.get_api = _fake_get_api_exp
+try:
+    _exps_all = um.get_all_expiries(server_id)
+finally:
+    um.get_api = _orig_get_api_exp
+check("انقضا از user-profile خوانده و ردیف running-active ترجیح داده می‌شود",
+      _common.fmt_dt(_exps_all.get("expuser1")) == _common.fmt_dt(um._parse_ros_datetime("2026-02-01 00:00:00"))
+      and "expuser2" in _exps_all)
+from app.services import provisioning as _prov_exp
+_exp_dt = um._parse_ros_datetime("2026-03-01 00:00:00")
+_orig_fetch_exp = _prov_exp.um.fetch_existing_users
+_orig_limits_exp = _prov_exp.um.get_all_volume_limits
+_orig_expiries_exp = _prov_exp.um.get_all_expiries
+_prov_exp.um.fetch_existing_users = lambda _sid: ([{"source": "user-manager", "username": "vpnadmimp6",
+                                                    "disabled": False, "shared_users": 1}], [])
+_prov_exp.um.get_all_volume_limits = lambda _sid: {}
+_prov_exp.um.get_all_expiries = lambda _sid: {"vpnadmimp6": _exp_dt}
+try:
+    _res_exp = _prov_exp.import_server_users(server_id, actor_id=111)
+finally:
+    _prov_exp.um.fetch_existing_users = _orig_fetch_exp
+    _prov_exp.um.get_all_volume_limits = _orig_limits_exp
+    _prov_exp.um.get_all_expiries = _orig_expiries_exp
+with SessionLocal() as db:
+    _acc6_exp = db.query(UserAccount).filter_by(username="vpnadmimp6").first()
+check("ایمپورت از MikroTik: تاریخ انقضای user-profile در اکانت ذخیره می‌شود",
+      _res_exp["imported"] == 1 and _acc6_exp is not None
+      and _prov_exp._aware(_acc6_exp.expires_at) == _exp_dt)
+with SessionLocal() as db:
+    db.add(UserAccount(user_id=None, username="vpnadmimp7", password_encrypted="",
+                       server_id=server_id, status="active",
+                       expires_at=_dt.now(_tz.utc) + _td(days=30)))
+    db.commit()
+    db.query(UserAccount).filter_by(username="vpnadmimp7").first().expires_at = None
+    db.commit()
+    _ac_imp7_id = db.query(UserAccount).filter_by(username="vpnadmimp7").first().id
+_exp_calls = []
+_orig_getexp = _prov_exp.um.get_user_expiry
+_orig_getpw_exp = _prov_exp.um.get_user_password
+def _fake_getexp(_sid, _uname):
+    _exp_calls.append((_sid, _uname))
+    return _exp_dt
+_prov_exp.um.get_user_expiry = _fake_getexp
+_prov_exp.um.get_user_password = lambda *_a: None
+try:
+    _upd, _q = _fake_cb(f"adm:acc:{_ac_imp7_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_imp7_id}", 111))
+finally:
+    _prov_exp.um.get_user_expiry = _orig_getexp
+    _prov_exp.um.get_user_password = _orig_getpw_exp
+check("با بازشدن اکانت ایمپورت‌شده: انقضا از سرور خوانده و به شمسی در پیام نشان داده می‌شود",
+      _exp_calls == [(server_id, "vpnadmimp7")]
+      and _common.fmt_dt(_exp_dt) in str(_q.edit_message_text.call_args.args[0]))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

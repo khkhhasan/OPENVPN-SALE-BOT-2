@@ -519,11 +519,16 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
         raw, fetch_errors = um.import_existing_users(server_id), []
     # محدودیت حجم یوزرهای UM از روی پروفایلشان (profile-limitation ← transfer-limit)
     volume_limits: dict[str, int] = {}
+    expiries: dict[str, datetime] = {}
     if any(isinstance(it, dict) and it.get("source") == "user-manager" for it in raw):
         try:
             volume_limits = um.get_all_volume_limits(server_id) or {}
         except Exception:  # noqa: BLE001 - نشد هم ایمپورت با سقف نامعلوم ادامه یابد
             volume_limits = {}
+        try:
+            expiries = um.get_all_expiries(server_id) or {}
+        except Exception:  # noqa: BLE001 - نشد هم ایمپورت بدون تاریخ انقضا ادامه یابد
+            expiries = {}
     with SessionLocal() as db:
         existing = {u for (u,) in db.execute(
             select(UserAccount.username).where(UserAccount.server_id == server_id)).all()}
@@ -547,6 +552,7 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
                 status="disabled" if item.get("disabled") else "active",
                 concurrent_limit=max(1, shared),
                 volume_limit_bytes=int(volume_limits.get(name) or 0),
+                expires_at=expiries.get(name),
                 volume_used_bytes=0, is_extra=False,
                 is_imported=True))
             imported += 1
@@ -558,6 +564,26 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
         db.commit()
         return {"imported": imported, "skipped": skipped, "total": len(raw),
                 "errors": fetch_errors}
+
+
+def refresh_account_expiry_from_server(account_id: int) -> Optional[datetime]:
+    """خواندن تاریخ انقضای اکانت از user-profile روی MikroTik و ذخیره در دیتابیس.
+
+    برای اکانت‌های ایمپورت‌شده قدیمی که expires_at خالی دارند؛ تاریخ میلادی سرور
+    به UTC تبدیل و ذخیره می‌شود تا در پنل به شمسی نمایش داده شود.
+    """
+    with SessionLocal() as db:
+        acc = db.get(UserAccount, int(account_id))
+        if not acc:
+            return None
+        server = db.get(MikroTikServer, acc.server_id)
+        if not server:
+            return None
+        _exp = um.get_user_expiry(server.id, acc.username)
+        if _exp is not None:
+            acc.expires_at = _exp
+            db.commit()
+        return _exp
 
 
 def generate_claim_code(account_id: int, actor_id: Optional[int] = None) -> str:
