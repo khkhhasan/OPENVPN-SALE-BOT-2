@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.33 است", APP_VERSION == "1.3.33")
+check("نسخه ربات 1.3.34 است", APP_VERSION == "1.3.34")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.33" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.34" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.33" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.34" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2562,6 +2562,12 @@ check("install.sh: حالت systemd و fallback ‏supervisor برای کانت�
           "supervisord", "supervisorctl", "run-bot.sh", "Start on Boot")))
 check("install.sh: بدون clone هم با curl مستقیم از گیت‌هاب قابل اجراست",
       "OPENVPN-SALE-BOT-2.git" in _inst_src and "git clone" in _inst_src)
+with open(os.path.join(os.path.dirname(__file__), "..", "README.md"), encoding="utf-8") as _f:
+    _readme_src = _f.read()
+check("README گیت‌هاب: روش ۱ (با Clone) و روش ۲ (بدون Clone) جدا از هم نوشته شده‌اند",
+      "#### روش ۱) نصب با Clone" in _readme_src
+      and "#### روش ۲) نصب بدون Clone" in _readme_src
+      and "#### هر دو روش چه کار می‌کنند؟" in _readme_src)
 
 print("== مهاجرت جدول تأیید هویت روی دیتابیس قدیمی؛ پنل مدیریت نباید خطا بدهد (نسخه 1.3.27) ==")
 from sqlalchemy import inspect as _sa_inspect, text as _sa_text
