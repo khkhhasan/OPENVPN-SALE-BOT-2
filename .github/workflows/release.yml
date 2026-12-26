@@ -1,0 +1,57 @@
+name: Create GitHub Release
+
+# Pushing a git tag alone only appears on the Tags page. This workflow turns
+# every vX.Y.Z tag into a formal GitHub Release (Releases page) using the
+# built-in GITHUB_TOKEN; notes come from that tag's CHANGELOG.md section.
+# It can also be run manually (Actions tab -> Run workflow) for a single
+# existing tag, or with mode=all to backfill every version tag.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "single = one tag, all = every version tag"
+        required: true
+        default: single
+        type: choice
+        options:
+          - single
+          - all
+      tag:
+        description: "Tag to release in single mode (empty = latest tag)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: github-releases
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository (with tags)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Create GitHub Release(s) for version tag(s)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MODE: ${{ inputs.mode || 'single' }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/github_releases.sh
+          if [ "$RELEASE_MODE" = "all" ]; then
+            ./scripts/github_releases.sh all
+          else
+            ./scripts/github_releases.sh one "$RELEASE_TAG"
+          fi

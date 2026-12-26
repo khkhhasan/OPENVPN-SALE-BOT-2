@@ -1,0 +1,42 @@
+name: Backfill GitHub Releases
+
+# One-time migration helper: when the release tooling itself lands on main,
+# create a formal GitHub Release for every existing vX.Y.Z tag that does not
+# have one yet (notes taken from each tag's own CHANGELOG.md section).
+# Already-existing releases are skipped, so re-running is safe. After the
+# backfill this only re-runs when the release tooling changes.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/workflows/backfill-releases.yml"
+      - "scripts/github_releases.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: github-releases
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository (with tags)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Create releases for all version tags without one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/github_releases.sh
+          ./scripts/github_releases.sh all

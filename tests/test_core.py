@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.34 است", APP_VERSION == "1.3.34")
+check("نسخه ربات 1.3.35 است", APP_VERSION == "1.3.35")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.34" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.35" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.34" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.35" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2568,6 +2568,37 @@ check("README گیت‌هاب: روش ۱ (با Clone) و روش ۲ (بدون Clo
       "#### روش ۱) نصب با Clone" in _readme_src
       and "#### روش ۲) نصب بدون Clone" in _readme_src
       and "#### هر دو روش چه کار می‌کنند؟" in _readme_src)
+
+print("== ساخت خودکار GitHub Release جدا برای هر نسخه (نسخه 1.3.35) ==")
+_repo_root = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
+with open(os.path.join(_repo_root, ".github/workflows/release.yml"), encoding="utf-8") as _f:
+    _rel_wf_src = _f.read()
+with open(os.path.join(_repo_root, ".github/workflows/backfill-releases.yml"), encoding="utf-8") as _f:
+    _backfill_wf_src = _f.read()
+_ghrel_script_path = os.path.join(_repo_root, "scripts/github_releases.sh")
+with open(_ghrel_script_path, encoding="utf-8") as _f:
+    _ghrel_src = _f.read()
+check("اسکریپت ساخت Release گیت‌هاب سینتکس معتبر bash دارد و قابل اجراست",
+      _sp.run(["bash", "-n", _ghrel_script_path], capture_output=True).returncode == 0
+      and os.access(_ghrel_script_path, os.X_OK))
+check("ورک‌فلو انتشار: با پوش هر تگ نسخه، یک GitHub Release جدا ساخته می‌شود",
+      all(s in _rel_wf_src for s in (
+          "tags:", '"v*.*.*"', "workflow_dispatch:", "contents: write",
+          "actions/checkout@v4", "github_releases.sh one", "github_releases.sh all")))
+check("ورک‌فلو Backfill: نسخه‌های قبلی بدون Release هم دانه‌دانه ساخته می‌شوند",
+      all(s in _backfill_wf_src for s in (
+          ".github/workflows/release.yml", "scripts/github_releases.sh",
+          "github_releases.sh all", "contents: write")))
+check("اسکریپت Release: Release موجود را رد می‌کند و یادداشت را از CHANGELOG همان تگ می‌گیرد",
+      all(s in _ghrel_src for s in (
+          "release_exists", "--verify-tag", "--notes-file",
+          'git show "${tag}:CHANGELOG.md"')))
+_rel_notes = _sp.run(["bash", _ghrel_script_path, "extract", "v1.3.34"],
+                     cwd=_repo_root, capture_output=True, text=True)
+check("یادداشت Release هر نسخه از بخش خودش در CHANGELOG استخراج می‌شود",
+      _rel_notes.returncode == 0
+      and "مستندات نصب گیت‌هاب" in _rel_notes.stdout
+      and "حذف پیام‌های" not in _rel_notes.stdout)
 
 print("== مهاجرت جدول تأیید هویت روی دیتابیس قدیمی؛ پنل مدیریت نباید خطا بدهد (نسخه 1.3.27) ==")
 from sqlalchemy import inspect as _sa_inspect, text as _sa_text
