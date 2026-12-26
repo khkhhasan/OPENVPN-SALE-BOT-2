@@ -408,6 +408,35 @@ def get_product(product_id: int) -> Optional[Product]:
         return p
 
 
+def list_product_accounts(product_id: int, page: int = 1,
+                          per_page: int = 10) -> Optional[dict]:
+    """اکانت‌های یک محصول برای پنل محصول (مشاهده و حذف مدیر اصلی)؛ صفحه‌بندی‌شده."""
+    with SessionLocal() as db:
+        prod = db.get(Product, int(product_id))
+        if not prod:
+            return None
+        per_page = max(1, int(per_page or 10))
+        total = int(db.scalar(select(func.count(UserAccount.id))
+                              .where(UserAccount.product_id == prod.id)) or 0)
+        pages = max(1, (total + per_page - 1) // per_page)
+        page = min(max(1, int(page or 1)), pages)
+        rows = db.scalars(select(UserAccount)
+                          .where(UserAccount.product_id == prod.id)
+                          .order_by(UserAccount.id.desc())
+                          .limit(per_page).offset((page - 1) * per_page)).all()
+        items = []
+        for a in rows:
+            d = _account_dict(db, a)
+            owner = db.get(User, a.user_id) if a.user_id else None
+            d["owner_name"] = (((owner.first_name or "")
+                                + (f" {owner.last_name}" if owner.last_name else "")).strip()
+                               if owner else "")
+            d["owner_telegram_id"] = owner.telegram_id if owner else None
+            items.append(d)
+        return {"product": prod.name, "product_id": prod.id, "items": items,
+                "total": total, "page": page, "pages": pages}
+
+
 def create_product(data: dict) -> Product:
     with SessionLocal() as db:
         p = Product(

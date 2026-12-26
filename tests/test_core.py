@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.62")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.63")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.62" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.63" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.62" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.63" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3528,5 +3528,71 @@ check("بعد از حذف، هیچ پیام موفقیتی نمی‌آید و م
       and f"adm:accdel:{_acc61b}" in _after61_cbs
       and f"adm:accdel:{_acc61a}" not in _after61_cbs
       and _gone61a and _del_calls61 == [(server_id, "useracc61a")])
+
+print("== فهرست اکانت‌های هر محصول و حذف از همان فهرست (نسخه 1.3.63) ==")
+_prod63 = admin_service.create_product({"name": "محصول اکانت‌ها تست", "price": 1000,
+                                        "duration_days": 30, "volume_bytes": 0})
+with SessionLocal() as db:
+    _u63 = User(telegram_id=889903, first_name="کاربر محصول تست")
+    db.add(_u63)
+    db.commit()
+    _u63_id = _u63.id
+    db.add(UserAccount(user_id=_u63_id, username="prodacc63a", password_encrypted="",
+                       server_id=server_id, product_id=_prod63.id, status="active"))
+    db.add(UserAccount(user_id=None, username="prodacc63b", password_encrypted="",
+                       server_id=server_id, product_id=_prod63.id, status="active"))
+    db.add(UserAccount(user_id=None, username="otherprod63", password_encrypted="",
+                       server_id=server_id, product_id=None, status="active"))
+    db.commit()
+    _acc63a = db.query(UserAccount).filter_by(username="prodacc63a").first().id
+    _acc63b = db.query(UserAccount).filter_by(username="prodacc63b").first().id
+    _acc63c = db.query(UserAccount).filter_by(username="otherprod63").first().id
+_upd, _q = _fake_cb(f"adm:prod:{_prod63.id}", tg=111)
+_asyncio.run(_adm_h._show_product_detail(_upd, 111, _prod63.id))
+_detail63_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+_upd, _q = _fake_cb(f"adm:prodaccs:{_prod63.id}:1", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                    f"adm:prodaccs:{_prod63.id}:1", 111))
+_list63_txt = str(_q.edit_message_text.call_args.args[0])
+_list63_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+_upd, _q = _fake_cb(f"adm:prodaccs:{_prod63.id}:1", tg=2001)
+_asyncio.run(_adm_h._show_product_accounts_admin(_upd, 2001, _prod63.id, 1))
+_list63_sup_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+check("از صفحه محصول فهرست همه اکانت‌هایش باز می‌شود و دکمه حذف فقط مدیر اصلی دارد",
+      f"adm:prodaccs:{_prod63.id}:1" in _detail63_cbs
+      and "prodacc63a" in _list63_txt and "prodacc63b" in _list63_txt
+      and "otherprod63" not in _list63_txt
+      and f"adm:prodaccdel:{_acc63a}:{_prod63.id}:1" in _list63_cbs
+      and not any(c.startswith("adm:prodaccdel:") for c in _list63_sup_cbs))
+_del_calls63 = []
+_orig_del63 = _prov_exp.um.delete_user
+_prov_exp.um.delete_user = lambda _sid, _uname: _del_calls63.append((_sid, _uname))
+try:
+    _upd, _q = _fake_cb(f"adm:prodaccdel:{_acc63a}:{_prod63.id}:1", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:prodaccdel:{_acc63a}:{_prod63.id}:1", 111))
+    _confirm63_txt = str(_q.edit_message_text.call_args.args[0])
+    _confirm63_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+    _upd, _q = _fake_cb(f"adm:prodaccdelok:{_acc63a}:{_prod63.id}:1", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:prodaccdelok:{_acc63a}:{_prod63.id}:1", 111))
+    _after63_txt = str(_q.edit_message_text.call_args.args[0])
+    _after63_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+finally:
+    _prov_exp.um.delete_user = _orig_del63
+with SessionLocal() as db:
+    _gone63a = db.get(UserAccount, _acc63a) is None
+    for _clean_id in (_acc63b, _acc63c):
+        _clean_row = db.get(UserAccount, _clean_id)
+        if _clean_row:
+            db.delete(_clean_row)
+    db.commit()
+admin_service.delete_product(_prod63.id)
+check("حذف از فهرست محصول: با تأیید حذف می‌شود و مستقیم همان فهرست (با اکانت بعدی) می‌آید",
+      "قابل برگشت نیست" in _confirm63_txt
+      and f"adm:prodaccdelok:{_acc63a}:{_prod63.id}:1" in _confirm63_cbs
+      and "prodacc63a" not in _after63_txt and "prodacc63b" in _after63_txt
+      and f"adm:prodaccdel:{_acc63b}:{_prod63.id}:1" in _after63_cbs
+      and _gone63a and _del_calls63 == [(server_id, "prodacc63a")])
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

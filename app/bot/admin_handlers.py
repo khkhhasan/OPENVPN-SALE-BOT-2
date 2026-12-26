@@ -475,8 +475,46 @@ async def _show_product_detail(update: Update, tg_id: int, pid: int):
             for f in PROD_FIELD_FA]
     rows.append([("📋 انتخاب پروفایل از سرور", f"adm:prodprofiles:{p.id}")])
     rows.append([("⏯ فعال/غیرفعال", f"adm:prodtoggle:{p.id}")])
+    rows.append([("👥 اکانت‌های این محصول", f"adm:prodaccs:{p.id}:1")])
     rows.append([("🗑 حذف محصول", f"adm:proddel:{p.id}")])
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "adm:products"))
+
+
+async def _show_product_accounts_admin(update: Update, tg_id: int, pid: int, page: int = 1):
+    """فهرست همه اکانت‌های یک محصول؛ حذف هر اکانت فقط برای مدیر اصلی (با ماندن در فهرست)."""
+    if await _deny(update, tg_id, "products"):
+        return
+    data = admin_service.list_product_accounts(pid, page, 10)
+    if not data:
+        await safe_edit(update.callback_query, "⚠️ محصول یافت نشد.",
+                        reply_markup=back_only("adm:products"))
+        return
+    lines = [f"📦 {data['product']}",
+             f"👥 اکانت‌های این محصول: {data['total']} — صفحه {data['page']} از {data['pages']}", ""]
+    if not data["items"]:
+        lines.append("• اکانتی برای این محصول ثبت نشده است.")
+    rows = []
+    for a in data["items"]:
+        _own = f"@{a['owner_telegram_id']}" if a.get("owner_telegram_id") else "بدون مالک"
+        lines.append(f"• {a['username']} — {status_fa(a['status'])} — {_own} "
+                     f"— انقضا: {fmt_dt(a['expires_at'])}")
+        _row = [(f"👤 {a['username']}", f"adm:acc:{a['id']}")]
+        if _is_super_admin(tg_id):
+            _row.append(("🗑 حذف",
+                         f"adm:prodaccdel:{a['id']}:{data['product_id']}:{data['page']}"))
+        rows.append(_row)
+    if data["pages"] > 1:
+        _nav = []
+        if data["page"] > 1:
+            _nav.append(("⏮ صفحه قبل",
+                         f"adm:prodaccs:{data['product_id']}:{data['page'] - 1}"))
+        if data["page"] < data["pages"]:
+            _nav.append(("⏭ صفحه بعد",
+                         f"adm:prodaccs:{data['product_id']}:{data['page'] + 1}"))
+        if _nav:
+            rows.append(_nav)
+    await safe_edit(update.callback_query, "\n".join(lines),
+                    reply_markup=menu(rows, f"adm:prod:{data['product_id']}"))
 
 
 # ---------------------------------------------------------------------------
@@ -1349,6 +1387,48 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _show_products_admin(update, tg_id)
     elif route.startswith("prod:"):
         await _show_product_detail(update, tg_id, int(route.split(":")[1]))
+    elif route.startswith("prodaccs:"):
+        _pp = route.split(":")
+        await _show_product_accounts_admin(update, tg_id, int(_pp[1]),
+                                           int(_pp[2]) if len(_pp) > 2 else 1)
+    elif route.startswith("prodaccdelok:"):
+        _, _accid, _pid, _page = route.split(":")
+        _accid, _pid, _page = int(_accid), int(_pid), int(_page)
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ حذف اکانت فقط برای مدیر اصلی است.",
+                            reply_markup=back_only(f"adm:prodaccs:{_pid}:{_page}"))
+            return True
+        if await _deny(update, tg_id, "products"):
+            return True
+        try:
+            await asyncio.to_thread(delete_account_for_admin, _accid, tg_id)
+        except (ValueError, MikroTikClientError) as e:
+            await safe_edit(q, f"⚠️ حذف اکانت انجام نشد: {e}",
+                            reply_markup=back_only(f"adm:prodaccs:{_pid}:{_page}"))
+            return True
+        # مستقیم به فهرست اکانت‌های همان محصول برمی‌گردد تا حذف بعدی همان‌جا انجام شود
+        await _show_product_accounts_admin(update, tg_id, _pid, _page)
+    elif route.startswith("prodaccdel:"):
+        _, _accid, _pid, _page = route.split(":")
+        _accid, _pid, _page = int(_accid), int(_pid), int(_page)
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ حذف اکانت فقط برای مدیر اصلی است.",
+                            reply_markup=back_only(f"adm:prodaccs:{_pid}:{_page}"))
+            return True
+        if await _deny(update, tg_id, "products"):
+            return True
+        c = admin_service.get_account_card(_accid, _support_scope_id(tg_id))
+        if not c:
+            await safe_edit(q, "⛔ اکانت یافت نشد یا متعلق به شما نیست.",
+                            reply_markup=back_only(f"adm:prodaccs:{_pid}:{_page}"))
+            return True
+        await safe_edit(q, _acc_admin_text(c) +
+                        "\n\n⚠️ <b>حذف اکانت</b>: این اکانت از روی MikroTik و دیتابیس حذف می‌شود "
+                        "و قابل برگشت نیست. مطمئن هستید؟",
+                        reply_markup=menu(
+                            [[("✅ بله، حذف شود", f"adm:prodaccdelok:{_accid}:{_pid}:{_page}")]],
+                            f"adm:prodaccs:{_pid}:{_page}"),
+                        parse_mode="HTML")
     elif route.startswith("prodedit:"):
         _, pid, field = route.split(":")
         if await _deny(update, tg_id, "products"):
