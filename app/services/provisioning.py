@@ -772,3 +772,19 @@ def account_config_result(account_id: int, user_id: int) -> dict:
                 "رمز این اکانت در سیستم موجود نیست (اکانت قدیمی واردشده است)؛ "
                 "با همان رمز قبلی خود وارد شوید یا از مدیر رمز جدید بخواهید")
         return _result(acc, server, decrypt(acc.password_encrypted))
+
+
+def admin_account_config_result(account_id: int) -> dict:
+    """نتیجه کانفیگ اکانت برای پنل مدیریت (caller باید scope/مجوز مدیر را چک کرده باشد)."""
+    with SessionLocal() as db:
+        acc = db.get(UserAccount, int(account_id))
+        if not acc:
+            raise ValueError("اکانت یافت نشد")
+        server = db.get(MikroTikServer, acc.server_id)
+        if not acc.password_encrypted:
+            raise ValueError("رمز این اکانت در سیستم ذخیره نشده است؛ کانفیگ بدون رمز قابل ساخت نیست.")
+        try:
+            password = decrypt(acc.password_encrypted)
+        except Exception:  # noqa: BLE001
+            raise ValueError("رمز ذخیره‌شده این اکانت قابل خواندن نیست؛ کانفیگ قابل ساخت نیست.") from None
+        return _result(acc, server, password)

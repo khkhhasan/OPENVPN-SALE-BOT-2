@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.29 است", APP_VERSION == "1.3.29")
+check("نسخه ربات 1.3.30 است", APP_VERSION == "1.3.30")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.29" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.30" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.29" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.30" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2446,6 +2446,54 @@ _stay_text2 = str(_q.edit_message_text.call_args.args[0])
 _stay_cbs2 = _markup_cbs(_q.edit_message_text.call_args.kwargs.get("reply_markup"))
 check("بعد از رد رسید هم در همان صفحه می‌ماند و رسید ردشده از لیست حذف شده است",
       "رد شد" in _stay_text2 and f"receipt:{_stay_rcpts[1]}:r" not in _stay_cbs2)
+
+print("== دکمه دریافت کانفیگ در صفحه اکانت پنل مدیریت (نسخه 1.3.30) ==")
+with SessionLocal() as db:
+    db.add(User(telegram_id=888090, first_name="AdminCfg"))
+    db.commit()
+    _ac_uid = db.query(User).filter_by(telegram_id=888090).first().id
+    _ac_acc = UserAccount(user_id=_ac_uid, username="vpnadm1",
+                          password_encrypted=encrypt("AdmPw123"),
+                          server_id=server_id, status="active",
+                          expires_at=_dt.now(_tz.utc) + _td(days=30))
+    db.add(_ac_acc); db.commit(); _ac_id = _ac_acc.id
+_ac_text = _adm_h._acc_admin_text(admin_service.get_account_card(_ac_id))
+check("صفحه اکانت مدیر: یوزر و پسورد به‌صورت قابل‌کپی (<code>) نمایش داده می‌شوند",
+      "<code>vpnadm1</code>" in _ac_text and "<code>AdmPw123</code>" in _ac_text)
+_upd, _q = _fake_cb(f"adm:acc:{_ac_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_id}", 111))
+_ac_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs.get("reply_markup"))
+check("صفحه اکانت مدیر دکمه «دریافت کانفیگ» دارد و با HTML رندر می‌شود",
+      f"adm:accfg:{_ac_id}" in _ac_cbs
+      and _q.edit_message_text.call_args.kwargs.get("parse_mode") == "HTML")
+_upd, _q = _fake_cb(f"adm:accfg:{_ac_id}", tg=111)
+_ctx_ac = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx_ac, f"adm:accfg:{_ac_id}", 111))
+_ac_doc = _ctx_ac.bot.send_document.call_args
+check("با زدن دکمه دریافت کانفیگ، فایل .ovpn اکانت برای مدیر ارسال می‌شود",
+      _ctx_ac.bot.send_document.await_count == 1
+      and _ac_doc is not None
+      and _ac_doc.kwargs.get("filename") == "vpnadm1.ovpn"
+      and b"vpnadm1" in (_ac_doc.kwargs.get("document") or b"")
+      and b"AdmPw123" in (_ac_doc.kwargs.get("document") or b""))
+_upd, _q = _fake_cb(f"adm:accfg:{_ac_id}", tg=2001)
+_ctx_ac2 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx_ac2, f"adm:accfg:{_ac_id}", 2001))
+check("مدیر پشتیبانِ نامربوط نمی‌تواند کانفیگ اکانت را دریافت کند",
+      _ctx_ac2.bot.send_document.await_count == 0
+      and "یافت نشد" in str(_q.edit_message_text.call_args.args[0]))
+with SessionLocal() as db:
+    db.add(UserAccount(user_id=None, username="vpnadmimp", password_encrypted="",
+                       server_id=server_id, status="active",
+                       expires_at=_dt.now(_tz.utc) + _td(days=30)))
+    db.commit()
+    _ac_imp_id = db.query(UserAccount).filter_by(username="vpnadmimp").first().id
+_upd, _q = _fake_cb(f"adm:acc:{_ac_imp_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_imp_id}", 111))
+_ac_imp_text = str(_q.edit_message_text.call_args.args[0])
+_ac_imp_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs.get("reply_markup"))
+check("اکانت ایمپورت‌شده بدون پسورد ذخیره‌شده: پسورد «ذخیره نشده» است و دکمه کانفیگ ندارد",
+      "در سیستم ذخیره نشده است" in _ac_imp_text and f"adm:accfg:{_ac_imp_id}" not in _ac_imp_cbs)
 
 print("== مهاجرت جدول تأیید هویت روی دیتابیس قدیمی؛ پنل مدیریت نباید خطا بدهد (نسخه 1.3.27) ==")
 from sqlalchemy import inspect as _sa_inspect, text as _sa_text

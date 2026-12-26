@@ -1,6 +1,7 @@
 """پنل مدیریت داخل ربات (callbackهای adm: و رسیدها) با کنترل سطح دسترسی مدیران واسط."""
 from __future__ import annotations
 import asyncio
+import html as _html
 import os
 import sys
 from pathlib import Path
@@ -17,9 +18,9 @@ from app.services import admin_service, updater, wallet as wallet_svc
 from app.services import export as export_svc
 from app.services.orders import archive_old_orders, mark_paid
 from app.services.provisioning import (
-    generate_claim_code, import_server_users, list_pending_identity_requests,
-    provision_order, resume_account, review_identity_request,
-    set_account_concurrent, suspend_account,
+    admin_account_config_result, generate_claim_code, import_server_users,
+    list_pending_identity_requests, provision_order, resume_account,
+    review_identity_request, set_account_concurrent, suspend_account,
 )
 from app.mikrotik import client as mt_client
 from app.mikrotik import user_manager as um
@@ -522,12 +523,22 @@ async def _show_server_detail(update: Update, tg_id: int, sid: int):
 # کاربران و اکانت‌ها
 # ---------------------------------------------------------------------------
 def _acc_admin_text(c: dict) -> str:
-    owner = c.get("owner_telegram_id") or "بدون مالک (Claim نشده)"
+    """متن صفحه اکانت در پنل مدیریت (HTML)؛ یوزر/پسورد داخل <code> تا با یک ضربه کپی شوند."""
+    owner = _html.escape(str(c.get("owner_telegram_id") or "بدون مالک (Claim نشده)"))
     _sup = c.get("support_admin") or {}
-    _sup_line = (f"پشتیبان فروش مالک: {_sup.get('display_name') or '—'}\n"
+    _sup_line = (f"پشتیبان فروش مالک: {_html.escape(str(_sup.get('display_name') or '—'))}\n"
                  if _sup else "")
-    return (f"👤 اکانت OpenVPN: {c['username']}\nمالک تلگرام: {owner}\n{_sup_line}"
-            f"وضعیت: {status_fa(c['status'])}\nسرور: {c['server_name']}\n"
+    _pw = c.get("password") or ""
+    if _pw:
+        _pw_line = f"<code>{_html.escape(str(_pw))}</code>"
+    elif c.get("has_password"):
+        _pw_line = "قابل خواندن نیست"
+    else:
+        _pw_line = "در سیستم ذخیره نشده است"
+    return (f"👤 اکانت OpenVPN:\n<code>{_html.escape(str(c['username']))}</code>\n"
+            f"🔑 رمز عبور (برای کپی روی آن ضربه بزنید):\n{_pw_line}\n"
+            f"مالک تلگرام: {owner}\n{_sup_line}"
+            f"وضعیت: {_html.escape(status_fa(c['status']))}\nسرور: {_html.escape(str(c['server_name']))}\n"
             f"📅 شروع: {fmt_dt(c.get('created_at'))}\n"
             f"انقضا: {fmt_dt(c['expires_at'])}\n"
             f"مصرف: {fmt_bytes(c['volume_used_bytes'], '0 B')} از {fmt_bytes(c['volume_limit_bytes'])}\n"
@@ -589,14 +600,59 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int):
                         reply_markup=back_only("admin"))
         return
     back = f"adm:user:{c['user_id']}" if c.get("user_id") else "adm:users"
-    rows = [
+    rows = []
+    if c.get("password"):
+        rows.append([("📄 دریافت کانفیگ", f"adm:accfg:{acc_id}")])
+    rows += [
         [("🔗 تعداد اتصال همزمان", f"adm:accconc:{acc_id}")],
         [("⏸ تعلیق", f"adm:accsusp:{acc_id}"), ("▶️ فعال‌سازی", f"adm:accres:{acc_id}")],
     ]
     if c.get("user_id") is None:
         rows.append([("🔑 ساخت کد ثبت مالکیت (Claim)", f"adm:accclaim:{acc_id}")])
     await safe_edit(update.callback_query, _acc_admin_text(c),
-                    reply_markup=menu(rows, back))
+                    reply_markup=menu(rows, back), parse_mode="HTML")
+
+
+async def _send_account_config_to_admin(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                                        acc_id: int, tg_id: int):
+    """ارسال فایل .ovpn اکانت به چت مدیر از صفحه اکانت پنل مدیریت.
+
+    فقط مدیر اصلی یا پشتیبان فروش مالک اکانت؛ اکانت بدون مالک (ایمپورت‌شده) فقط
+    برای مدیر اصلی. صفحه اکانت در پیام فعلی می‌ماند و فایل به‌صورت پیام جدید می‌رود.
+    """
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    c = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+    if not c:
+        await safe_edit(q, "⛔ اکانت یافت نشد یا متعلق به شما نیست.",
+                        reply_markup=back_only("adm:users"))
+        return
+    if c.get("user_id") is None and not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ کانفیگ اکانت بدون مالک فقط برای مدیر اصلی قابل دریافت است.",
+                        reply_markup=back_only("admin"))
+        return
+    try:
+        result = await asyncio.to_thread(admin_account_config_result, acc_id)
+    except ValueError as e:
+        await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"adm:acc:{acc_id}"))
+        return
+    try:
+        await q.answer("📄 کانفیگ ارسال شد")
+    except Exception:  # noqa: BLE001 — روتر اصلی قبلاً پاسخ داده است
+        pass
+    try:
+        await context.bot.send_document(
+            chat_id=tg_id, document=common.ovpn_document_bytes(result),
+            filename=f"{result['username']}.ovpn",
+            caption=f"📄 کانفیگ اکانت {result['username']}",
+            reply_markup=back_only(f"adm:acc:{acc_id}"))
+    except Exception:  # noqa: BLE001 — ارسال فایل نشد؛ متن کانفیگ جایگزین می‌شود
+        await context.bot.send_message(
+            chat_id=tg_id,
+            text=f"📄 ارسال فایل ممکن نشد؛ متن کانفیگ اکانت {result['username']}:\n"
+                 f"{common.config_text(result)}",
+            reply_markup=back_only(f"adm:acc:{acc_id}"))
 
 
 # ---------------------------------------------------------------------------
@@ -1429,9 +1485,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=back_only("adm:users"))
             return True
         code = generate_claim_code(acc_id, tg_id)
-        await safe_edit(q, _acc_admin_text(c) + f"\n\n🔑 کد ثبت مالکیت:\n<code>{code}</code>\n"
+        await safe_edit(q, _acc_admin_text(c) +
+                        f"\n\n🔑 کد ثبت مالکیت:\n<code>{_html.escape(str(code))}</code>\n"
                         "این کد را به صاحب اکانت بدهید تا در ربات بخش «ثبت اکانت قبلی» وارد کند.",
-                        reply_markup=back_only(f"adm:acc:{acc_id}"))
+                        reply_markup=back_only(f"adm:acc:{acc_id}"), parse_mode="HTML")
+    elif route.startswith("accfg:"):
+        await _send_account_config_to_admin(update, context, int(route.split(":")[1]), tg_id)
     elif route.startswith("acc:"):
         await _show_account_admin(update, tg_id, int(route.split(":")[1]))
     elif route == "orders":

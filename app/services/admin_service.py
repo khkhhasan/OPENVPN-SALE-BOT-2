@@ -20,7 +20,7 @@ from app.models import (
     ServerSyncLog, SupportTicket, SystemSetting, TestAccountConfig, TicketMessage,
     Tutorial, User, UserAccount, WalletTransaction,
 )
-from app.security.crypto import encrypt
+from app.security.crypto import decrypt, encrypt
 from app.services import wallet as wallet_svc
 
 
@@ -911,6 +911,14 @@ def get_account_card(account_id: int,
         d["owner_telegram_id"] = owner_tg
         d["support_admin"] = support_admin
         d["claim_code"] = a.claim_code
+        # رمز برای نمایش قابل‌کپی در صفحه اکانت پنل مدیریت؛ خرابی/نبود رمز ذخیره‌شده
+        # فقط یعنی خالی، تا خواندن کارت هرگز ابزار خطا نشود.
+        d["password"] = ""
+        if a.password_encrypted:
+            try:
+                d["password"] = decrypt(a.password_encrypted)
+            except Exception:  # noqa: BLE001
+                d["password"] = ""
         return d
 
 
