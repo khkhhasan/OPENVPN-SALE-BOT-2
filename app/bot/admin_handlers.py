@@ -1175,12 +1175,15 @@ async def _show_backup_admin(update: Update, tg_id: int):
     backups = admin_service.list_backups(7)
     _time_s = admin_service.get_backup_time()
     _chan = admin_service.get_backup_channel_id() or "— تنظیم نشده"
+    _auto_s = admin_service.get_backup_auto_send()
     lines = ["💾 بکاپ‌های سیستم (رمزنگاری‌شده):\n",
              f"🕒 ساعت بکاپ روزانه: {_time_s} (به وقت ایران)",
+             f"🔁 ارسال خودکار روزانه: {'روشن ✅' if _auto_s else 'خاموش ❌'}",
              f"📣 کانال دریافت بکاپ: {_chan}\n"]
     rows = [
-        [("🔄 بکاپ فوری + ارسال به کانال", "adm:backupnow")],
+        [("⚡ بکاپ سریع + ارسال به کانال", "adm:backupnow")],
         [("📣 ارسال بکاپ به کانال", "adm:backuplatest")],
+        [("🔁 ارسال خودکار روزانه", "adm:backupauto")],
         [("🕒 ساعت بکاپ روزانه", "adm:backuptime")],
         [("🔗 تغییر لینک کانال بکاپ", "adm:backupchannel")],
     ]
@@ -2036,6 +2039,16 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         "⚠️ لینک دعوت https://t.me/+... برای ارسال مستقیم قابل استفاده نیست.\n"
                         "برای حذف مقصد «-» بفرستید.",
                         reply_markup=back_only("adm:backup"))
+    elif route == "backupauto":
+        if await _deny(update, tg_id, "backup"):
+            return True
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ روشن/خاموش‌کردن ارسال خودکار بکاپ فقط برای مدیر اصلی مجاز است.",
+                            reply_markup=back_only("adm:backup"))
+            return True
+        admin_service.set_backup_auto_send(not admin_service.get_backup_auto_send())
+        await _show_backup_admin(update, tg_id)
+        return True
     elif route.startswith("backuprestoreok:"):
         _bid = int(route.split(":")[1])
         await _restore_backup_confirmed(update, context, tg_id, _bid)

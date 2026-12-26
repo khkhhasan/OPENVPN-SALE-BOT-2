@@ -271,12 +271,17 @@ def _normalize_time_text(value) -> str:
 
 
 def parse_backup_time(value) -> Optional[str]:
-    """«22» -> «22:00»؛ «8» -> «08:00»؛ اگر دقیقه بدهید (03:30) همان می‌ماند؛ نامعتبر -> None."""
+    """ساعت ساده ۱ تا ۲۴ قبول است: «22» -> «22:00»، «8» -> «08:00»، «24» -> «00:00».
+
+    اگر دقیقه هم بدهید (03:30) همان می‌ماند؛ نامعتبر (مثل 25 یا 24:30) -> None.
+    """
     m = _BACKUP_TIME_RE.match(_normalize_time_text(value))
     if not m:
         return None
     h = int(m.group(1))
     mi = int(m.group(2)) if m.group(2) else 0
+    if h == 24 and mi == 0:
+        return "00:00"
     if not (0 <= h <= 23 and 0 <= mi <= 59):
         return None
     return f"{h:02d}:{mi:02d}"
@@ -295,6 +300,19 @@ def set_backup_time(value: str) -> str:
         raise ValueError("format")
     set_setting(BACKUP_TIME_KEY, norm)
     return norm
+
+
+BACKUP_AUTO_SEND_KEY = "backup_auto_send"
+
+
+def get_backup_auto_send() -> bool:
+    """ارسال خودکار بکاپ روزانه به کانال روشن است؟ (پیش‌فرض: روشن)"""
+    return get_setting(BACKUP_AUTO_SEND_KEY, "true") != "false"
+
+
+def set_backup_auto_send(enabled: bool) -> bool:
+    set_setting(BACKUP_AUTO_SEND_KEY, "true" if enabled else "false")
+    return bool(enabled)
 
 
 def get_backup_channel_id() -> str:

@@ -31,7 +31,8 @@ from app.mikrotik import user_manager as um
 from app.mikrotik.client import MikroTikClientError
 from app.config import settings
 from app.security.crypto import decrypt_bytes, encrypt_bytes
-from app.services.admin_service import ensure_backup_defaults, get_backup_channel_id, get_backup_time
+from app.services.admin_service import (ensure_backup_defaults, get_backup_auto_send,
+                                        get_backup_channel_id, get_backup_time)
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +234,10 @@ async def daily_backup_callback(context):
     backup = await asyncio.to_thread(backup_job)
     if not backup or backup.get("status") != "ok":
         logger.error("بکاپ روزانه ناموفق بود: %s", (backup or {}).get("status"))
+        return
+    if not get_backup_auto_send():
+        logger.info("ارسال خودکار بکاپ خاموش است؛ بکاپ روزانه فقط روی سرور ذخیره شد: %s",
+                    backup.get("filename"))
         return
     try:
         sent = await send_backup_to_channel(context.bot, backup)

@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.43")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.44")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.43" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.44" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.43" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.44" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2807,7 +2807,10 @@ check("ساعت بکاپ با عدد ساده: «12» می‌شود 12:00 و ا�
       and admin_service.parse_backup_time("22.") == "22:00"
       and admin_service.parse_backup_time("۱۲") == "12:00"
       and admin_service.parse_backup_time("۱۲:۳۰") == "12:30"
-      and admin_service.parse_backup_time("24") is None
+      and admin_service.parse_backup_time("1") == "01:00"
+      and admin_service.parse_backup_time("24") == "00:00"
+      and admin_service.parse_backup_time("24:00") == "00:00"
+      and admin_service.parse_backup_time("24:30") is None
       and admin_service.parse_backup_time("12:60") is None)
 _txt_bp4 = _NS(effective_user=_NS(id=111), message=_NS(text="12", reply_text=_AMock()))
 _ctx_bp5 = _NS(user_data={"state": {"kind": "adm_backup_time"}}, bot=_AMock(),
@@ -2844,5 +2847,38 @@ check("دکمه «ارسال بکاپ به کانال» فایل را فقط ب�
       _ctx.bot.send_document.await_count >= 1
       and _ctx.bot.send_document.call_args.kwargs["chat_id"] == "-100111222333"
       and "به کانال ارسال شد" in str(_q.edit_message_text.call_args.args[0]))
+
+print("== ساعت ۱ تا ۲۴ + دکمه بکاپ سریع و ارسال خودکار (نسخه 1.3.44) ==")
+check("پیش‌فرض ارسال خودکار بکاپ روزانه روشن است", admin_service.get_backup_auto_send() is True)
+admin_service.set_backup_channel_id("-100111222333")
+_sent_auto = _NS(send_document=_AMock(return_value=_NS(message_id=9)))
+admin_service.set_backup_auto_send(False)
+_asyncio.run(_jobs_bp.daily_backup_callback(_NS(bot=_sent_auto)))
+check("ارسال خودکار خاموش: بکاپ روزانه ساخته می‌شود ولی به کانال فرستاده نمی‌شود",
+      _sent_auto.send_document.await_count == 0)
+admin_service.set_backup_auto_send(True)
+_asyncio.run(_jobs_bp.daily_backup_callback(_NS(bot=_sent_auto)))
+check("ارسال خودکار روشن: بکاپ روزانه به کانال فرستاده می‌شود",
+      _sent_auto.send_document.await_count >= 1
+      and _sent_auto.send_document.call_args.kwargs["chat_id"] == "-100111222333")
+_upd, _q = _fake_cb("adm:backupauto", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:backupauto", 111))
+check("دکمه «ارسال خودکار» در پنل آن را خاموش می‌کند",
+      admin_service.get_backup_auto_send() is False
+      and "adm:backupauto" in _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"]))
+_upd, _q = _fake_cb("adm:backupauto", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:backupauto", 111))
+check("دکمه «ارسال خودکار» دوباره آن را روشن می‌کند",
+      admin_service.get_backup_auto_send() is True)
+_upd, _q = _fake_cb("adm:backup", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:backup", 111))
+_pm_bp2 = _q.edit_message_text.call_args.kwargs["reply_markup"]
+check("صفحه بکاپ دکمه بکاپ سریع و ارسال خودکار دارد",
+      "adm:backupauto" in _markup_cbs(_pm_bp2)
+      and any("بکاپ سریع" in b.text for row in _pm_bp2.inline_keyboard for b in row)
+      and "ارسال خودکار روزانه: روشن" in str(_q.edit_message_text.call_args.args[0]))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
