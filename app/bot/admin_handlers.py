@@ -19,7 +19,8 @@ from app.services import admin_service, updater, wallet as wallet_svc
 from app.services import export as export_svc
 from app.services.orders import archive_old_orders, mark_paid
 from app.services.provisioning import (
-    admin_account_config_result, generate_claim_code, import_server_users,
+    admin_account_config_result, delete_account_for_admin, generate_claim_code,
+    import_server_users,
     list_pending_identity_requests, provision_order, refresh_account_expiry_from_server,
     resume_account,
     review_identity_request, set_account_concurrent,
@@ -662,6 +663,8 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int, notice: s
     ]
     if c.get("user_id") is None:
         rows.append([("🔑 ساخت کد ثبت مالکیت (Claim)", f"adm:accclaim:{acc_id}")])
+    if _is_super_admin(tg_id):
+        rows.append([("🗑 حذف اکانت", f"adm:accdel:{acc_id}")])
     await safe_edit(update.callback_query, _acc_admin_text(c) + notice,
                     reply_markup=menu(rows, back), parse_mode="HTML")
 
@@ -1704,6 +1707,41 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 await safe_edit(q, f"⚠️ {e}", reply_markup=back_only(f"adm:acc:{acc_id}"))
                 return True
             await _show_account_admin(update, tg_id, acc_id)
+    elif route.startswith("accdelok:"):
+        acc_id = int(route.split(":")[1])
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ حذف اکانت فقط برای مدیر اصلی است.",
+                            reply_markup=back_only("admin"))
+            return True
+        if await _deny(update, tg_id, "users"):
+            return True
+        try:
+            _res_del = await asyncio.to_thread(delete_account_for_admin, acc_id, tg_id)
+        except (ValueError, MikroTikClientError) as e:
+            await safe_edit(q, f"⚠️ حذف اکانت انجام نشد: {e}",
+                            reply_markup=back_only(f"adm:acc:{acc_id}"))
+            return True
+        await safe_edit(q, f"✅ اکانت «{_html.escape(str(_res_del['username']))}» حذف شد.",
+                        reply_markup=back_only("adm:users"))
+    elif route.startswith("accdel:"):
+        acc_id = int(route.split(":")[1])
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ حذف اکانت فقط برای مدیر اصلی است.",
+                            reply_markup=back_only("admin"))
+            return True
+        if await _deny(update, tg_id, "users"):
+            return True
+        c = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+        if not c:
+            await safe_edit(q, "⛔ اکانت یافت نشد یا متعلق به شما نیست.",
+                            reply_markup=back_only("adm:users"))
+            return True
+        await safe_edit(q, _acc_admin_text(c) +
+                        "\n\n⚠️ <b>حذف اکانت</b>: این اکانت از روی MikroTik و دیتابیس حذف می‌شود "
+                        "و قابل برگشت نیست. مطمئن هستید؟",
+                        reply_markup=menu([[("✅ بله، حذف شود", f"adm:accdelok:{acc_id}")]],
+                                          f"adm:acc:{acc_id}"),
+                        parse_mode="HTML")
     elif route.startswith("accclaim:"):
         acc_id = int(route.split(":")[1])
         if await _deny(update, tg_id, "users"):

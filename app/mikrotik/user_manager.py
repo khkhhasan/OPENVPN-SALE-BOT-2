@@ -292,10 +292,19 @@ def renew_user(
 
 
 def delete_user(server_id: int, username: str) -> None:
+    """حذف کاربر از MikroTik: کاربر UM (با انتساب‌های پروفایلش) و اگر بود PPP Secret هم‌نامش.
+
+    نبودن کاربر روی سرور خطا نیست (حذف تکراری بی‌اثر است)؛ خطای اتصال/اجرا پرتاب می‌شود.
+    """
     with get_api(server_id) as api:
         users = _find_um_user(api, username)
         if users:
-            _exec(api, "/user-manager/user/remove", **{".id": users[0][".id"]})
+            _u = users[0]
+            _args = {".id": _u[".id"]} if _u.get(".id") else {"numbers": str(username)}
+            _exec(api, "/user-manager/user/remove", **_args)
+        for _sec in _rows_where(api, "/ppp/secret/print", "name", username):
+            _args = {".id": _sec[".id"]} if _sec.get(".id") else {"numbers": str(username)}
+            _exec(api, "/ppp/secret/remove", **_args)
 
 
 def parse_ros_bytes(value) -> int:

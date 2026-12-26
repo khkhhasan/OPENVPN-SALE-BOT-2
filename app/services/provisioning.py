@@ -12,7 +12,7 @@ import string
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 
 from app.database import SessionLocal
 from app.config import settings
@@ -408,6 +408,36 @@ def resume_account(account_id: int, user_id: Optional[int] = None,
             detail={"username": acc.username}))
         db.commit()
         return {"account_id": acc.id, "username": acc.username, "status": acc.status}
+
+
+def delete_account_for_admin(account_id: int, actor_id: Optional[int] = None) -> dict:
+    """حذف کامل اکانت (فقط مدیر اصلی از پنل مدیریت صدا می‌زند).
+
+    اول کاربر از روی MikroTik حذف می‌شود؛ اگر سرور خطا بدهد دیتابیس دست‌نخورده
+    می‌ماند و خطا به فراخواننده برمی‌گردد. ارجاع‌های دیتابیس (سفارش‌ها و درخواست‌های
+    تأیید هویت) قبل از حذف سطر اکانت پاک/خالی می‌شوند تا قید کلید خارجی نماند.
+    """
+    with SessionLocal() as db:
+        acc = db.get(UserAccount, int(account_id))
+        if not acc:
+            raise ValueError("اکانت یافت نشد")
+        _acc_id = acc.id
+        _username = acc.username
+        _server_id = acc.server_id
+        server = db.get(MikroTikServer, _server_id)
+        if server:
+            um.delete_user(server.id, _username)
+        db.execute(update(Order).where(Order.account_id == _acc_id)
+                   .values(account_id=None))
+        db.execute(delete(IdentityVerificationRequest)
+                   .where(IdentityVerificationRequest.account_id == _acc_id))
+        db.delete(acc)
+        db.add(AuditLog(
+            actor_type="admin" if actor_id else "system", actor_id=actor_id,
+            action="account_deleted", entity="user_account", entity_id=_acc_id,
+            detail={"username": _username, "server_id": _server_id}))
+        db.commit()
+        return {"account_id": _acc_id, "username": _username, "server_id": _server_id}
 
 
 def add_extra_account(parent_id: int, user_id: int) -> dict:

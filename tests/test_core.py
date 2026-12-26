@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.58")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.59")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.58" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.59" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.58" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.59" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3365,5 +3365,99 @@ check("آموزش بدون مرحله عنوان ساخته شد و عنوانش
       and _tut58["media_type"] == "text" and "state" not in _ctx58.user_data)
 if _tut58:
     admin_service.delete_tutorial(_tut58["id"])
+
+print("== حذف اکانت برای مدیر اصلی (نسخه 1.3.59) ==")
+_calls59 = []
+def _fake_api_del(path, **_kw):
+    _calls59.append((path, _kw))
+    if path == "/user-manager/user/print":
+        return iter([{"name": "todel59", ".id": "*7"}])
+    if path == "/ppp/secret/print":
+        return iter([{"name": "todel59", ".id": "*9"}, {"name": "other59", ".id": "*10"}])
+    return iter([])
+@_cm_exp
+def _fake_get_api_del(_sid):
+    yield _fake_api_del
+_orig_get_api_del = um.get_api
+um.get_api = _fake_get_api_del
+try:
+    um.delete_user(server_id, "todel59")
+finally:
+    um.get_api = _orig_get_api_del
+check("حذف از MikroTik: کاربر UM و PPP Secret هم‌نام حذف می‌شوند، بقیه دست نمی‌خورند",
+      ("/user-manager/user/remove", {".id": "*7"}) in _calls59
+      and ("/ppp/secret/remove", {".id": "*9"}) in _calls59
+      and ("/ppp/secret/remove", {".id": "*10"}) not in _calls59)
+with SessionLocal() as db:
+    db.add(UserAccount(user_id=None, username="todelacc59", password_encrypted="",
+                       server_id=server_id, status="active", is_imported=True))
+    db.commit()
+    _ac_del59 = db.query(UserAccount).filter_by(username="todelacc59").first().id
+_del_calls59 = []
+_orig_del59 = _prov_exp.um.delete_user
+_orig_ge59 = _prov_exp.um.get_user_expiry
+_orig_gs59 = _prov_exp.um.get_user_start
+_orig_gp59 = _prov_exp.um.get_user_password
+_prov_exp.um.delete_user = lambda _sid, _uname: _del_calls59.append((_sid, _uname))
+_prov_exp.um.get_user_expiry = lambda *a: None
+_prov_exp.um.get_user_start = lambda *a: None
+_prov_exp.um.get_user_password = lambda *a: None
+try:
+    _upd, _q = _fake_cb(f"adm:accdelok:{_ac_del59}", tg=2001)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:accdelok:{_ac_del59}", 2001))
+    _sup_del_txt = str(_q.edit_message_text.call_args.args[0])
+    with SessionLocal() as db:
+        _still59 = db.get(UserAccount, _ac_del59) is not None
+    _upd, _q = _fake_cb(f"adm:acc:{_ac_del59}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:acc:{_ac_del59}", 111))
+    _page59_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+    _upd, _q = _fake_cb(f"adm:accdel:{_ac_del59}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:accdel:{_ac_del59}", 111))
+    _confirm59_txt = str(_q.edit_message_text.call_args.args[0])
+    _confirm59_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+    _upd, _q = _fake_cb(f"adm:accdelok:{_ac_del59}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:accdelok:{_ac_del59}", 111))
+    _done59_txt = str(_q.edit_message_text.call_args.args[0])
+finally:
+    _prov_exp.um.delete_user = _orig_del59
+    _prov_exp.um.get_user_expiry = _orig_ge59
+    _prov_exp.um.get_user_start = _orig_gs59
+    _prov_exp.um.get_user_password = _orig_gp59
+with SessionLocal() as db:
+    _gone59 = db.get(UserAccount, _ac_del59) is None
+check("حذف اکانت فقط مدیر اصلی: پشتیبان رد می‌شود، مدیر اصلی با تأیید حذف می‌کند و اکانت از دیتابیس و MikroTik می‌رود",
+      "فقط برای مدیر اصلی" in _sup_del_txt and _still59
+      and f"adm:accdel:{_ac_del59}" in _page59_cbs
+      and "قابل برگشت نیست" in _confirm59_txt
+      and f"adm:accdelok:{_ac_del59}" in _confirm59_cbs
+      and "حذف شد" in _done59_txt and _gone59
+      and _del_calls59 == [(server_id, "todelacc59")])
+with SessionLocal() as db:
+    db.add(UserAccount(user_id=None, username="todelacc59b", password_encrypted="",
+                       server_id=server_id, status="active", is_imported=True))
+    db.commit()
+    _ac_del59b = db.query(UserAccount).filter_by(username="todelacc59b").first().id
+def _raise_del59(_sid, _uname):
+    raise _prov_exp.MikroTikClientError("سرور در دسترس نیست")
+_prov_exp.um.delete_user = _raise_del59
+try:
+    _upd, _q = _fake_cb(f"adm:accdelok:{_ac_del59b}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:accdelok:{_ac_del59b}", 111))
+    _fail59_txt = str(_q.edit_message_text.call_args.args[0])
+finally:
+    _prov_exp.um.delete_user = _orig_del59
+with SessionLocal() as db:
+    _acc59b = db.get(UserAccount, _ac_del59b)
+    _keep59 = _acc59b is not None
+    if _acc59b:
+        db.delete(_acc59b)
+        db.commit()
+check("خطای MikroTik هنگام حذف: اکانت در دیتابیس می‌ماند و پیام خطا نشان داده می‌شود",
+      "حذف اکانت انجام نشد" in _fail59_txt and _keep59)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
