@@ -1729,11 +1729,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=back_only(f"adm:acc:{acc_id}"))
             return True
         if _res_del.get("user_id"):
-            # مستقیم به کارت کاربر برمی‌گردد (بدون صفحه موفقیت وسط راه) تا پشت سر هم
-            # هرچند اکانت خواستید از همان فهرست حذف کنید؛ پیام حذف هم روی همان کارت می‌آید.
-            await _show_user_card(
-                update, tg_id, _res_del["user_id"],
-                notice=f"\n\n✅ اکانت «{_html.escape(str(_res_del['username']))}» حذف شد.")
+            # مستقیم فهرست اکانت‌های همان کاربر نمایش داده می‌شود (بدون هیچ پیام
+            # «حذف شد») تا پشت سر هم هرچند اکانت خواستید از همان فهرست حذف کنید.
+            await _show_user_card(update, tg_id, _res_del["user_id"])
         else:
             await safe_edit(q, f"✅ اکانت «{_html.escape(str(_res_del['username']))}» حذف شد.",
                             reply_markup=back_only("adm:users"))

@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.61")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.62")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.61" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.62" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.61" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.62" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3522,8 +3522,9 @@ with SessionLocal() as db:
     if _acc61b_row:
         db.delete(_acc61b_row)
         db.commit()
-check("بعد از حذف، صفحه موفقیت وسط راه نمی‌آید: مستقیم کارت کاربر با پیام حذف و دکمه حذف اکانت بعدی می‌آید",
-      "👤 کاربر:" in _after61_txt and "حذف شد" in _after61_txt
+check("بعد از حذف، هیچ پیام موفقیتی نمی‌آید و مستقیم فهرست اکانت‌های کاربر با دکمه حذف بعدی می‌آید",
+      "👤 کاربر:" in _after61_txt and "حذف شد" not in _after61_txt
+      and "👤 اکانت‌ها:" in _after61_txt
       and f"adm:accdel:{_acc61b}" in _after61_cbs
       and f"adm:accdel:{_acc61a}" not in _after61_cbs
       and _gone61a and _del_calls61 == [(server_id, "useracc61a")])
