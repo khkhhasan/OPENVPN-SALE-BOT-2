@@ -790,12 +790,13 @@ def admin_account_config_result(account_id: int) -> dict:
         return _result(acc, server, password)
 
 
-def set_account_password_for_admin(account_id: int, actor_tg: int) -> dict:
-    """تنظیم رمز تازه روی MikroTik و ذخیره رمزنگاری‌شده آن برای اکانت بدون رمز ذخیره‌شده.
+def fetch_account_password_for_admin(account_id: int, actor_tg: int) -> dict:
+    """خواندن رمز فعلی اکانت از MikroTik و ذخیره رمزنگاری‌شده آن (رمز سرور تغییر نمی‌کند).
 
-    برای اکانت‌های ایمپورت‌شده رمز قبلی در سیستم نیست و از User Manager هم قابل
-    خواندن نیست؛ تنها راه نمایش پسورد و ساخت کانفیگ در پنل مدیریت، تنظیم رمز تازه
-    روی سرور و ذخیره آن است. خروجی: _result آماده تحویل کانفیگ.
+    برای اکانت‌های ایمپورت‌شده رمز در سیستم ذخیره نیست؛ رمز فعلی از User Manager
+    (و در نبود آن از PPP Secret) خوانده و برای نمایش در پنل مدیریت و ساخت کانفیگ
+    ذخیره می‌شود. اگر سرور رمز را برنگرداند، ValueError داده می‌شود و هیچ تغییری
+    روی سرور یا دیتابیس انجام نمی‌شود. خروجی: _result آماده تحویل کانفیگ.
     (caller باید مجوز مدیر اصلی و اسکوپ را چک کرده باشد.)
     """
     with SessionLocal() as db:
@@ -805,12 +806,22 @@ def set_account_password_for_admin(account_id: int, actor_tg: int) -> dict:
         server = db.get(MikroTikServer, acc.server_id)
         if not server:
             raise ValueError("سرور اکانت یافت نشد")
-        password = _gen_password()
-        um.set_user_password(server.id, acc.username, password)
+        existing = None
+        if acc.password_encrypted:
+            try:
+                existing = decrypt(acc.password_encrypted)
+            except Exception:  # noqa: BLE001
+                existing = None
+        if existing:
+            return _result(acc, server, existing)
+        password = um.get_user_password(server.id, acc.username)
+        if not password:
+            raise ValueError("رمز این اکانت از MikroTik خوانده نشد؛ سرور (User Manager/PPP Secret) "
+                             "رمز این کاربر را برنمی‌گرداند. رمز سرور تغییر نکرد.")
         acc.password_encrypted = encrypt(password)
         _actor = db.scalar(select(Admin).where(Admin.telegram_id == int(actor_tg)))
         db.add(AuditLog(actor_type="admin", actor_id=_actor.id if _actor else None,
-                        action="account_password_reset_by_admin", entity="user_account",
+                        action="account_password_fetched_from_server", entity="user_account",
                         entity_id=acc.id, detail={"username": acc.username}))
         db.commit()
         return _result(acc, server, password)

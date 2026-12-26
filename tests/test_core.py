@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.48")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.49")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.48" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.49" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.48" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.49" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2956,38 +2956,64 @@ check("دکمه پنل مدیریت روی پیام غیرقابل ویرایش:
       and 9902 in _common.tracked_message_ids(111))
 _common._TRACKED_MSG_IDS.pop(111, None)
 
-print("== نمایش یوزر/پسورد و کانفیگ اکانت ایمپورت‌شده در پنل مدیریت (نسخه 1.3.48) ==")
+print("== خواندن رمز فعلی از MikroTik و نمایش یوزر/پسورد + کانفیگ (نسخه 1.3.49) ==")
 from app.services import provisioning as _prov_pw
-_pw_calls = []
-_orig_set_pw = _prov_pw.um.set_user_password
-def _fake_set_pw(server_id, username, password):
-    _pw_calls.append((server_id, username, password))
-_prov_pw.um.set_user_password = _fake_set_pw
+_pw_get_calls = []
+_pw_set_calls = []
+_pw_state = {"value": None}
+_orig_get_pw = _prov_pw.um.get_user_password
+_orig_set_pw2 = _prov_pw.um.set_user_password
+def _fake_get_pw(server_id, username):
+    _pw_get_calls.append((server_id, username))
+    return _pw_state["value"]
+def _fake_set_pw_spy(server_id, username, password):
+    _pw_set_calls.append((server_id, username, password))
+_prov_pw.um.get_user_password = _fake_get_pw
+_prov_pw.um.set_user_password = _fake_set_pw_spy
 try:
+    with SessionLocal() as db:
+        db.add(UserAccount(user_id=None, username="vpnadmimp2", password_encrypted="",
+                           server_id=server_id, status="active",
+                           expires_at=_dt.now(_tz.utc) + _td(days=30)))
+        db.commit()
+        _ac_imp2_id = db.query(UserAccount).filter_by(username="vpnadmimp2").first().id
+    _upd, _q = _fake_cb(f"adm:accpwset:{_ac_imp2_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:accpwset:{_ac_imp2_id}", 111))
+    _card_none = admin_service.get_account_card(_ac_imp2_id, _adm_h._support_scope_id(111))
+    check("رمز از MikroTik خوانده نشد: خطا نشان داده می‌شود، رمز جدید ست و ذخیره نمی‌شود",
+          "خوانده نشد" in str(_q.edit_message_text.call_args.args[0])
+          and _pw_set_calls == [] and _card_none["password"] == "")
+    _pw_state["value"] = "ExistingPw123"
     _upd, _q = _fake_cb(f"adm:acc:{_ac_imp_id}", tg=111)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_imp_id}", 111))
-    _cbs_pw = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-    check("اکانت بدون رمز ذخیره‌شده: دکمه تنظیم رمز هست و دکمه کانفیگ هنوز نیست",
+    _pm_pw = _q.edit_message_text.call_args.kwargs["reply_markup"]
+    _cbs_pw = _markup_cbs(_pm_pw)
+    check("اکانت بدون رمز ذخیره‌شده: دکمه خواندن رمز از سرور هست و کانفیگ هنوز نیست",
           f"adm:accpwset:{_ac_imp_id}" in _cbs_pw and f"adm:accfg:{_ac_imp_id}" not in _cbs_pw
+          and any("خواندن رمز از سرور" in b.text for row in _pm_pw.inline_keyboard for b in row)
           and "در سیستم ذخیره نشده است" in str(_q.edit_message_text.call_args.args[0]))
+    _pw_get_calls.clear()
     _upd2, _q2 = _fake_cb(f"adm:accpwset:{_ac_imp_id}", tg=2001)
     _asyncio.run(_adm_h.handle_callback(_upd2, _NS(user_data={}, bot=_AMock()), f"adm:accpwset:{_ac_imp_id}", 2001))
-    check("تنظیم رمز تازه فقط برای مدیر اصلی است",
-          _pw_calls == [] and "فقط برای مدیر اصلی" in str(_q2.edit_message_text.call_args.args[0]))
+    check("خواندن رمز از سرور فقط برای مدیر اصلی است",
+          _pw_get_calls == [] and _pw_set_calls == []
+          and "فقط برای مدیر اصلی" in str(_q2.edit_message_text.call_args.args[0]))
     _upd, _q = _fake_cb(f"adm:accpwset:{_ac_imp_id}", tg=111)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:accpwset:{_ac_imp_id}", 111))
     _card_pw = admin_service.get_account_card(_ac_imp_id, _adm_h._support_scope_id(111))
     _txt_pw = str(_q.edit_message_text.call_args.args[0])
     _cbs_pw2 = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-    check("با دکمه تنظیم رمز: رمز روی سرور ست و پسورد در صفحه نشان داده می‌شود",
-          len(_pw_calls) == 1 and _pw_calls[0][1] == "vpnadmimp"
-          and _card_pw["password"] == _pw_calls[0][2] and _card_pw["password"] in _txt_pw)
-    check("بعد از تنظیم رمز دکمه دریافت کانفیگ فعال می‌شود",
+    check("رمز فعلی از MikroTik خوانده و پسورد در صفحه نشان داده می‌شود (رمز جدید ست نشد)",
+          len(_pw_get_calls) == 1 and _pw_get_calls[0][1] == "vpnadmimp"
+          and _pw_set_calls == []
+          and _card_pw["password"] == "ExistingPw123" and "ExistingPw123" in _txt_pw)
+    check("بعد از خواندن رمز دکمه دریافت کانفیگ فعال می‌شود",
           f"adm:accfg:{_ac_imp_id}" in _cbs_pw2 and f"adm:accpwset:{_ac_imp_id}" not in _cbs_pw2)
     _res_pw = _prov_pw.admin_account_config_result(_ac_imp_id)
-    check("کانفیگ اکانت ایمپورت‌شده با رمز تازه ساخته می‌شود",
-          _res_pw["password"] == _pw_calls[0][2])
+    check("کانفیگ اکانت ایمپورت‌شده با رمز خوانده‌شده از سرور ساخته می‌شود",
+          _res_pw["password"] == "ExistingPw123")
 finally:
-    _prov_pw.um.set_user_password = _orig_set_pw
+    _prov_pw.um.get_user_password = _orig_get_pw
+    _prov_pw.um.set_user_password = _orig_set_pw2
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

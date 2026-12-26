@@ -22,7 +22,7 @@ from app.services.provisioning import (
     admin_account_config_result, generate_claim_code, import_server_users,
     list_pending_identity_requests, provision_order, resume_account,
     review_identity_request, set_account_concurrent,
-    set_account_password_for_admin, suspend_account,
+    fetch_account_password_for_admin, suspend_account,
 )
 from app.mikrotik import client as mt_client
 from app.mikrotik import user_manager as um
@@ -561,7 +561,7 @@ def _acc_admin_text(c: dict) -> str:
     elif c.get("has_password"):
         _pw_line = "قابل خواندن نیست"
     else:
-        _pw_line = "در سیستم ذخیره نشده است (با دکمه زیر رمز تازه روی سرور تنظیم کنید)"
+        _pw_line = "در سیستم ذخیره نشده است (با دکمه زیر رمز فعلی از سرور خوانده می‌شود)"
     return (f"👤 اکانت OpenVPN:\n<code>{_html.escape(str(c['username']))}</code>\n"
             f"🔑 رمز عبور (برای کپی روی آن ضربه بزنید):\n{_pw_line}\n"
             f"مالک تلگرام: {owner}\n{_sup_line}"
@@ -631,7 +631,7 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int, notice: s
     if c.get("password"):
         rows.append([("📄 دریافت کانفیگ", f"adm:accfg:{acc_id}")])
     else:
-        rows.append([("🔑 تنظیم رمز جدید و نمایش پسورد", f"adm:accpwset:{acc_id}")])
+        rows.append([("🔑 خواندن رمز از سرور و نمایش پسورد", f"adm:accpwset:{acc_id}")])
     rows += [
         [("🔗 تعداد اتصال همزمان", f"adm:accconc:{acc_id}")],
         [("⏸ تعلیق", f"adm:accsusp:{acc_id}"), ("▶️ فعال‌سازی", f"adm:accres:{acc_id}")],
@@ -684,10 +684,10 @@ async def _send_account_config_to_admin(update: Update, context: ContextTypes.DE
             reply_markup=back_only(f"adm:acc:{acc_id}"))
 
 
-async def _set_account_password_admin(update: Update, context: ContextTypes.DEFAULT_TYPE,
+async def _fetch_account_password_admin(update: Update, context: ContextTypes.DEFAULT_TYPE,
                                     tg_id: int, acc_id: int):
-    """تنظیم رمز تازه روی سرور برای اکانت بدون رمز ذخیره‌شده؛ بعدش پسورد نشان داده
-    می‌شود و دکمه دریافت کانفیگ فعال می‌شود. فقط مدیر اصلی مجاز است."""
+    """خواندن رمز فعلی اکانت از MikroTik برای اکانت بدون رمز ذخیره‌شده (رمز سرور تغییر نمی‌کند)؛
+    بعدش پسورد نشان داده می‌شود و دکمه دریافت کانفیگ فعال می‌شود. فقط مدیر اصلی مجاز است."""
     q = update.callback_query
     if await _deny(update, tg_id, "users"):
         return
@@ -697,16 +697,16 @@ async def _set_account_password_admin(update: Update, context: ContextTypes.DEFA
                         reply_markup=back_only("adm:users"))
         return
     if not _is_super_admin(tg_id):
-        await safe_edit(q, "⛔ تنظیم رمز تازه اکانت فقط برای مدیر اصلی مجاز است.",
+        await safe_edit(q, "⛔ خواندن رمز از سرور فقط برای مدیر اصلی مجاز است.",
                         reply_markup=back_only(f"adm:acc:{acc_id}"))
         return
     if c.get("password"):
         await _show_account_admin(update, tg_id, acc_id)
         return
     try:
-        await asyncio.to_thread(set_account_password_for_admin, acc_id, tg_id)
+        await asyncio.to_thread(fetch_account_password_for_admin, acc_id, tg_id)
     except MikroTikClientError as e:
-        await safe_edit(q, f"⚠️ تنظیم رمز روی سرور ناموفق بود:\n{e}",
+        await safe_edit(q, f"⚠️ خواندن رمز از سرور ناموفق بود:\n{e}",
                         reply_markup=back_only(f"adm:acc:{acc_id}"))
         return
     except ValueError as e:
@@ -714,7 +714,7 @@ async def _set_account_password_admin(update: Update, context: ContextTypes.DEFA
         return
     await _show_account_admin(
         update, tg_id, acc_id,
-        notice="\n\n✅ رمز تازه روی سرور تنظیم و در سیستم ذخیره شد؛ پسورد بالا قابل کپی است و از دکمه «📄 دریافت کانفیگ» می‌توانید کانفیگ را بگیرید.")
+        notice="\n\n✅ رمز فعلی اکانت از سرور خوانده و در سیستم ذخیره شد؛ پسورد بالا قابل کپی است و از دکمه «📄 دریافت کانفیگ» می‌توانید کانفیگ را بگیرید. (رمز سرور تغییر نکرده است)")
 
 
 # ---------------------------------------------------------------------------
@@ -1695,7 +1695,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         "این کد را به صاحب اکانت بدهید تا در ربات بخش «ثبت اکانت قبلی» وارد کند.",
                         reply_markup=back_only(f"adm:acc:{acc_id}"), parse_mode="HTML")
     elif route.startswith("accpwset:"):
-        await _set_account_password_admin(update, context, tg_id, int(route.split(":")[1]))
+        await _fetch_account_password_admin(update, context, tg_id, int(route.split(":")[1]))
     elif route.startswith("accfg:"):
         await _send_account_config_to_admin(update, context, int(route.split(":")[1]), tg_id)
     elif route.startswith("acc:"):

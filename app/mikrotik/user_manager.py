@@ -207,6 +207,37 @@ def set_user_password(server_id: int, username: str, password: str) -> None:
         })
 
 
+def get_user_password(server_id: int, username: str) -> Optional[str]:
+    """خواندن رمز فعلی کاربر از MikroTik بدون هیچ تغییری روی سرور.
+
+    اول از User Manager و اگر آنجا برنگشت از PPP Secret خوانده می‌شود؛
+    None یعنی سرور رمز این کاربر را برنمی‌گرداند (یا کاربر یافت نشد).
+    """
+    def _usable(v) -> Optional[str]:
+        if v is None:
+            return None
+        _s = str(v).strip()
+        if not _s or set(_s) <= {"*"}:
+            return None
+        return _s
+
+    try:
+        with get_api(server_id) as api:
+            users = _find_um_user(api, username)
+            if users:
+                _pw = _usable(users[0].get("password"))
+                if _pw:
+                    return _pw
+            secrets = _rows_where(api, "/ppp/secret/print", "name", username)
+            if secrets:
+                return _usable(secrets[0].get("password"))
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(f"خواندن رمز از سرور ناموفق بود: {e}") from e
+    return None
+
+
 def enable_user(server_id: int, username: str) -> None:
     with get_api(server_id) as api:
         users = _find_um_user(api, username)
