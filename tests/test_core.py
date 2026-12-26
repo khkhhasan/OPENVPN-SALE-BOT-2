@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.31 است", APP_VERSION == "1.3.31")
+check("نسخه ربات 1.3.32 است", APP_VERSION == "1.3.32")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.31" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.32" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.31" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.32" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2530,6 +2530,30 @@ check("/start مدیر: سابقه قبلی پاک و مستقیم پنل مدی
       and "پنل مدیریت" in _start_sent
       and _start_admin_upd.message.reply_text.await_count == 0
       and _start_admin_ctx.user_data.get("stale") is None)
+
+print("== نصب‌کننده یک‌دستوری install.sh (نسخه 1.3.32) ==")
+_inst_path = os.path.join(os.path.dirname(__file__), "..", "install.sh")
+with open(_inst_path, encoding="utf-8") as _f:
+    _inst_src = _f.read()
+import subprocess as _sp
+_inst_syntax_ok = _sp.run(["bash", "-n", _inst_path], capture_output=True).returncode == 0
+check("install.sh سینتکس معتبر bash دارد و قابل اجراست",
+      _inst_syntax_ok and os.access(_inst_path, os.X_OK) and _inst_src.startswith("#!/usr/bin/env bash"))
+check("install.sh: پیشنیازها، venv و وابستگی‌ها خودکار نصب می‌شوند",
+      all(s in _inst_src for s in (
+          "apt-get update", "python3-venv", "openssh-server",
+          "-m venv", "pip install -r", "requirements.txt", "app.init_db")))
+check("install.sh: .env تعاملی/پایدار و کلید Fernet خودکار تولید می‌شود",
+      all(s in _inst_src for s in (
+          "TELEGRAM_BOT_TOKEN", "SUPER_ADMIN_IDS", "urlsafe_b64encode(os.urandom(32))",
+          "chmod 600"))
+      and '[ -f "$ENV_FILE" ] || cp' in _inst_src)
+check("install.sh: حالت systemd و fallback ‏supervisor برای کانتینر MikroTik دارد",
+      all(s in _inst_src for s in (
+          "/run/systemd/system", "systemctl daemon-reload", "vpn-bot.service",
+          "supervisord", "supervisorctl", "run-bot.sh", "Start on Boot")))
+check("install.sh: بدون clone هم با curl مستقیم از گیت‌هاب قابل اجراست",
+      "OPENVPN-SALE-BOT-2.git" in _inst_src and "git clone" in _inst_src)
 
 print("== مهاجرت جدول تأیید هویت روی دیتابیس قدیمی؛ پنل مدیریت نباید خطا بدهد (نسخه 1.3.27) ==")
 from sqlalchemy import inspect as _sa_inspect, text as _sa_text
