@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.60")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.61")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.60" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.61" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.60" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.61" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3491,5 +3491,41 @@ with SessionLocal() as db:
 check("حذف اکانت کاربر: از MikroTik حذف و مالک برای بازگشت به کارت کاربر برگردانده می‌شود",
       _res60["user_id"] == _u60_id and _res60["username"] == "useracc60" and _gone60
       and _del_calls60 == [(server_id, "useracc60")])
+
+print("== ماندن در فهرست بعد از هر حذف برای حذف پشت سر هم (نسخه 1.3.61) ==")
+with SessionLocal() as db:
+    _u61 = User(telegram_id=889902, first_name="کاربر حذف پیاپی")
+    db.add(_u61)
+    db.commit()
+    _u61_id = _u61.id
+    db.add(UserAccount(user_id=_u61_id, username="useracc61a", password_encrypted="",
+                       server_id=server_id, status="active"))
+    db.add(UserAccount(user_id=_u61_id, username="useracc61b", password_encrypted="",
+                       server_id=server_id, status="active"))
+    db.commit()
+    _acc61a = db.query(UserAccount).filter_by(username="useracc61a").first().id
+    _acc61b = db.query(UserAccount).filter_by(username="useracc61b").first().id
+_del_calls61 = []
+_orig_del61 = _prov_exp.um.delete_user
+_prov_exp.um.delete_user = lambda _sid, _uname: _del_calls61.append((_sid, _uname))
+try:
+    _upd, _q = _fake_cb(f"adm:accdelok:{_acc61a}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:accdelok:{_acc61a}", 111))
+    _after61_txt = str(_q.edit_message_text.call_args.args[0])
+    _after61_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+finally:
+    _prov_exp.um.delete_user = _orig_del61
+with SessionLocal() as db:
+    _gone61a = db.get(UserAccount, _acc61a) is None
+    _acc61b_row = db.get(UserAccount, _acc61b)
+    if _acc61b_row:
+        db.delete(_acc61b_row)
+        db.commit()
+check("بعد از حذف، صفحه موفقیت وسط راه نمی‌آید: مستقیم کارت کاربر با پیام حذف و دکمه حذف اکانت بعدی می‌آید",
+      "👤 کاربر:" in _after61_txt and "حذف شد" in _after61_txt
+      and f"adm:accdel:{_acc61b}" in _after61_cbs
+      and f"adm:accdel:{_acc61a}" not in _after61_cbs
+      and _gone61a and _del_calls61 == [(server_id, "useracc61a")])
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

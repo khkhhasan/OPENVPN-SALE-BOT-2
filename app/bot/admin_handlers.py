@@ -581,7 +581,7 @@ def _acc_admin_text(c: dict) -> str:
             f"⏳ مدت باقی‌مانده: {common._remaining_time_label(c['expires_at'])}")
 
 
-async def _show_user_card(update: Update, tg_id: int, user_id: int):
+async def _show_user_card(update: Update, tg_id: int, user_id: int, notice: str = ""):
     if await _deny(update, tg_id, "users"):
         return
     card = admin_service.get_user_card(user_id, _support_scope_id(tg_id))
@@ -624,7 +624,7 @@ async def _show_user_card(update: Update, tg_id: int, user_id: int):
         [("💰 اصلاح موجودی کیف پول", f"adm:userwallet:{user_id}")],
         [("✉️ ارسال پیام اختصاصی", f"adm:usersend:{user_id}")],
     ] + _acc_rows
-    await safe_edit(update.callback_query, "\n".join(lines),
+    await safe_edit(update.callback_query, "\n".join(lines) + notice,
                     reply_markup=menu(rows, "adm:users"))
 
 
@@ -1728,9 +1728,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await safe_edit(q, f"⚠️ حذف اکانت انجام نشد: {e}",
                             reply_markup=back_only(f"adm:acc:{acc_id}"))
             return True
-        _back_del = f"adm:user:{_res_del['user_id']}" if _res_del.get("user_id") else "adm:users"
-        await safe_edit(q, f"✅ اکانت «{_html.escape(str(_res_del['username']))}» حذف شد.",
-                        reply_markup=back_only(_back_del))
+        if _res_del.get("user_id"):
+            # مستقیم به کارت کاربر برمی‌گردد (بدون صفحه موفقیت وسط راه) تا پشت سر هم
+            # هرچند اکانت خواستید از همان فهرست حذف کنید؛ پیام حذف هم روی همان کارت می‌آید.
+            await _show_user_card(
+                update, tg_id, _res_del["user_id"],
+                notice=f"\n\n✅ اکانت «{_html.escape(str(_res_del['username']))}» حذف شد.")
+        else:
+            await safe_edit(q, f"✅ اکانت «{_html.escape(str(_res_del['username']))}» حذف شد.",
+                            reply_markup=back_only("adm:users"))
     elif route.startswith("accdel:"):
         acc_id = int(route.split(":")[1])
         if not _is_super_admin(tg_id):
