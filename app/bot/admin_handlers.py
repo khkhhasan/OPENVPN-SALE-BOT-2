@@ -2019,7 +2019,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=back_only("adm:backup"))
             return True
         set_state(context, "adm_backup_time")
-        await safe_edit(q, f"🕒 ساعت بکاپ روزانه را به وقت ایران ارسال کنید (مثلاً 12 یا 03:00 یا 3:30).\n"
+        await safe_edit(q, f"🕒 ساعت بکاپ روزانه را به وقت ایران ارسال کنید (مثلاً 22 یا 8 یا 03:00).\n"
                         f"ساعت فعلی: {admin_service.get_backup_time()}",
                         reply_markup=back_only("adm:backup"))
     elif route == "backupchannel":
@@ -2576,7 +2576,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             _norm = admin_service.set_backup_time(text or "")
         except ValueError:
             await update.message.reply_text(
-                "⚠️ ساعت معتبر نیست؛ مثلاً فقط 12 یا به شکل 03:00 (به وقت ایران) بفرستید.",
+                "⚠️ ساعت معتبر نیست؛ مثلاً فقط 22 یا 8 یا به شکل 03:00 (به وقت ایران) بفرستید.",
                 reply_markup=back_only("adm:backup"))
             return True
         try:
