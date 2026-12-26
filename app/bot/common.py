@@ -799,5 +799,19 @@ async def safe_edit(query, text: str, reply_markup=None, parse_mode=None) -> Non
     try:
         await query.edit_message_text(text, **_edit_kwargs)
     except BadRequest as e:
-        if "not modified" not in str(e).lower():
-            raise
+        if "not modified" in str(e).lower():
+            return
+        # پیام جاری قابل ویرایش نیست (سند/عکس است یا حذف شده؛ مثل دکمه‌های روی فایل کانفیگ):
+        # پیام تازه بفرست تا دکمه بازگشت/پنل مدیریت حتماً صفحه درست را باز کند.
+        try:
+            _sent = await _msg.reply_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
+        except Exception:  # noqa: BLE001
+            raise e
+        track_sent_message(getattr(getattr(_msg, "chat", None), "id", None),
+                           getattr(_sent, "message_id", None))
+        try:
+            _del = getattr(_msg, "delete", None)
+            if callable(_del):
+                await _del()
+        except Exception:  # noqa: BLE001
+            pass

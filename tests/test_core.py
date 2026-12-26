@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.46")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.47")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.46" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.47" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.46" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.47" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2923,6 +2923,37 @@ _asyncio.run(_common.clear_admin_chat_history(_rs_keep_bot, 111, keep_message_id
 check("پیام جاری پنل حتی اگر قبلاً ردیابی نشده باشد برای پاک‌سازی بعدی نگه داشته می‌شود",
       [c.kwargs.get("message_id") for c in _rs_keep_bot.delete_message.call_args_list] == [9701]
       and _common.tracked_message_ids(111) == [9702])
+_common._TRACKED_MSG_IDS.pop(111, None)
+
+print("== کارکردن دکمه بازگشت/پنل مدیریت روی پیام غیرقابل ویرایش (نسخه 1.3.47) ==")
+from telegram.error import BadRequest as _BR_e
+def _bad_request_e():
+    try:
+        return _BR_e("message can't be edited")
+    except Exception:  # noqa: BLE001
+        _e = object.__new__(_BR_e)
+        Exception.__init__(_e, "message can't be edited")
+        return _e
+_common._TRACKED_MSG_IDS.pop(111, None)
+_msg_e = _NS(chat=_NS(id=111), message_id=9801,
+             reply_text=_AMock(return_value=_NS(message_id=9802)))
+_q_e = _NS(message=_msg_e, from_user=_NS(id=111),
+           edit_message_text=_AMock(side_effect=_bad_request_e()))
+_asyncio.run(_common.safe_edit(_q_e, "متن پنل تست", reply_markup=_adm_h.back_only("admin")))
+check("ویرایش ناممکن: safe_edit پیام تازه می‌فرستد و آن را ردیابی می‌کند",
+      _msg_e.reply_text.await_count == 1
+      and _msg_e.reply_text.call_args.args[0] == "متن پنل تست"
+      and 9802 in _common.tracked_message_ids(111))
+_upd, _q = _fake_cb("admin", tg=111)
+_q.message.message_id = 9901
+_q.message.reply_text = _AMock(return_value=_NS(message_id=9902))
+_q.edit_message_text = _AMock(side_effect=_bad_request_e())
+_ctx_e = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_main_h.button(_upd, _ctx_e))
+check("دکمه پنل مدیریت روی پیام غیرقابل ویرایش: پنل با پیام تازه باز می‌شود",
+      _q.message.reply_text.await_count == 1
+      and "پنل مدیریت" in str(_q.message.reply_text.call_args.args[0])
+      and 9902 in _common.tracked_message_ids(111))
 _common._TRACKED_MSG_IDS.pop(111, None)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
