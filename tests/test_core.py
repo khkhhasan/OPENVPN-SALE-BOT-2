@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.57")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.58")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.57" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.58" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -484,17 +484,17 @@ check("فایل ovpn ارسالی مدیر ذخیره شد",
       and "state" not in _ctx.user_data)
 
 # ویدئوی آموزش: دریافت فایل + تکمیل ساخت آموزش
-_ctx = _NS(user_data={"state": {"kind": "adm_tut_new", "os": "android", "step": 2,
-                                 "buf": {"title": "ویدئو هندلر", "text": "توضیح"}}}, bot=_AMock())
+_ctx = _NS(user_data={"state": {"kind": "adm_tut_new", "os": "android", "step": 1,
+                                 "buf": {"text": "توضیح"}}}, bot=_AMock())
 _upd, _q = _fake_cb("x")
 _upd.message.video = _NS(file_id="VID9")
 _asyncio.run(_adm_h.handle_media(_upd, _ctx, _ctx.user_data["state"]))
 check("ویدئوی آموزش دریافت و مرحله بعد فعال شد",
       _ctx.user_data["state"]["buf"].get("file_id") == "VID9"
-      and _ctx.user_data["state"]["step"] == 3)
+      and _ctx.user_data["state"]["step"] == 2)
 _upd.message.reply_text = _AMock()
 _asyncio.run(_adm_h.handle_text(_upd, _ctx, _ctx.user_data["state"], "-"))
-_tut2 = next((t for t in admin_service.list_tutorials("android") if t["title"] == "ویدئو هندلر"), None)
+_tut2 = next((t for t in admin_service.list_tutorials("android") if t["title"] == "توضیح"), None)
 check("آموزش ویدئویی از فلو کامل ساخته شد", _tut2 is not None and _tut2["file_id"] == "VID9")
 if _tut2:
     admin_service.delete_tutorial(_tut2["id"])
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.57" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.58" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3341,5 +3341,29 @@ check("در آموزش ویدئویی هم عنوان بالای کپشن نیس
       "عنوان تست ویدئو" not in str(_q.edit_message_text.call_args.args[0])
       and _tut57v_ctx.bot.send_video.call_args.kwargs["caption"] == "بدنه ویدئو")
 admin_service.delete_tutorial(_tut57v.id)
+
+print("== حذف مرحله عنوان از ثبت آموزش جدید (نسخه 1.3.58) ==")
+_upd, _q = _fake_cb("adm:tutnew:android")
+_ctx58 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx58, "adm:tutnew:android", 111))
+check("ثبت آموزش جدید مستقیم با متن آموزش شروع می‌شود (بدون مرحله عنوان)",
+      _ctx58.user_data["state"]["step"] == 0
+      and _ctx58.user_data["state"]["buf"] == {}
+      and str(_q.edit_message_text.call_args.args[0]) == "📘 متن/توضیح آموزش را ارسال کنید:")
+_upd.message.reply_text = _AMock()
+_asyncio.run(_adm_h.handle_text(_upd, _ctx58, _ctx58.user_data["state"],
+                                "آموزش اتصال اندروید\nخط دوم بدنه آموزش"))
+check("متن آموزش در مرحله اول فلو ذخیره و مرحله ویدئو فعال می‌شود",
+      _ctx58.user_data["state"]["step"] == 1
+      and _ctx58.user_data["state"]["buf"].get("text", "").startswith("آموزش اتصال اندروید"))
+_asyncio.run(_adm_h.handle_text(_upd, _ctx58, _ctx58.user_data["state"], "-"))
+_asyncio.run(_adm_h.handle_text(_upd, _ctx58, _ctx58.user_data["state"], "-"))
+_tut58 = next((t for t in admin_service.list_tutorials("android")
+               if t["text"].startswith("آموزش اتصال اندروید")), None)
+check("آموزش بدون مرحله عنوان ساخته شد و عنوانش از خط اول متن آمد",
+      _tut58 is not None and _tut58["title"] == "آموزش اتصال اندروید"
+      and _tut58["media_type"] == "text" and "state" not in _ctx58.user_data)
+if _tut58:
+    admin_service.delete_tutorial(_tut58["id"])
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

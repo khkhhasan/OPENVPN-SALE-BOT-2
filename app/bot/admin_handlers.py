@@ -1824,7 +1824,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if await _deny(update, tg_id, "tutorials"):
             return True
         set_state(context, "adm_tut_new", os=os_type, step=0, buf={})
-        await safe_edit(q, "📘 عنوان آموزش را ارسال کنید:",
+        await safe_edit(q, "📘 متن/توضیح آموزش را ارسال کنید:",
                         reply_markup=back_only(f"adm:tut:{os_type}"))
     elif route.startswith("tutdel:"):
         tid = int(route.split(":")[1])
@@ -2249,7 +2249,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
 async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE,
                        state: dict) -> bool:
-    """دریافت ویدئوی آموزش در مرحله ساخت آموزش (state: adm_tut_new, step=2)."""
+    """دریافت ویدئوی آموزش در مرحله ساخت آموزش (state: adm_tut_new, step=1)."""
     if not state or state.get("kind") != "adm_tut_new":
         return False
     tg_id = update.effective_user.id
@@ -2258,7 +2258,7 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await update.message.reply_text(NOT_AUTHORIZED,
                                         reply_markup=common.result_keyboard(tg_id, "main"))
         return True
-    if int(state.get("step") or 0) != 2:
+    if int(state.get("step") or 0) != 1:
         await update.message.reply_text(
             "🎬 الان مرحله ویدئو نیست. برای ویدئو باید در مرحله ساخت آموزش، "
             "بعد از متن، فایل ویدئو بفرستید یا «-» بفرستید.",
@@ -2284,7 +2284,7 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE,
     buf = dict(state.get("buf") or {})
     buf["file_id"] = file_id
     buf["media_type"] = media_type
-    set_state(context, "adm_tut_new", os=state.get("os") or "android", step=3, buf=buf)
+    set_state(context, "adm_tut_new", os=state.get("os") or "android", step=2, buf=buf)
     await update.message.reply_text(
         "✅ ویدئو دریافت شد.\n⬇️ لینک دانلود نرم‌افزار را ارسال کنید («-» یعنی بدون لینک):",
         reply_markup=back_only("adm:tutorials"))
@@ -2545,24 +2545,18 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         buf = dict(state.get("buf") or {})
         os_type = state.get("os") or "android"
         if step == 0:
-            buf["title"] = text.strip()
-            set_state(context, "adm_tut_new", os=os_type, step=1, buf=buf)
-            await update.message.reply_text("📘 متن/توضیح آموزش را ارسال کنید:",
-                                            reply_markup=back_only(f"adm:tut:{os_type}"))
-            return True
-        if step == 1:
             buf["text"] = text
-            set_state(context, "adm_tut_new", os=os_type, step=2, buf=buf)
+            set_state(context, "adm_tut_new", os=os_type, step=1, buf=buf)
             await update.message.reply_text(
                 "🎬 حالا ویدئوی آموزشی را همینجا ارسال کنید (به‌صورت Video یا فایل ویدئو).\n"
                 "برای آموزش متنی، «-» بفرستید:",
                 reply_markup=back_only(f"adm:tut:{os_type}"))
             return True
-        if step == 2:
+        if step == 1:
             if text.strip() == "-":
                 buf["media_type"] = "text"
                 buf["file_id"] = None
-                set_state(context, "adm_tut_new", os=os_type, step=3, buf=buf)
+                set_state(context, "adm_tut_new", os=os_type, step=2, buf=buf)
                 await update.message.reply_text(
                     "⬇️ لینک دانلود نرم‌افزار را ارسال کنید («-» یعنی بدون لینک):",
                     reply_markup=back_only(f"adm:tut:{os_type}"))
@@ -2572,11 +2566,17 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 "برای آموزش متنی «-» بفرستید:",
                 reply_markup=back_only(f"adm:tut:{os_type}"))
             return True
-        # step == 3: لینک دانلود
+        # step == 2: لینک دانلود
         clear_state(context)
         url = text.strip()
+        _body = buf.get("text", "") or ""
+        _title = buf.get("title") or ""
+        if not _title:
+            # مرحله عنوان حذف شده است؛ عنوانِ دکمه‌های فهرست از خط اول متن آموزش ساخته می‌شود
+            _lines = [_ln.strip() for _ln in _body.splitlines() if _ln.strip()]
+            _title = (_lines[0][:80] if _lines else "آموزش")
         admin_service.create_tutorial(
-            os_type, buf.get("title", ""), buf.get("text", ""),
+            os_type, _title, _body,
             None if url in ("-", "") else url,
             media_type=buf.get("media_type") or "text",
             file_id=buf.get("file_id"))
