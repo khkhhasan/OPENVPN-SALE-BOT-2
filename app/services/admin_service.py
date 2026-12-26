@@ -249,15 +249,17 @@ def toggle_setting(key: str) -> str:
 # ---------------------------------------------------------------------------
 BACKUP_TIME_KEY = "backup_time"
 BACKUP_CHANNEL_KEY = "backup_channel_id"
-_BACKUP_TIME_RE = re.compile(r"^\s*(\d{1,2})[:.](\d{1,2})\s*$")
+_BACKUP_TIME_RE = re.compile(r"^\s*(\d{1,2})(?:[:.](\d{1,2}))?\s*$")
+_FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
 
 def parse_backup_time(value) -> Optional[str]:
-    """«3:5»/«03:05» -> «03:05»؛ ورودی نامعتبر -> None."""
-    m = _BACKUP_TIME_RE.match(str(value or ""))
+    """«12» -> «12:00»؛ «3:5»/«03:05» -> «03:05»؛ ارقام فارسی هم قبول است؛ نامعتبر -> None."""
+    m = _BACKUP_TIME_RE.match(str(value or "").translate(_FA_DIGITS))
     if not m:
         return None
-    h, mi = int(m.group(1)), int(m.group(2))
+    h = int(m.group(1))
+    mi = int(m.group(2)) if m.group(2) else 0
     if not (0 <= h <= 23 and 0 <= mi <= 59):
         return None
     return f"{h:02d}:{mi:02d}"

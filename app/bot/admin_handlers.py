@@ -1134,6 +1134,37 @@ async def _restore_backup_confirmed(update: Update, context, tg_id: int, bid: in
     return True
 
 
+async def _backup_now_send(update: Update, context, tg_id: int) -> bool:
+    """ساخت بکاپ تازه و ارسال آن فقط به کانال مخصوص بکاپ (دکمه فوری/ارسال به کانال)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "backup"):
+        return True
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ساخت و ارسال بکاپ فقط برای مدیر اصلی مجاز است.",
+                        reply_markup=back_only("adm:backup"))
+        return True
+    await asyncio.to_thread(backup_job)
+    latest = admin_service.latest_backup()
+    if latest and latest["status"] == "ok":
+        if not admin_service.get_backup_channel_id():
+            await safe_edit(q, "✅ بکاپ ساخته شد ولی هنوز کانال مقصد تنظیم نشده است؛ "
+                            "فایل فقط روی سرور ذخیره شد و جایی ارسال نشد.\n"
+                            "از دکمه «🔗 تغییر لینک کانال بکاپ» کانال را وصل کنید.",
+                            reply_markup=back_only("adm:backup"))
+        else:
+            try:
+                await send_backup_to_channel(context.bot, latest)
+                await safe_edit(q, "✅ بکاپ رمزنگاری‌شده ساخته و به کانال ارسال شد.",
+                                reply_markup=back_only("adm:backup"))
+            except Exception as e:  # noqa: BLE001
+                await safe_edit(q, f"⚠️ بکاپ ساخته شد ولی ارسال به کانال ناموفق بود:\n{str(e)[:300]}",
+                                reply_markup=back_only("adm:backup"))
+    else:
+        await safe_edit(q, f"⚠️ بکاپ ناموفق بود: {(latest or {}).get('status')}",
+                        reply_markup=back_only("adm:backup"))
+    return True
+
+
 async def _show_backup_admin(update: Update, tg_id: int):
     if await _deny(update, tg_id, "backup"):
         return
@@ -1149,8 +1180,9 @@ async def _show_backup_admin(update: Update, tg_id: int):
              f"📣 کانال دریافت بکاپ: {_chan}\n"]
     rows = [
         [("🔄 بکاپ فوری + ارسال به کانال", "adm:backupnow")],
+        [("📣 ارسال بکاپ به کانال", "adm:backuplatest")],
         [("🕒 ساعت بکاپ روزانه", "adm:backuptime")],
-        [("📣 اتصال کانال بکاپ", "adm:backupchannel")],
+        [("🔗 تغییر لینک کانال بکاپ", "adm:backupchannel")],
     ]
     for b in backups:
         lines.append(f"• {b['filename']} — {b['status']} — "
@@ -1953,32 +1985,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         asyncio.create_task(_restart_after_update())
     elif route == "backup":
         await _show_backup_admin(update, tg_id)
-    elif route == "backupnow":
-        if await _deny(update, tg_id, "backup"):
-            return True
-        if not _is_super_admin(tg_id):
-            await safe_edit(q, "⛔ ساخت و ارسال بکاپ فقط برای مدیر اصلی مجاز است.",
-                            reply_markup=back_only("adm:backup"))
-            return True
-        await asyncio.to_thread(backup_job)
-        latest = admin_service.latest_backup()
-        if latest and latest["status"] == "ok":
-            if not admin_service.get_backup_channel_id():
-                await safe_edit(q, "✅ بکاپ ساخته شد ولی هنوز کانال مقصد تنظیم نشده است؛ "
-                                "فایل فقط روی سرور ذخیره شد و جایی ارسال نشد.\n"
-                                "از دکمه «📣 اتصال کانال بکاپ» کانال را وصل کنید.",
-                                reply_markup=back_only("adm:backup"))
-            else:
-                try:
-                    await send_backup_to_channel(context.bot, latest)
-                    await safe_edit(q, "✅ بکاپ رمزنگاری‌شده ساخته و به کانال ارسال شد.",
-                                    reply_markup=back_only("adm:backup"))
-                except Exception as e:  # noqa: BLE001
-                    await safe_edit(q, f"⚠️ بکاپ ساخته شد ولی ارسال به کانال ناموفق بود:\n{str(e)[:300]}",
-                                    reply_markup=back_only("adm:backup"))
-        else:
-            await safe_edit(q, f"⚠️ بکاپ ناموفق بود: {(latest or {}).get('status')}",
-                            reply_markup=back_only("adm:backup"))
+    elif route in ("backupnow", "backuplatest"):
+        return await _backup_now_send(update, context, tg_id)
     elif route.startswith("backupsend:"):
         bid = int(route.split(":")[1])
         if await _deny(update, tg_id, "backup"):
@@ -1993,7 +2001,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         if not admin_service.get_backup_channel_id():
             await safe_edit(q, "⚠️ هنوز کانال مقصد بکاپ تنظیم نشده است؛ فایل جایی ارسال نشد.\n"
-                            "از دکمه «📣 اتصال کانال بکاپ» کانال را وصل کنید.",
+                            "از دکمه «🔗 تغییر لینک کانال بکاپ» کانال را وصل کنید.",
                             reply_markup=back_only("adm:backup"))
             return True
         try:
@@ -2011,18 +2019,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=back_only("adm:backup"))
             return True
         set_state(context, "adm_backup_time")
-        await safe_edit(q, f"🕒 ساعت بکاپ روزانه را به وقت ایران ارسال کنید (مثلاً 03:00 یا 3:30).\n"
+        await safe_edit(q, f"🕒 ساعت بکاپ روزانه را به وقت ایران ارسال کنید (مثلاً 12 یا 03:00 یا 3:30).\n"
                         f"ساعت فعلی: {admin_service.get_backup_time()}",
                         reply_markup=back_only("adm:backup"))
     elif route == "backupchannel":
         if await _deny(update, tg_id, "backup"):
             return True
         if not _is_super_admin(tg_id):
-            await safe_edit(q, "⛔ اتصال کانال بکاپ فقط برای مدیر اصلی مجاز است.",
+            await safe_edit(q, "⛔ تغییر لینک کانال بکاپ فقط برای مدیر اصلی مجاز است.",
                             reply_markup=back_only("adm:backup"))
             return True
         set_state(context, "adm_backup_channel")
-        await safe_edit(q, "📣 کانال مقصد بکاپ را وصل کنید:\n"
+        await safe_edit(q, "🔗 لینک/کانال مقصد بکاپ را از اینجا تغییر دهید:\n"
                         "۱) هر پیامی را از داخل کانال (که ربات در آن ادمین است) به همین چت فوروارد کنید، یا\n"
                         "۲) شناسه عددی کانال (مثل -1001234567890) یا @نام_عمومی_کانال را بفرستید.\n"
                         "⚠️ لینک دعوت https://t.me/+... برای ارسال مستقیم قابل استفاده نیست.\n"
@@ -2568,7 +2576,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             _norm = admin_service.set_backup_time(text or "")
         except ValueError:
             await update.message.reply_text(
-                "⚠️ ساعت معتبر نیست؛ مثلاً به شکل 03:00 یا 3:30 (به وقت ایران) بفرستید.",
+                "⚠️ ساعت معتبر نیست؛ مثلاً فقط 12 یا به شکل 03:00 (به وقت ایران) بفرستید.",
                 reply_markup=back_only("adm:backup"))
             return True
         try:

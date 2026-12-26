@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.40")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.41")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.40" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.41" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.40" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.41" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2794,5 +2794,36 @@ _staged_bp.unlink(missing_ok=True)
 check("بازگردانی: فایل خام روی دیتابیس مقصد اعمال می‌شود و جدول‌ها سالم‌اند",
       _tgt_bp.is_file() and _n_users_bp >= 1
       and len(admin_service.list_backups(1)) == 1)
+
+print("== ساعت بکاپ با عدد ساده + دکمه ارسال/تغییر لینک کانال بکاپ (نسخه 1.3.41) ==")
+check("ساعت بکاپ با عدد ساده: «12» می‌شود 12:00 و ارقام فارسی هم قبول است",
+      admin_service.parse_backup_time("12") == "12:00"
+      and admin_service.parse_backup_time("۱۲") == "12:00"
+      and admin_service.parse_backup_time("۱۲:۳۰") == "12:30"
+      and admin_service.parse_backup_time("24") is None
+      and admin_service.parse_backup_time("12:60") is None)
+_txt_bp4 = _NS(effective_user=_NS(id=111), message=_NS(text="12", reply_text=_AMock()))
+_ctx_bp5 = _NS(user_data={"state": {"kind": "adm_backup_time"}}, bot=_AMock(),
+               application=_NS(job_queue=_jq_bp))
+_asyncio.run(_adm_h.handle_text(_txt_bp4, _ctx_bp5, _ctx_bp5.user_data["state"], "12"))
+check("از پنل فقط «12» فرستاده شود ساعت 12:00 ذخیره می‌شود",
+      admin_service.get_backup_time() == "12:00")
+_upd, _q = _fake_cb("adm:backup", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:backup", 111))
+_pm_bp = _q.edit_message_text.call_args.kwargs["reply_markup"]
+_cbs_bp2 = _markup_cbs(_pm_bp)
+_btn_texts_bp = [b.text for row in _pm_bp.inline_keyboard for b in row]
+check("صفحه بکاپ دکمه ارسال به کانال و دکمه تغییر لینک کانال دارد",
+      "adm:backuplatest" in _cbs_bp2 and "adm:backupchannel" in _cbs_bp2
+      and any("تغییر لینک کانال بکاپ" in t for t in _btn_texts_bp))
+admin_service.set_backup_channel_id("-100111222333")
+_upd, _q = _fake_cb("adm:backuplatest", tg=111)
+_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:backuplatest", 111))
+check("دکمه «ارسال بکاپ به کانال» فایل را فقط به کانال می‌فرستد",
+      _ctx.bot.send_document.await_count >= 1
+      and _ctx.bot.send_document.call_args.kwargs["chat_id"] == "-100111222333"
+      and "به کانال ارسال شد" in str(_q.edit_message_text.call_args.args[0]))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
