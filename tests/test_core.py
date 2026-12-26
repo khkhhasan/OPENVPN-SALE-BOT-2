@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.38 است", APP_VERSION == "1.3.38")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.39")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.38" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.39" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.38" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.39" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2596,6 +2596,17 @@ check("install.sh: .env تعاملی/پایدار و کلید Fernet خودکا�
           "TELEGRAM_BOT_TOKEN", "SUPER_ADMIN_IDS", "urlsafe_b64encode(os.urandom(32))",
           "chmod 600"))
       and '[ -f "$ENV_FILE" ] || cp' in _inst_src)
+check("install.sh در حین نصب فقط توکن و آیدی مدیر اصلی را می‌پرسد (سرور/کارت از پنل ربات)",
+      'ask_value "توکن ربات تلگرام از @BotFather: "' in _inst_src
+      and 'ask_value "آیدی عددی مدیر اصلی در تلگرام' in _inst_src
+      and "شماره کارت بانکی (اختیاری" not in _inst_src
+      and "نام صاحب کارت (اختیاری" not in _inst_src
+      and "آی‌پی/هاست MikroTik پیش‌فرض" not in _inst_src
+      and "رمز MikroTik: " not in _inst_src
+      and "سرور MikroTik و اطلاعات کارت بعداً از داخل پنل مدیریت" in _inst_src)
+check("install.sh توکن/آیدی نامعتبر را در حالت تعاملی دوباره می‌پرسد",
+      'while ! [[ "$TOKEN_CUR" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; do' in _inst_src
+      and 'while ! [[ "$SUPER_CUR" =~ ^[0-9]+(,[0-9]+)*$ ]]; do' in _inst_src)
 check("install.sh: حالت systemd و fallback ‏supervisor برای کانتینر MikroTik دارد",
       all(s in _inst_src for s in (
           "/run/systemd/system", "systemctl daemon-reload", "vpn-bot.service",

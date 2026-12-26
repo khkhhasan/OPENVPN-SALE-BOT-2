@@ -10,14 +10,15 @@
 #         curl -fsSL https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/install.sh | sudo bash
 #
 #  اسکریپت به‌صورت خودکار: پیشنیازهای apt (git/python/venv/supervisor) را نصب،
-#  .env را می‌سازد/تکمیل می‌کند (توکن و آیدی مدیر را می‌پرسد)، کلید Fernet
-#  را تولید می‌کند، venv و وابستگی‌ها را نصب، init_db را اجرا و سرویس را راه
-#  می‌اندازد؛ روی سیستمی که systemd دارد با systemd وگرنه با supervisor
-#  (مناسب کانتینر MikroTik که systemd ندارد).
+#  .env را می‌سازد/تکمیل می‌کند (در حین نصب فقط توکن ربات و آیدی مدیر اصلی را
+#  می‌پرسد؛ نیازی به ویرایش دستی .env نیست)، کلید Fernet را تولید می‌کند،
+#  venv و وابستگی‌ها را نصب، init_db را اجرا و سرویس را راه می‌اندازد؛ روی
+#  سیستمی که systemd دارد با systemd وگرنه با supervisor (مناسب کانتینر
+#  MikroTik که systemd ندارد). سرور MikroTik و اطلاعات کارت بعداً از داخل
+#  پنل مدیریت خود ربات اضافه/تنظیم می‌شوند.
 #
-#  اجرای بدون تعامل (خودکار): متغیرها را قبل از اجرا export کنید:
+#  اجرای بدون تعامل (خودکار): فقط این دو متغیر را قبل از اجرا export کنید:
 #    export TELEGRAM_BOT_TOKEN=... SUPER_ADMIN_IDS=123456
-#    export CARD_NUMBER=... CARD_HOLDER=... MIKROTIK_DEFAULT_HOST=...
 # =====================================================================
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
@@ -49,7 +50,7 @@ if [ "$HAVE_TTY" -eq 0 ] && [ -r /dev/tty ]; then
   if { exec </dev/tty; } 2>/dev/null; then HAVE_TTY=1; fi
 fi
 
-ask_value() { # $1=label $2=current $3=secret(0/1) -> VALUE
+ask_value() { # $1=label $2=current $3=secret(0/1) -> VALUE (اگر مقدار دارد نمی‌پرسد)
   local label="$1" current="${2:-}" secret="${3:-0}"
   VALUE="$current"
   [ -n "$current" ] && return 0
@@ -162,12 +163,19 @@ DB_CUR="${DATABASE_URL:-$(get_env_value DATABASE_URL)}"
 KEY_CUR="${ENCRYPTION_KEY:-$(get_env_value ENCRYPTION_KEY)}"
 case "$KEY_CUR" in change_me*|"") KEY_CUR="";; esac
 
-ask_value "توکن ربات تلگرام از @BotFather: " "$TOKEN_CUR" 1; TOKEN_CUR="$VALUE"
-ask_value "آیدی عددی مدیر اصلی (با کاما جدا شود): " "$SUPER_CUR" 0; SUPER_CUR="$VALUE"
-ask_value "شماره کارت بانکی (اختیاری، Enter=بعداً از پنل): " "$CARD_NO_CUR" 0; CARD_NO_CUR="$VALUE"
-ask_value "نام صاحب کارت (اختیاری): " "$CARD_HOLDER_CUR" 0; CARD_HOLDER_CUR="$VALUE"
-ask_value "آی‌پی/هاست MikroTik پیش‌فرض (اختیاری، Enter=بعداً از پنل): " "$MT_HOST_CUR" 0; MT_HOST_CUR="$VALUE"
-[ -n "$MT_HOST_CUR" ] && { ask_value "کاربر MikroTik [admin]: " "$MT_USER_CUR" 0; MT_USER_CUR="$VALUE"; ask_value "رمز MikroTik: " "$MT_PASS_CUR" 1; MT_PASS_CUR="$VALUE"; }
+log "توکن ربات و آیدی مدیر اصلی را همینجا وارد کنید؛ لازم نیست فایل .env را دستی ویرایش کنید. سرور MikroTik و اطلاعات کارت بعداً از داخل پنل مدیریت خود ربات اضافه می‌شود."
+while ! [[ "$TOKEN_CUR" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; do
+  [ "$HAVE_TTY" -eq 1 ] || break
+  [ -z "$TOKEN_CUR" ] || warn "فرمت توکن تلگرام درست نیست (باید مثل 123456:ABC... باشد)؛ دوباره وارد کنید:"
+  TOKEN_CUR=""
+  ask_value "توکن ربات تلگرام از @BotFather: " "$TOKEN_CUR" 1; TOKEN_CUR="$VALUE"
+done
+while ! [[ "$SUPER_CUR" =~ ^[0-9]+(,[0-9]+)*$ ]]; do
+  [ "$HAVE_TTY" -eq 1 ] || break
+  [ -z "$SUPER_CUR" ] || warn "فرمت آیدی مدیر درست نیست (فقط عدد و کاما)؛ دوباره وارد کنید:"
+  SUPER_CUR=""
+  ask_value "آیدی عددی مدیر اصلی در تلگرام (با کاما جدا شود): " "$SUPER_CUR" 0; SUPER_CUR="$VALUE"
+done
 
 [ -n "$TOKEN_CUR" ] || die "TELEGRAM_BOT_TOKEN خالی است؛ export TELEGRAM_BOT_TOKEN=... بگذارید یا ترمینال تعاملی اجرا کنید."
 [[ "$TOKEN_CUR" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || die "فرمت توکن تلگرام درست نیست (باید مثل 123456:ABC... باشد)."

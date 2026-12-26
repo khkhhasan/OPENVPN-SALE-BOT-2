@@ -16,7 +16,7 @@
 
 ### نصب یک‌دستوری خودکار — Ubuntu و کانتینر MikroTik (پیشنهاد اصلی)
 
-روی **Ubuntu معمولی (VPS)** یا **Ubuntu داخل کانتینر MikroTik** با اسکریپت `install.sh` نصب می‌شود؛ اسکریپت پیشنیازها (git/python/venv/supervisor/openssh)، ساخت `.venv` و نصب وابستگی‌ها، ساخت/تکمیل `.env` با پرسیدن توکن و آیدی مدیر، تولید خودکار کلید Fernet، اجرای `init_db` و ثبت اجرای دائم را خودش انجام می‌دهد تا نصاب گیر نکند.
+روی **Ubuntu معمولی (VPS)** یا **Ubuntu داخل کانتینر MikroTik** با اسکریپت `install.sh` نصب می‌شود؛ اسکریپت پیشنیازها (git/python/venv/supervisor/openssh)، ساخت `.venv` و نصب وابستگی‌ها، ساخت/تکمیل `.env` با پرسیدن **فقط توکن ربات و آیدی مدیر اصلی در حین نصب** (بدون نیاز به ویرایش دستی فایل؛ سرور MikroTik و اطلاعات کارت بعداً از داخل پنل مدیریت خود ربات اضافه می‌شوند)، تولید خودکار کلید Fernet، اجرای `init_db` و ثبت اجرای دائم را خودش انجام می‌دهد تا نصاب گیر نکند.
 
 دو روش مستقل وجود دارد؛ فقط یکی را اجرا کنید:
 
@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/i
 
 - روی سیستمی که **systemd** دارد (VPS معمولی)، سرویس `vpn-bot` ساخته و فعال می‌شود (`systemctl status|restart vpn-bot`، لاگ با `journalctl -u vpn-bot -f`).
 - روی **کانتینر MikroTik** که systemd ندارد، ربات با **supervisor** اجرا می‌شود و اسکریپت در انتها روش تنظیم Command کانتینر روی `run-bot.sh` و فعال‌کردن Start on Boot را چاپ می‌کند.
-- اجرای بدون تعامل هم ممکن است: قبل از اجرا `TELEGRAM_BOT_TOKEN` و `SUPER_ADMIN_IDS` (و در صورت نیاز `CARD_NUMBER`، `MIKROTIK_DEFAULT_HOST`، `VPN_BOT_DIR`) را `export` کنید.
+- اجرای بدون تعامل هم ممکن است: قبل از اجرا فقط `TELEGRAM_BOT_TOKEN` و `SUPER_ADMIN_IDS` را `export` کنید (مسیر نصب را هم در صورت نیاز با `VPN_BOT_DIR` عوض کنید)؛ چیز دیگری برای نصب لازم نیست و سرور/کارت از داخل پنل ربات تنظیم می‌شود.
 - اجرای دوباره اسکریپت روی نصب موجود، `.env` و دیتابیس فعلی را بازنویسی نمی‌کند و برای آپدیت هم قابل استفاده است.
 
 ### روش الف) Docker Compose
