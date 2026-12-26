@@ -16,7 +16,7 @@ from sqlalchemy import select
 from telegram import Update
 from telegram.error import Conflict
 from telegram.ext import (
-    Application, CallbackQueryHandler, CommandHandler, ContextTypes,
+    Application, CallbackQueryHandler, CommandHandler, ContextTypes, ExtBot,
     MessageHandler, filters,
 )
 
@@ -45,13 +45,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                         reply_markup=common.result_keyboard(user.telegram_id, "main"))
         return
     if common.is_admin(user.telegram_id):
-        # مدیر همیشه مستقیم وارد پنل مدیریت می‌شود؛ هم خودِ پیام /start یا /menu
-        # مدیر و هم سابقه پیام‌های قبلی ربات در چتش (تا جایی که این اجرا ردیابی
-        # کرده) پاک می‌شود تا فقط پنل فعلی بماند.
-        await common.delete_message_quietly(
-            context.bot, user.telegram_id,
-            getattr(update.message, "message_id", None))
-        await common.clear_admin_chat_history(context.bot, user.telegram_id)
+        # مدیر همیشه مستقیم وارد پنل مدیریت می‌شود؛ پاک‌شدن سابقه چت فقط برای
+        # مدیر اصلی است (پیام /start و سابقه ردیابی‌شده او پاک می‌شود).
+        if common.is_main_admin(user.telegram_id):
+            await common.delete_message_quietly(
+                context.bot, user.telegram_id,
+                getattr(update.message, "message_id", None))
+            await common.clear_admin_chat_history(context.bot, user.telegram_id)
         await admin_handlers.show_admin_home_message(context.bot, user.telegram_id)
         return
     # اولین ورود: اگر معرف ندارد و سؤال «معرف داری؟» هنوز پرسیده نشده، اول آن را نشان بده
@@ -73,8 +73,9 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data in ("main", "admin", "adm:home", "usermain"):
         # بازگشت به خانه = شروع تازه (پاک‌شدن هر مرحله ورودی متنی باقی‌مانده)
         context.user_data.clear()
-        if common.is_admin(tg_id):
-            # مدیر: اول سابقه چت پاک می‌شود، بعد پنل اجرا می‌شود (پیام جاری پنل می‌ماند تا روی همان ویرایش شود)
+        if common.is_main_admin(tg_id):
+            # مدیر اصلی: اول سابقه چت پاک می‌شود، بعد دستور اجرا می‌شود
+            # (پیام جاری پنل می‌ماند تا روی همان ویرایش شود)
             _keep = getattr(getattr(q, "message", None), "message_id", None)
             await common.clear_admin_chat_history(context.bot, tg_id, keep_message_id=_keep)
     if data == "admin" or data == "adm_receipts" or data.startswith(("adm:", "receipt:")):
@@ -89,7 +90,31 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await user_handlers.handle_callback(update, context, data, tg_id)
 
 
+async def _main_admin_home_shortcut(update: Update,
+                                    context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """«شروع مجدد»/«پنل مدیریت» به‌صورت متن در هر مرحله‌ای (فقط مدیر اصلی):
+    اول سابقه چت و مرحله جاری پاک می‌شود، بعد پنل مدیریت اجرا می‌گردد."""
+    try:
+        tg_id = int(getattr(getattr(update, "effective_user", None), "id", None))
+    except Exception:  # noqa: BLE001
+        return False
+    if not common.is_main_admin(tg_id):
+        return False
+    _msg = getattr(update, "message", None)
+    _text = (getattr(_msg, "text", "") or "").strip()
+    if not (_text.endswith("شروع مجدد") or _text.endswith("پنل مدیریت")):
+        return False
+    context.user_data.clear()
+    await common.delete_message_quietly(
+        context.bot, tg_id, getattr(_msg, "message_id", None))
+    await common.clear_admin_chat_history(context.bot, tg_id)
+    await admin_handlers.show_admin_home_message(context.bot, tg_id)
+    return True
+
+
 async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await _main_admin_home_shortcut(update, context):
+        return
     state = common.get_state(context)
     if not state or not update.message or not update.message.text:
         return
@@ -209,8 +234,31 @@ async def _reminder_callback(context: ContextTypes.DEFAULT_TYPE):
     await send_expiry_reminders(context.bot)
 
 
+class _TrackingExtBot(ExtBot):
+    """بات PTB که همه پیام‌های ارسالی را در چت مدیران برای پاک‌سازی سابقه ردیابی می‌کند.
+
+    با این کار حتی پیام‌های مراحل متنی هم که با reply_text فرستاده می‌شوند شناخته
+    می‌شوند تا «شروع مجدد»/«پنل مدیریت» مدیر اصلی واقعاً کل سابقه چتش را پاک کند.
+    """
+
+    async def send_message(self, *args, **kwargs):
+        _result = await super().send_message(
+            *args, **kwargs,  # reply_markup فراخواننده دست‌نخورده پاس می‌شود
+        )
+        try:
+            _cid = kwargs.get("chat_id")
+            if _cid is None and args:
+                _cid = args[0]
+            if _cid is not None:
+                common.track_sent_message(_cid, _result)
+        except Exception:  # noqa: BLE001 — ردیابی هرگز ارسال پیام را خراب نمی‌کند
+            pass
+        return _result
+
+
 def build_application() -> Application:
-    app = Application.builder().token(settings.telegram_bot_token).build()
+    app = Application.builder().bot(
+        _TrackingExtBot(token=settings.telegram_bot_token)).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("menu", start))
     app.add_handler(CallbackQueryHandler(button))

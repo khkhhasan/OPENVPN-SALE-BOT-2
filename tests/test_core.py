@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.64")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.65")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.64" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.65" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.64" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.65" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3680,5 +3680,52 @@ check("حذف سفارش فقط مدیر اصلی با تأیید؛ وابسته
       and f"adm:orddel:{_o64b_id}:all" in _olist64_cbs
       and _gone64b and f"#{_o64b_id} —" not in _after64b_txt
       and _prod64_del is True and admin_service.get_product(_prod64.id) is None)
+
+print("== پاک‌شدن سابقه چت فقط برای مدیر اصلی در هر مرحله‌ای (نسخه 1.3.65) ==")
+_common._TRACKED_MSG_IDS[2001] = [8101, 8102]
+_upd, _q = _fake_cb("main", tg=2001)
+_q.message.message_id = 8102
+_ctx65 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_bot_main.button(_upd, _ctx65))
+check("پشتیبان با «شروع مجدد» پنل را می‌گیرد ولی سابقه چتش پاک نمی‌شود (فقط مدیر اصلی)",
+      _ctx65.bot.delete_message.await_count == 0
+      and _common.tracked_message_ids(2001) == [8101, 8102]
+      and "پنل مدیریت" in str(_q.edit_message_text.call_args.args[0]))
+_common._TRACKED_MSG_IDS.pop(2001, None)
+def _text_upd65(_txt, _mid, _tg):
+    return _NS(callback_query=None, effective_user=_NS(id=_tg),
+                effective_chat=_NS(id=_tg),
+                message=_NS(text=_txt, message_id=_mid, reply_text=_AMock()))
+_common._TRACKED_MSG_IDS.pop(111, None)
+admin_service.set_setting("admin_msg_ids:111", "[]")
+_common._TRACKED_MSG_IDS[111] = [8201, 8202]
+_ctx65b = _NS(user_data={"state": {"kind": "adm_tut_new", "os": "android",
+                                   "step": 0, "buf": {}}}, bot=_AMock())
+_asyncio.run(_bot_main.text_handler(_text_upd65("🏠 شروع مجدد", 8203, 111), _ctx65b))
+_deleted65 = sorted(c.kwargs.get("message_id")
+                    for c in _ctx65b.bot.delete_message.call_args_list)
+check("مدیر اصلی وسط مرحله متنی با «شروع مجدد»: اول سابقه و مرحله پاک، بعد پنل اجرا می‌شود",
+      _deleted65 == [8201, 8202, 8203] and _ctx65b.user_data == {}
+      and _ctx65b.bot.send_message.await_count >= 1)
+admin_service.set_setting("admin_msg_ids:111", "[]")
+_common._TRACKED_MSG_IDS[111] = [8301]
+_ctx65c = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_bot_main.text_handler(_text_upd65("🛠 پنل مدیریت", 8302, 111), _ctx65c))
+_deleted65c = sorted(c.kwargs.get("message_id")
+                     for c in _ctx65c.bot.delete_message.call_args_list)
+check("مدیر اصلی بدون مرحله هم با «پنل مدیریت»: اول سابقه پاک، بعد پنل اجرا می‌شود",
+      _deleted65c == [8301, 8302]
+      and _ctx65c.bot.send_message.await_count >= 1)
+_ctx65d = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_bot_main.text_handler(_text_upd65("🏠 شروع مجدد", 8401, 888090), _ctx65d))
+check("کاربر عادی با متن «شروع مجدد» هیچ پاک‌سازی یا پنلی نمی‌گیرد",
+      _ctx65d.bot.send_message.await_count == 0
+      and _ctx65d.bot.delete_message.await_count == 0)
+_common._TRACKED_MSG_IDS.pop(111, None)
+admin_service.set_setting("admin_msg_ids:111", "[]")
+_app65 = build_application()
+check("همه پیام‌های ارسالی ربات در چت مدیر اصلی برای پاک‌سازی ردیابی می‌شوند",
+      type(_app65.bot).__name__ == "_TrackingExtBot"
+      and "send_message" in type(_app65.bot).__dict__)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

@@ -149,8 +149,8 @@ async def show_admin_home_message(bot, tg_id: int):
 
 
 async def _clear_admin_chat(update: Update, context: ContextTypes.DEFAULT_TYPE, tg_id: int):
-    """پاک‌کردن پیام‌های قبلی ربات در چت مدیر؛ پیام جاری پنل حفظ می‌شود."""
-    if not is_admin(tg_id):
+    """پاک‌کردن پیام‌های قبلی ربات در چت مدیر اصلی؛ پیام جاری پنل حفظ می‌شود."""
+    if not _is_super_admin(tg_id):
         return
     q = update.callback_query
     keep = getattr(getattr(q, "message", None), "message_id", None) if q else None
