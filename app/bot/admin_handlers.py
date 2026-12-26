@@ -612,11 +612,18 @@ async def _show_user_card(update: Update, tg_id: int, user_id: int):
             f"📊 مجموع: {fmt_bytes(_tot, '0 B')}" + (f" از {fmt_bytes(_lim)}" if _lim else " (نامحدود)") +
             f" | 📦 باقی‌مانده حجم: {fmt_bytes(max(_lim - _tot, 0), '0 B') if _lim else 'نامحدود'}"
             f" | ⏳ مدت باقی‌مانده: {common._remaining_time_label(a['expires_at'])}")
+    _acc_rows = []
+    for a in card["accounts"]:
+        _row = [(f"👤 اکانت {a['username']}", f"adm:acc:{a['id']}")]
+        if _is_super_admin(tg_id):
+            # حذف اکانت کاربر از همین‌جا هم در دسترس مدیر اصلی است (با صفحه تأیید)
+            _row.append(("🗑 حذف", f"adm:accdel:{a['id']}"))
+        _acc_rows.append(_row)
     rows = [
         [("⛔ مسدود/رفع مسدود", f"adm:userblock:{user_id}")],
         [("💰 اصلاح موجودی کیف پول", f"adm:userwallet:{user_id}")],
         [("✉️ ارسال پیام اختصاصی", f"adm:usersend:{user_id}")],
-    ] + [[(f"👤 اکانت {a['username']}", f"adm:acc:{a['id']}")] for a in card["accounts"]]
+    ] + _acc_rows
     await safe_edit(update.callback_query, "\n".join(lines),
                     reply_markup=menu(rows, "adm:users"))
 
@@ -1721,8 +1728,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await safe_edit(q, f"⚠️ حذف اکانت انجام نشد: {e}",
                             reply_markup=back_only(f"adm:acc:{acc_id}"))
             return True
+        _back_del = f"adm:user:{_res_del['user_id']}" if _res_del.get("user_id") else "adm:users"
         await safe_edit(q, f"✅ اکانت «{_html.escape(str(_res_del['username']))}» حذف شد.",
-                        reply_markup=back_only("adm:users"))
+                        reply_markup=back_only(_back_del))
     elif route.startswith("accdel:"):
         acc_id = int(route.split(":")[1])
         if not _is_super_admin(tg_id):

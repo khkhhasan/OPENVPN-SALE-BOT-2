@@ -424,6 +424,7 @@ def delete_account_for_admin(account_id: int, actor_id: Optional[int] = None) ->
         _acc_id = acc.id
         _username = acc.username
         _server_id = acc.server_id
+        _user_id = acc.user_id
         server = db.get(MikroTikServer, _server_id)
         if server:
             um.delete_user(server.id, _username)
@@ -437,7 +438,8 @@ def delete_account_for_admin(account_id: int, actor_id: Optional[int] = None) ->
             action="account_deleted", entity="user_account", entity_id=_acc_id,
             detail={"username": _username, "server_id": _server_id}))
         db.commit()
-        return {"account_id": _acc_id, "username": _username, "server_id": _server_id}
+        return {"account_id": _acc_id, "username": _username, "server_id": _server_id,
+                "user_id": _user_id}
 
 
 def add_extra_account(parent_id: int, user_id: int) -> dict:

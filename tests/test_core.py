@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.59")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.60")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.59" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.60" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.59" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.60" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3459,5 +3459,37 @@ with SessionLocal() as db:
         db.commit()
 check("خطای MikroTik هنگام حذف: اکانت در دیتابیس می‌ماند و پیام خطا نشان داده می‌شود",
       "حذف اکانت انجام نشد" in _fail59_txt and _keep59)
+
+print("== حذف اکانت کاربر از کارت کاربر برای مدیر اصلی (نسخه 1.3.60) ==")
+with SessionLocal() as db:
+    _u60 = User(telegram_id=889901, first_name="کاربر حذف تست")
+    db.add(_u60)
+    db.commit()
+    _u60_id = _u60.id
+    db.add(UserAccount(user_id=_u60_id, username="useracc60", password_encrypted="",
+                       server_id=server_id, status="active"))
+    db.commit()
+    _acc60 = db.query(UserAccount).filter_by(username="useracc60").first().id
+_upd, _q = _fake_cb(f"adm:user:{_u60_id}", tg=111)
+_asyncio.run(_adm_h._show_user_card(_upd, 111, _u60_id))
+_cbs60_super = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+_upd, _q = _fake_cb(f"adm:user:{_u60_id}", tg=2001)
+_asyncio.run(_adm_h._show_user_card(_upd, 2001, _u60_id))
+_cbs60_sup = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+check("کنار اکانت کاربر در کارت کاربر دکمه حذف هست و فقط مدیر اصلی آن را می‌بیند",
+      f"adm:accdel:{_acc60}" in _cbs60_super and f"adm:acc:{_acc60}" in _cbs60_super
+      and f"adm:accdel:{_acc60}" not in _cbs60_sup)
+_del_calls60 = []
+_orig_del60 = _prov_exp.um.delete_user
+_prov_exp.um.delete_user = lambda _sid, _uname: _del_calls60.append((_sid, _uname))
+try:
+    _res60 = _prov_exp.delete_account_for_admin(_acc60, 111)
+finally:
+    _prov_exp.um.delete_user = _orig_del60
+with SessionLocal() as db:
+    _gone60 = db.get(UserAccount, _acc60) is None
+check("حذف اکانت کاربر: از MikroTik حذف و مالک برای بازگشت به کارت کاربر برگردانده می‌شود",
+      _res60["user_id"] == _u60_id and _res60["username"] == "useracc60" and _gone60
+      and _del_calls60 == [(server_id, "useracc60")])
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
