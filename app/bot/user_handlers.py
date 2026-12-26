@@ -538,8 +538,9 @@ async def _show_tutorials_list(update: Update, os_type: str):
                         reply_markup=back_only("tutorials"))
         return
     items = [(f"• {t['title']}", f"tutshow:{t['id']}") for t in tuts]
-    await safe_edit(update.callback_query,
-                    f"📘 آموزش‌های {admin_service.TUTORIAL_OS_FA.get(os_type, os_type)}:",
+    # عنوانِ مرحله ورودِ آموزش (مثل «آموزش‌های اندروید») نمایش داده نمی‌شود؛
+    # بعد از انتخاب سیستم‌عامل مستقیم فهرست آموزش‌ها می‌آید.
+    await safe_edit(update.callback_query, "📘",
                     reply_markup=list_keyboard(items, "tutorials"))
 
 
@@ -559,9 +560,9 @@ async def _show_tutorial(update: Update, context, tut_id: int):
     if is_admin(q.from_user.id):
         kb_rows.append([InlineKeyboardButton("🛠 پنل مدیریت", callback_data="admin")])
     kb = InlineKeyboardMarkup(kb_rows)
-    text = f"📘 {tut['title']}\n\n{tut['text']}"
+    text = tut["text"] or ""
     if tut.get("file_id") and tut.get("media_type") in ("video", "animation"):
-        await safe_edit(q, f"📘 {tut['title']}\n\n🎬 ویدئوی آموزشی در پیام بعدی ارسال می‌شود…",
+        await safe_edit(q, "🎬 ویدئوی آموزشی در پیام بعدی ارسال می‌شود…",
                         reply_markup=back_only(f"tut:{tut['os_type']}"))
         caption = text[:1024]
         try:

@@ -1840,9 +1840,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         kb = menu([[("🗑 حذف آموزش", f"adm:tutdel:{tid}")]], f"adm:tut:{tut['os_type']}")
         if tut.get("file_id") and tut.get("media_type") in ("video", "animation"):
-            await safe_edit(q, f"📘 {tut['title']}\n\n🎬 پیش‌نمایش ویدئو در پیام بعدی ارسال می‌شود…",
+            await safe_edit(q, "🎬 پیش‌نمایش ویدئو در پیام بعدی ارسال می‌شود…",
                             reply_markup=kb)
-            caption = (f"📘 {tut['title']}\n\n{tut['text'] or ''}")[:1024]
+            caption = (tut["text"] or "")[:1024]
             try:
                 if tut["media_type"] == "animation":
                     await context.bot.send_animation(
@@ -1855,7 +1855,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 return True
             except Exception:  # noqa: BLE001 — فایل نامعتبر؛ سقوط به نمایش متنی
                 pass
-        await safe_edit(q, f"📘 {tut['title']}\n\n{tut['text']}", reply_markup=kb)
+        await safe_edit(q, tut["text"] or "", reply_markup=kb)
     elif route.startswith("tut:"):
         await _show_tutorials_os_admin(update, tg_id, route.split(":", 1)[1])
     elif route == "buttons":

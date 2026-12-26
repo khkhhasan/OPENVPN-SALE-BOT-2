@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.56")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.57")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.56" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.57" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.56" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.57" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3315,5 +3315,31 @@ check("آیکون تاریخ پشت انقضاست نه مصرف و آیکون �
       "📅 مصرف:" not in _txt56
       and "🔴 وضعیت:" in _adm_h._acc_admin_text({**_acc56, "status": "disabled"})
       and "⏰ وضعیت:" in _adm_h._acc_admin_text({**_acc56, "status": "expired"}))
+
+print("== حذف عنوان مرحله ورود آموزش (نسخه 1.3.57) ==")
+_tut57 = admin_service.create_tutorial("android", "عنوان تست فهرست", "بدنه آموزش متنی تست",
+                                       media_type="text")
+_upd, _q = _fake_cb("tut:android", tg=1002)
+_asyncio.run(_usr_h._show_tutorials_list(_upd, "android"))
+_list57_txt = str(_q.edit_message_text.call_args.args[0])
+check("بعد از انتخاب سیستم‌عامل عنوان مرحله ورود آموزش نمایش داده نمی‌شود و مستقیم فهرست می‌آید",
+      "آموزش‌های اندروید" not in _list57_txt
+      and f"tutshow:{_tut57.id}" in str(_q.edit_message_text.call_args.kwargs["reply_markup"]))
+_upd, _q = _fake_cb(f"tutshow:{_tut57.id}", tg=1002)
+_tut57_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h._show_tutorial(_upd, _tut57_ctx, _tut57.id))
+check("عنوان بالای متن خود آموزش نمایش داده نمی‌شود و فقط بدنه آموزش می‌آید",
+      str(_q.edit_message_text.call_args.args[0]) == "بدنه آموزش متنی تست")
+admin_service.delete_tutorial(_tut57.id)
+_tut57v = admin_service.create_tutorial("android", "عنوان تست ویدئو", "بدنه ویدئو",
+                                        media_type="video", file_id="VID57")
+_upd, _q = _fake_cb(f"tutshow:{_tut57v.id}", tg=1002)
+del _q.bot
+_tut57v_ctx = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h._show_tutorial(_upd, _tut57v_ctx, _tut57v.id))
+check("در آموزش ویدئویی هم عنوان بالای کپشن نیست و کپشن همان بدنه آموزش است",
+      "عنوان تست ویدئو" not in str(_q.edit_message_text.call_args.args[0])
+      and _tut57v_ctx.bot.send_video.call_args.kwargs["caption"] == "بدنه ویدئو")
+admin_service.delete_tutorial(_tut57v.id)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
