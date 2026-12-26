@@ -376,12 +376,49 @@ def referral_enabled() -> bool:
     return get_setting_value("referral_enabled", "true") != "false"
 
 
+def card_number_value() -> str:
+    return get_setting_value("card_number", settings.card_number) or ""
+
+
 def card_payment_lines(amount: int) -> str:
-    number = get_setting_value("card_number", settings.card_number)
-    holder = get_setting_value("card_holder", settings.card_holder)
-    note = get_setting_value("card_note", settings.card_note)
+    """متن راهنمای کارت‌به‌کارت (HTML)؛ شماره کارت داخل <code> است تا با یک ضربه کپی شود."""
+    number = _html.escape(card_number_value())
+    holder = _html.escape(get_setting_value("card_holder", settings.card_holder) or "")
+    note = _html.escape(get_setting_value("card_note", settings.card_note) or "")
     return (f"🏦 مبلغ {amount:,} ریال را به کارت زیر واریز و سپس تصویر رسید را ارسال کنید:\n\n"
-            f"شماره کارت: {number}\nصاحب حساب: {holder}\n{note}")
+            f"💳 شماره کارت (برای کپی، روی شماره ضربه بزنید):\n<code>{number}</code>\n"
+            f"👤 صاحب حساب: {holder}\n{note}")
+
+
+def card_copy_text() -> str:
+    """پیام کوتاه شماره کارت قابل کپی (برای دکمه fallback در نسخه‌های قدیمی PTB)."""
+    return (f"📋 شماره کارت (برای کپی، روی شماره ضربه بزنید):\n"
+            f"<code>{_html.escape(card_number_value())}</code>")
+
+
+def card_copy_button() -> InlineKeyboardButton:
+    """دکمه کپی شماره کارت.
+
+    اگر نسخه نصب‌شده python-telegram-bot از copy_text پشتیبانی کند، با زدن دکمه
+    شماره مستقیم در کلیپ‌بورد کپی می‌شود؛ در غیر این صورت دکمه callback است و
+    هندلر copycard شماره را در پیام <code> جداگانه می‌فرستد تا با ضربه کپی شود.
+    """
+    try:
+        from telegram import CopyTextButton
+        return InlineKeyboardButton("📋 کپی شماره کارت",
+                                    copy_text=CopyTextButton(text=card_number_value()))
+    except Exception:  # noqa: BLE001 — نسخه قدیمی PTB بدون copy_text
+        return InlineKeyboardButton("📋 کپی شماره کارت", callback_data="copycard")
+
+
+def card_copy_keyboard(back: str = "main", tg_id: Optional[int] = None) -> InlineKeyboardMarkup:
+    """کیبورد پیام پرداخت کارت‌به‌کارت: دکمه کپی شماره کارت + ناوبری برگشت/شروع مجدد."""
+    rows = [[card_copy_button()],
+            [InlineKeyboardButton("🔙 بازگشت", callback_data=back),
+             InlineKeyboardButton("🏠 شروع مجدد", callback_data="main")]]
+    if tg_id is not None and is_admin(tg_id) and back != "admin":
+        rows.append([InlineKeyboardButton("🛠 پنل مدیریت", callback_data="admin")])
+    return InlineKeyboardMarkup(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -667,7 +704,7 @@ def build_main_keyboard(tg_id: int):
     return kb
 
 
-async def safe_edit(query, text: str, reply_markup=None) -> None:
+async def safe_edit(query, text: str, reply_markup=None, parse_mode=None) -> None:
     if reply_markup is None:
         # شبکه ایمنی: هیچ متنی بدون دکمه‌های ناوبری نمی‌ماند
         # (کاربر: بازگشت + شروع مجدد — مدیر: + پنل مدیریت)
@@ -676,8 +713,11 @@ async def safe_edit(query, text: str, reply_markup=None) -> None:
             reply_markup = result_keyboard(_tg, "admin" if is_admin(_tg) else "main")
         except Exception:  # noqa: BLE001
             reply_markup = None
+    _edit_kwargs = {"reply_markup": reply_markup}
+    if parse_mode:
+        _edit_kwargs["parse_mode"] = parse_mode
     try:
-        await query.edit_message_text(text, reply_markup=reply_markup)
+        await query.edit_message_text(text, **_edit_kwargs)
     except BadRequest as e:
         if "not modified" not in str(e).lower():
             raise

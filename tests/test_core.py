@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.27 است", APP_VERSION == "1.3.27")
+check("نسخه ربات 1.3.28 است", APP_VERSION == "1.3.28")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.27" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.28" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.27" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.28" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2392,6 +2392,30 @@ check("رد درخواست توسط مدیر اصلی: قفل با همان ۲ �
       _created2 and _rev2["status"] == "rejected" and _req2_db.status == "rejected"
       and _idv2_db.identity_verified is False
       and _common.credentials_locked(admin_service.get_account_card(_idv2_id)))
+
+print("== شماره کارت قابل کپی + دکمه کپی شماره کارت (نسخه 1.3.28) ==")
+_card_no = _common.card_number_value()
+_card_text = _common.card_payment_lines(250000)
+check("شماره کارت داخل <code> است تا با ضربه روی خودش کپی شود",
+      f"<code>{_card_no}</code>" in _card_text and "برای کپی" in _card_text)
+_card_btn = _common.card_copy_button()
+_card_btn_ok = (getattr(getattr(_card_btn, "copy_text", None), "text", None) == _card_no
+                or getattr(_card_btn, "callback_data", None) == "copycard")
+check("دکمه «کپی شماره کارت» واقعی است (copy_text یا fallback کال‌بک)",
+      _card_btn.text == "📋 کپی شماره کارت" and _card_btn_ok)
+_card_kb = _common.card_copy_keyboard("wallet", 888010)
+_card_flat = [b for row in _card_kb.inline_keyboard for b in row]
+check("کیبورد پیام پرداخت دکمه کپی شماره کارت و بازگشت دارد",
+      any((getattr(getattr(b, "copy_text", None), "text", None) == _card_no
+           or getattr(b, "callback_data", None) == "copycard") for b in _card_flat)
+      and any(getattr(b, "callback_data", None) == "wallet" for b in _card_flat))
+_upd, _q = _fake_cb("copycard", tg=888010)
+_ctx_copy = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd, _ctx_copy, "copycard", 888010))
+_copy_call = _ctx_copy.bot.send_message.call_args
+check("fallback دکمه کپی، شماره را در پیام قابل‌کپی HTML می‌فرستد",
+      _copy_call is not None and _copy_call.kwargs.get("parse_mode") == "HTML"
+      and f"<code>{_card_no}</code>" in str(_copy_call.kwargs.get("text", "")))
 
 print("== مهاجرت جدول تأیید هویت روی دیتابیس قدیمی؛ پنل مدیریت نباید خطا بدهد (نسخه 1.3.27) ==")
 from sqlalchemy import inspect as _sa_inspect, text as _sa_text

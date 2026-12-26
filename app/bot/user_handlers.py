@@ -228,7 +228,8 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if method == "card":
         context.user_data.pop("coupon_code", None)
         await safe_edit(q, card_payment_lines(order_amount) + f"\n\nشماره سفارش: {order_id}",
-                        reply_markup=back_only("main"))
+                        reply_markup=common.card_copy_keyboard("main", tg_id),
+                        parse_mode="HTML")
         return
 
     if wallet_svc.get_balance(user_id) < order_amount:
@@ -741,6 +742,16 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         "💳 مبلغ شارژ کیف پول (به ریال) را ارسال کنید:\n"
                         f"حداقل: {settings.wallet_min_charge:,} — حداکثر: {settings.wallet_max_charge:,}",
                         reply_markup=back_only("wallet"))
+    elif data == "copycard":
+        # fallback نسخه‌های قدیمی کتابخانه تلگرام بدون دکمه copy_text:
+        # شماره کارت در پیام <code> جدا ارسال می‌شود تا با یک ضربه کپی شود.
+        try:
+            await q.answer("شماره کارت در پیام زیر آماده کپی است")
+        except Exception:  # noqa: BLE001 — ممکن است main قبلاً پاسخ داده باشد
+            pass
+        await context.bot.send_message(
+            chat_id=tg_id, text=common.card_copy_text(), parse_mode="HTML",
+            reply_markup=result_keyboard(tg_id, "main"))
     elif data == "accounts":
         await _show_accounts(update, tg_id)
     elif data.startswith("idvreq:"):
@@ -950,7 +961,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         order = create_wallet_charge_order(uid, amount)
         await update.message.reply_text(
             card_payment_lines(amount) + f"\n\nشماره سفارش: {order.id}\n"
-            "پس از تأیید مدیر، کیف پول شارژ می‌شود.", reply_markup=result_keyboard(tg_id, "wallet"))
+            "پس از تأیید مدیر، کیف پول شارژ می‌شود.",
+            reply_markup=common.card_copy_keyboard("wallet", tg_id), parse_mode="HTML")
         return True
 
     if kind == "coupon_code":
