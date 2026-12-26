@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.42")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.43")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.42" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.43" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.42" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.43" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2800,6 +2800,11 @@ check("ساعت بکاپ با عدد ساده: «12» می‌شود 12:00 و ا�
       admin_service.parse_backup_time("12") == "12:00"
       and admin_service.parse_backup_time("22") == "22:00"
       and admin_service.parse_backup_time("8") == "08:00"
+      and admin_service.parse_backup_time("22‏") == "22:00"
+      and admin_service.parse_backup_time("‏22") == "22:00"
+      and admin_service.parse_backup_time("".join(chr(0xFF10 + _d) for _d in (2, 2))) == "22:00"
+      and admin_service.parse_backup_time("22：00") == "22:00"
+      and admin_service.parse_backup_time("22.") == "22:00"
       and admin_service.parse_backup_time("۱۲") == "12:00"
       and admin_service.parse_backup_time("۱۲:۳۰") == "12:30"
       and admin_service.parse_backup_time("24") is None
@@ -2816,6 +2821,12 @@ _ctx_bp5b = _NS(user_data={"state": {"kind": "adm_backup_time"}}, bot=_AMock(),
 _asyncio.run(_adm_h.handle_text(_txt_bp5b, _ctx_bp5b, _ctx_bp5b.user_data["state"], "8"))
 check("از پنل فقط «8» (۲۴ساعته بدون دقیقه) فرستاده شود ساعت 08:00 ذخیره می‌شود",
       admin_service.get_backup_time() == "08:00")
+_txt_bp5c = _NS(effective_user=_NS(id=111), message=_NS(text="22‏", reply_text=_AMock()))
+_ctx_bp5c = _NS(user_data={"state": {"kind": "adm_backup_time"}}, bot=_AMock(),
+                application=_NS(job_queue=_jq_bp))
+_asyncio.run(_adm_h.handle_text(_txt_bp5c, _ctx_bp5c, _ctx_bp5c.user_data["state"], "22‏"))
+check("از پنل «22» با نویسه نامرئی انتهای پیام هم ساعت 22:00 ذخیره می‌شود",
+      admin_service.get_backup_time() == "22:00")
 _upd, _q = _fake_cb("adm:backup", tg=111)
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:backup", 111))

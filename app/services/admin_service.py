@@ -8,6 +8,7 @@ import os
 import random
 import re
 import shutil
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -249,13 +250,29 @@ def toggle_setting(key: str) -> str:
 # ---------------------------------------------------------------------------
 BACKUP_TIME_KEY = "backup_time"
 BACKUP_CHANNEL_KEY = "backup_channel_id"
-_BACKUP_TIME_RE = re.compile(r"^\s*(\d{1,2})(?:[:.](\d{1,2}))?\s*$")
-_FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+_BACKUP_TIME_RE = re.compile(r"^\s*(\d{1,2})(?:[:.](\d{1,2}))?[.\s]*$")
+_COLON_VARIANTS = {"：": ":", "﹕": ":"}
+
+
+def _normalize_time_text(value) -> str:
+    """حذف نویسه‌های نامرئی (RLM/LRM/ZWNJ و...)، یکسان‌سازی ارقام هر زبان و دو نقطه‌های صفحه‌کلید."""
+    out = []
+    for ch in str(value or ""):
+        _cat = unicodedata.category(ch)
+        if _cat in ("Cf", "Cc"):
+            continue
+        if ch in _COLON_VARIANTS:
+            out.append(":")
+        elif _cat == "Nd":
+            out.append(str(unicodedata.digit(ch)))
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def parse_backup_time(value) -> Optional[str]:
-    """«12» -> «12:00»؛ «3:5»/«03:05» -> «03:05»؛ ارقام فارسی هم قبول است؛ نامعتبر -> None."""
-    m = _BACKUP_TIME_RE.match(str(value or "").translate(_FA_DIGITS))
+    """«22» -> «22:00»؛ «8» -> «08:00»؛ اگر دقیقه بدهید (03:30) همان می‌ماند؛ نامعتبر -> None."""
+    m = _BACKUP_TIME_RE.match(_normalize_time_text(value))
     if not m:
         return None
     h = int(m.group(1))
