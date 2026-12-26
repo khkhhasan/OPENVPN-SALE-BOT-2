@@ -431,8 +431,11 @@ def _limitation_total(row: dict) -> int:
             + parse_ros_bytes(row.get("upload-limit")))
 
 
-_EXPIRY_KEYS = ("valid-till", "valid-to", "valid-until", "expires-at",
-              "expiry-time", "expiry", "expires", "till")
+# فیلد اصلی انقضا در /user-manager/user-profile/print برابر `end-time` است (فقط‌خواندنی؛
+# تاریخ میلادی، یا ثابت‌های unlimited/not-yet-running)؛ بقیه کلیدها سازگاری با نسخه‌های دیگرند.
+_EXPIRY_KEYS = ("end-time", "end_time", "valid-till", "valid-to", "valid-until",
+              "expires-at", "expiry-time", "expiry", "expires", "expire-time",
+              "expiration-time", "expiration", "end", "till")
 _MONTHS = {m: i + 1 for i, m in enumerate(
     ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))}
 
@@ -451,6 +454,8 @@ def _parse_ros_datetime(value) -> Optional[datetime]:
     else:
         _s = str(value).strip()
         if not _s:
+            return None
+        if _s.lower() in ("unlimited", "not-yet-running", "never", "none", "-", "0"):
             return None
         _dt = None
         try:
@@ -502,27 +507,53 @@ def _row_expiry(row: dict) -> Optional[datetime]:
     return None
 
 
+def _expiry_state_rank(state) -> int:
+    """رتبه اعتبار ردیف user-profile برای انتخاب انقضا؛ running-active معتبرترین است."""
+    _s = str(state or "").strip().lower().replace(" ", "-")
+    return {"running-active": 40, "running": 30, "waiting": 20,
+            "not-yet-running": 20, "used": 5}.get(_s, 10)
+
+
+def _chosen_profile_expiry(vals) -> Optional[datetime]:
+    """از میان [(state, end-time)] یک کاربر، انقضای معتبرترین ردیف (در رتبه یکسان، دیرترین تاریخ)."""
+    if not vals:
+        return None
+    _best = max(_expiry_state_rank(st) for st, _d in vals)
+    _cands = [_d for st, _d in vals if _expiry_state_rank(st) == _best]
+    return max(_cands) if _cands else None
+
+
+def _profile_row_user(row: dict) -> Optional[str]:
+    for _k in ("user", "username", "user-name"):
+        _v = row.get(_k)
+        if _v is not None and str(_v).strip():
+            return str(_v)
+    return None
+
+
 def get_all_expiries(server_id: int) -> dict[str, datetime]:
     """تاریخ انقضای هر کاربر UM از user-profile روی MikroTik: {username: expires_at}.
 
-    ردیف running-active ترجیح داده می‌شود؛ اگر user-profile چیزی برنگرداند، ردیف
-    خود کاربر UM هم برای فیلدهای انقضا بررسی می‌شود.
+    برای هر کاربر، end-time ردیف user-profile او خوانده می‌شود و ردیف معتبرتر
+    (running-active ← running ← waiting ← used) ملاک است؛ ردیف unlimited یعنی
+    بدون انقضا و در نقشه نمی‌آید. اگر user-profile چیزی برنگرداند، ردیف خود
+    کاربر UM هم برای فیلدهای انقضا بررسی می‌شود.
     """
     out: dict[str, datetime] = {}
     with get_api(server_id) as api:
         _by_user: dict[str, list] = {}
         for up in list(api("/user-manager/user-profile/print")):
-            _uname = up.get("user") or up.get("username")
-            if _uname is None or not str(_uname).strip():
+            _uname = _profile_row_user(up)
+            if _uname is None:
                 continue
-            _dt = _row_expiry(up)
+            _dt = _row_expiry(up)  # اولویت اول با end-time همین user-profile است
             if _dt is not None:
-                _by_user.setdefault(str(_uname), []).append(
+                _by_user.setdefault(_uname, []).append(
                     (str(up.get("state") or ""), _dt))
         for _user, _vals in _by_user.items():
-            _chosen = [d for st, d in _vals if st == "running-active"] or [d for _, d in _vals]
-            if _chosen:
-                out[_user] = _chosen[0]
+            _chosen = _chosen_profile_expiry(_vals)
+            if _chosen is not None:
+                out[_user] = _chosen
         if not out:
             for u in list(api("/user-manager/user/print")):
                 _uname = u.get("name") if u.get("name") is not None else u.get("username")
@@ -544,8 +575,7 @@ def get_user_expiry(server_id: int, username: str) -> Optional[datetime]:
             if _dt is not None:
                 _vals.append((str(_r.get("state") or ""), _dt))
         if _vals:
-            _chosen = [d for st, d in _vals if st == "running-active"] or [d for _, d in _vals]
-            return _chosen[0]
+            return _chosen_profile_expiry(_vals)
         for _r in _find_um_user(api, username):
             _dt = _row_expiry(_r)
             if _dt is not None:

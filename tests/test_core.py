@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.52")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.53")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.52" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.53" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.52" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.53" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3168,5 +3168,42 @@ finally:
 check("با بازشدن اکانت ایمپورت‌شده: انقضا از سرور خوانده و به شمسی در پیام نشان داده می‌شود",
       _exp_calls == [(server_id, "vpnadmimp7")]
       and _common.fmt_dt(_exp_dt) in str(_q.edit_message_text.call_args.args[0]))
+
+print("== خواندن end-time هر کاربر از user-profile یوزر منیجر (نسخه 1.3.53) ==")
+check("end-time اولویت اول دارد و unlimited/not-yet-running انقضا حساب نمی‌شوند",
+      um._row_expiry({"end-time": "2026-02-20 10:00:00",
+                      "valid-till": "2026-01-01 00:00:00"})
+      == um._parse_ros_datetime("2026-02-20 10:00:00")
+      and um._parse_ros_datetime("unlimited") is None
+      and um._parse_ros_datetime("not-yet-running") is None)
+def _fake_api_et(path, **_kw):
+    if path == "/user-manager/user-profile/print":
+        return iter([
+            {"user": "expuser3", "state": "used", "end-time": "2026-01-10 00:00:00"},
+            {"user": "expuser3", "state": "running-active", "end-time": "2026-03-05 00:00:00"},
+            {"user": "expuser4", "state": "used", "end-time": "2026-02-10 00:00:00"},
+            {"user": "expuser4", "state": "running", "end-time": "2026-04-15 00:00:00"},
+            {"user": "expuser5", "state": "running-active", "end-time": "unlimited"},
+            {"user": 98765, "state": "running-active", "end-time": "2026-05-01 00:00:00"},
+        ])
+    return iter([])
+@_cm_exp
+def _fake_get_api_et(_sid):
+    yield _fake_api_et
+_orig_get_api_et = um.get_api
+um.get_api = _fake_get_api_et
+try:
+    _ets = um.get_all_expiries(server_id)
+    _et_one3 = um.get_user_expiry(server_id, "expuser3")
+    _et_one5 = um.get_user_expiry(server_id, "expuser5")
+finally:
+    um.get_api = _orig_get_api_et
+check("end-time هر کاربر از user-profile خوانده می‌شود؛ running-active/running بر used مقدم است",
+      _common.fmt_dt(_ets.get("expuser3")) == _common.fmt_dt(um._parse_ros_datetime("2026-03-05 00:00:00"))
+      and _common.fmt_dt(_ets.get("expuser4")) == _common.fmt_dt(um._parse_ros_datetime("2026-04-15 00:00:00"))
+      and "98765" in _ets
+      and _common.fmt_dt(_et_one3) == _common.fmt_dt(um._parse_ros_datetime("2026-03-05 00:00:00")))
+check("کاربر unlimited در نقشه انقضا نمی‌آید",
+      "expuser5" not in _ets and _et_one5 is None)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
