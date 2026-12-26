@@ -734,6 +734,15 @@ def tracked_message_ids(chat_id) -> list[int]:
     return list(_TRACKED_MSG_IDS.get(int(chat_id), []))
 
 
+async def delete_message_quietly(bot, chat_id, message_id) -> bool:
+    """حذف بی‌صدای یک پیام مشخص (مثل پیام /start مدیر)؛ خطای تلگرام رد می‌شود."""
+    try:
+        await bot.delete_message(chat_id=int(chat_id), message_id=int(message_id))
+        return True
+    except Exception:  # noqa: BLE001 — پیام قدیمی/مجاز نیست؛ رد شو
+        return False
+
+
 async def clear_admin_chat_history(bot, tg_id: int, keep_message_id=None) -> int:
     """حذف پیام‌های قبلی ربات در چت مدیر؛ پیام جاری پنل (keep) حفظ می‌شود."""
     cid = int(tg_id)

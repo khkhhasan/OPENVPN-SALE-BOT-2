@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.32 است", APP_VERSION == "1.3.32")
+check("نسخه ربات 1.3.33 است", APP_VERSION == "1.3.33")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.32" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.33" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.32" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.33" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2516,7 +2516,7 @@ check("با ورود به پنل مدیریت، پیام‌های قبلی چت 
       and _common.tracked_message_ids(111) == [9002])
 _common.track_sent_message(111, _NS(message_id=9101))
 _start_admin_upd = _NS(
-    message=_NS(text="/start", reply_text=_AMock()),
+    message=_NS(text="/start", message_id=9200, reply_text=_AMock()),
     callback_query=None,
     effective_user=_NS(id=111, first_name="Admin", last_name="", username="admin"),
     effective_chat=_NS(id=111))
@@ -2525,11 +2525,19 @@ _asyncio.run(_main_h.start(_start_admin_upd, _start_admin_ctx))
 _start_deleted = sorted(c.kwargs.get("message_id")
                         for c in _start_admin_ctx.bot.delete_message.call_args_list)
 _start_sent = str(_start_admin_ctx.bot.send_message.call_args.kwargs.get("text", ""))
-check("/start مدیر: سابقه قبلی پاک و مستقیم پنل مدیریت اجرا می‌شود",
-      _start_deleted == [9002, 9101]
+check("/start مدیر: خود پیام start و سابقه قبلی پاک و مستقیم پنل مدیریت اجرا می‌شود",
+      _start_deleted == [9002, 9101, 9200]
       and "پنل مدیریت" in _start_sent
       and _start_admin_upd.message.reply_text.await_count == 0
       and _start_admin_ctx.user_data.get("stale") is None)
+_txt_admin_upd = _NS(
+    message=_NS(text="متن ورودی پنل", message_id=9301, reply_text=_AMock()),
+    effective_user=_NS(id=111),
+    effective_chat=_NS(id=111))
+_txt_admin_ctx = _NS(user_data={"state": {"kind": "adm_unknown_test"}}, bot=_AMock())
+_asyncio.run(_main_h.text_handler(_txt_admin_upd, _txt_admin_ctx))
+check("پیام ورودی مدیر در فلوهای پنل هم بعد از پردازش از سابقه چت پاک می‌شود",
+      [c.kwargs.get("message_id") for c in _txt_admin_ctx.bot.delete_message.call_args_list] == [9301])
 
 print("== نصب‌کننده یک‌دستوری install.sh (نسخه 1.3.32) ==")
 _inst_path = os.path.join(os.path.dirname(__file__), "..", "install.sh")

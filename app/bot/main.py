@@ -45,8 +45,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                         reply_markup=common.result_keyboard(user.telegram_id, "main"))
         return
     if common.is_admin(user.telegram_id):
-        # مدیر همیشه مستقیم وارد پنل مدیریت می‌شود و سابقه پیام‌های قبلی ربات در
-        # چتش (تا جایی که این اجرا ردیابی کرده) پاک می‌شود تا فقط پنل فعلی بماند.
+        # مدیر همیشه مستقیم وارد پنل مدیریت می‌شود؛ هم خودِ پیام /start یا /menu
+        # مدیر و هم سابقه پیام‌های قبلی ربات در چتش (تا جایی که این اجرا ردیابی
+        # کرده) پاک می‌شود تا فقط پنل فعلی بماند.
+        await common.delete_message_quietly(
+            context.bot, user.telegram_id,
+            getattr(update.message, "message_id", None))
         await common.clear_admin_chat_history(context.bot, user.telegram_id)
         await admin_handlers.show_admin_home_message(context.bot, user.telegram_id)
         return
@@ -82,7 +86,14 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     kind = state.get("kind") or ""
     if kind.startswith("adm_"):
-        await admin_handlers.handle_text(update, context, state, text)
+        try:
+            await admin_handlers.handle_text(update, context, state, text)
+        finally:
+            # پیام ورودی مدیر در فلوهای پنل هم از سابقه چت پاک شود (تلاش بی‌صدا)
+            _adm_tg = (getattr(getattr(update, "effective_user", None), "id", None)
+                       or getattr(getattr(update, "effective_chat", None), "id", None))
+            await common.delete_message_quietly(
+                context.bot, _adm_tg, getattr(update.message, "message_id", None))
     else:
         await user_handlers.handle_text(update, context, state, text)
 
