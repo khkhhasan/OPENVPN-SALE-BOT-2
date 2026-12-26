@@ -531,6 +531,100 @@ def _profile_row_user(row: dict) -> Optional[str]:
     return None
 
 
+# مدت اعتبار پیش‌فرض پروفایل UM وقتی validity آن روی سرور پیدا نشود: ۳۰ روز
+_DEFAULT_VALIDITY = timedelta(days=30)
+
+
+def _parse_ros_duration(value) -> Optional[timedelta]:
+    """تبدیل مدت اعتبار پروفایل UM (مثل 30d یا 1w2d) به timedelta؛ unlimited/0 یعنی None."""
+    if value is None:
+        return None
+    if isinstance(value, timedelta):
+        return value or None
+    _s = str(value).strip().lower()
+    if not _s or _s in ("unlimited", "never", "none", "-"):
+        return None
+    if _s.isdigit():
+        _secs = int(_s)
+        return timedelta(seconds=_secs) if _secs else None
+    import re as _re
+    _units = {"w": timedelta(weeks=1), "d": timedelta(days=1),
+              "h": timedelta(hours=1), "m": timedelta(minutes=1),
+              "s": timedelta(seconds=1)}
+    _total = timedelta(0)
+    _found = False
+    for _num, _unit in _re.findall(r"(\d+(?:\.\d+)?)(w|d|h|m|s)", _s):
+        _total += float(_num) * _units[_unit]
+        _found = True
+    return _total if (_found and _total) else None
+
+
+def _profile_validities(api) -> dict[str, timedelta]:
+    """{نام پروفایل UM: validity} از روی /user-manager/profile/print."""
+    out: dict[str, timedelta] = {}
+    for _r in list(api("/user-manager/profile/print")):
+        _n = _r.get("name")
+        if _n is None or not str(_n).strip():
+            continue
+        _v = _parse_ros_duration(_r.get("validity"))
+        if _v is not None:
+            out[str(_n)] = _v
+    return out
+
+
+def _row_profile_name(row: dict) -> Optional[str]:
+    for _k in ("profile", "profile-name"):
+        _v = row.get(_k)
+        if _v is not None and str(_v).strip():
+            return str(_v)
+    return None
+
+
+def _chosen_profile_row(vals):
+    """ردیف معتبرتر [(state, end-time, profile)] را برمی‌گرداند (همان رتبه‌بندی انقضا)."""
+    if not vals:
+        return None
+    _best = max(_expiry_state_rank(st) for st, _d, _p in vals)
+    _cands = [_v for _v in vals if _expiry_state_rank(_v[0]) == _best]
+    return max(_cands, key=lambda _v: _v[1]) if _cands else None
+
+
+def _profile_times_map(api) -> dict[str, tuple]:
+    """{username: (end-time, start)} هر کاربر UM از روی user-profile روی MikroTik.
+
+    start = end-time منهای validity پروفایل همان ردیف (پیش‌فرض ۳۰ روز وقتی validity
+    پروفایل پیدا نشود)؛ برای پروفایل ۳۰روزه شروع دقیقاً ۳۰ روز قبل از انقضاست.
+    """
+    try:
+        _validities = _profile_validities(api)
+    except Exception:  # noqa: BLE001 - بدون validityها با پیش‌فرض ۳۰ روز ادامه یابد
+        _validities = {}
+    _by_user: dict[str, list] = {}
+    for _up in list(api("/user-manager/user-profile/print")):
+        _uname = _profile_row_user(_up)
+        if _uname is None:
+            continue
+        _dt = _row_expiry(_up)  # اولویت اول با end-time همین user-profile است
+        if _dt is not None:
+            _by_user.setdefault(_uname, []).append(
+                (str(_up.get("state") or ""), _dt, _row_profile_name(_up)))
+    out: dict[str, tuple] = {}
+    for _user, _vals in _by_user.items():
+        _ch = _chosen_profile_row(_vals)
+        if _ch is not None:
+            _dt = _ch[1]
+            out[_user] = (_dt, _dt - _validities.get(_ch[2] or "", _DEFAULT_VALIDITY))
+    if not out:
+        for _u in list(api("/user-manager/user/print")):
+            _uname = _u.get("name") if _u.get("name") is not None else _u.get("username")
+            if _uname is None or not str(_uname).strip():
+                continue
+            _dt = _row_expiry(_u)
+            if _dt is not None:
+                out[str(_uname)] = (_dt, _dt - _DEFAULT_VALIDITY)
+    return out
+
+
 def get_all_expiries(server_id: int) -> dict[str, datetime]:
     """تاریخ انقضای هر کاربر UM از user-profile روی MikroTik: {username: expires_at}.
 
@@ -539,30 +633,26 @@ def get_all_expiries(server_id: int) -> dict[str, datetime]:
     بدون انقضا و در نقشه نمی‌آید. اگر user-profile چیزی برنگرداند، ردیف خود
     کاربر UM هم برای فیلدهای انقضا بررسی می‌شود.
     """
-    out: dict[str, datetime] = {}
     with get_api(server_id) as api:
-        _by_user: dict[str, list] = {}
-        for up in list(api("/user-manager/user-profile/print")):
-            _uname = _profile_row_user(up)
-            if _uname is None:
-                continue
-            _dt = _row_expiry(up)  # اولویت اول با end-time همین user-profile است
-            if _dt is not None:
-                _by_user.setdefault(_uname, []).append(
-                    (str(up.get("state") or ""), _dt))
-        for _user, _vals in _by_user.items():
-            _chosen = _chosen_profile_expiry(_vals)
-            if _chosen is not None:
-                out[_user] = _chosen
-        if not out:
-            for u in list(api("/user-manager/user/print")):
-                _uname = u.get("name") if u.get("name") is not None else u.get("username")
-                if _uname is None or not str(_uname).strip():
-                    continue
-                _dt = _row_expiry(u)
-                if _dt is not None:
-                    out[str(_uname)] = _dt
-    return out
+        return {_u: _exp for _u, (_exp, _st) in _profile_times_map(api).items()}
+
+
+def get_all_starts(server_id: int) -> dict[str, datetime]:
+    """تاریخ شروع هر کاربر UM: end-time پروفایلش منهای validity همان پروفایل.
+
+    روی MikroTik فیلد مستقلی برای شروع وجود ندارد؛ شروع از انقضا به عقب حساب
+    می‌شود (برای پروفایل ۳۰روزه دقیقاً ۳۰ روز قبل از انقضا). اگر validity
+    پروفایل پیدا نشود ۳۰ روز پیش‌فرض گرفته می‌شود.
+    """
+    with get_api(server_id) as api:
+        return {_u: _st for _u, (_exp, _st) in _profile_times_map(api).items()}
+
+
+def get_user_start(server_id: int, username: str) -> Optional[datetime]:
+    """تاریخ شروع یک کاربر UM (= end-time منهای validity پروفایلش) یا None."""
+    with get_api(server_id) as api:
+        _t = _profile_times_map(api).get(str(username))
+        return _t[1] if _t else None
 
 
 def get_user_expiry(server_id: int, username: str) -> Optional[datetime]:

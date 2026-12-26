@@ -630,9 +630,10 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int, notice: s
                         "⚠️ اکانت یافت نشد یا متعلق به شما نیست.",
                         reply_markup=back_only("admin"))
         return
-    if not c.get("expires_at"):
-        # انقضای اکانت‌های ایمپورت‌شده از user-profile روی MikroTik خوانده می‌شود
-        # (تاریخ میلادی سرور در دیتابیس UTC ذخیره و اینجا به شمسی نمایش داده می‌شود).
+    if not c.get("expires_at") or c.get("is_imported"):
+        # انقضا و شروع اکانت‌های ایمپورت‌شده از user-profile روی MikroTik خوانده می‌شود:
+        # انقضا همان end-time و شروع = end-time منهای validity پروفایل (پیش‌فرض ۳۰ روز)
+        # است، نه تاریخ ایمپورت در ربات (تاریخ میلادی سرور UTC ذخیره و به شمسی نشان داده می‌شود).
         try:
             await asyncio.to_thread(refresh_account_expiry_from_server, acc_id)
             _c2 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))

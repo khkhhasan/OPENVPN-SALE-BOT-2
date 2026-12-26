@@ -109,6 +109,7 @@ def sync_usage_job():
             continue
         limits_map: dict[str, int] = {}
         expiries_map: dict[str, object] = {}
+        starts_map: dict[str, object] = {}
         if any(row[4] for row in items):
             try:
                 limits_map = um.get_all_volume_limits(server_id) or {}
@@ -118,11 +119,17 @@ def sync_usage_job():
                 expiries_map = um.get_all_expiries(server_id) or {}
             except Exception:  # noqa: BLE001 - سینک انقضا بی‌تاریخ ادامه یابد
                 expiries_map = {}
+            try:
+                starts_map = um.get_all_starts(server_id) or {}
+            except Exception:  # noqa: BLE001 - سینک شروع بی‌تاریخ ادامه یابد
+                starts_map = {}
         for acc_id, _sid, username, limit, is_imported in items:
             stats = stats_map.get(username)
             profile_limit = limits_map.get(username) if is_imported else None
             profile_expiry = expiries_map.get(username) if is_imported else None
-            if not stats and profile_limit is None and profile_expiry is None:
+            profile_start = starts_map.get(username) if is_imported else None
+            if not stats and profile_limit is None and profile_expiry is None \
+                    and profile_start is None:
                 continue
             try:
                 session_only = bool(stats.get("_session_only")) if stats else False
@@ -136,6 +143,8 @@ def sync_usage_job():
                         eff_limit = acc.volume_limit_bytes
                     if profile_expiry is not None:
                         acc.expires_at = profile_expiry
+                    if profile_start is not None:
+                        acc.created_at = profile_start
                     if not stats:
                         db.commit()
                         continue

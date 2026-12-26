@@ -520,6 +520,7 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
     # محدودیت حجم یوزرهای UM از روی پروفایلشان (profile-limitation ← transfer-limit)
     volume_limits: dict[str, int] = {}
     expiries: dict[str, datetime] = {}
+    starts: dict[str, datetime] = {}
     if any(isinstance(it, dict) and it.get("source") == "user-manager" for it in raw):
         try:
             volume_limits = um.get_all_volume_limits(server_id) or {}
@@ -529,6 +530,10 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
             expiries = um.get_all_expiries(server_id) or {}
         except Exception:  # noqa: BLE001 - نشد هم ایمپورت بدون تاریخ انقضا ادامه یابد
             expiries = {}
+        try:
+            starts = um.get_all_starts(server_id) or {}
+        except Exception:  # noqa: BLE001 - نشد هم تاریخ شروع با پیش‌فرض دیتابیس می‌ماند
+            starts = {}
     with SessionLocal() as db:
         existing = {u for (u,) in db.execute(
             select(UserAccount.username).where(UserAccount.server_id == server_id)).all()}
@@ -546,7 +551,7 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
                 shared = int(item.get("shared_users") or 1)
             except (TypeError, ValueError):
                 shared = 1
-            db.add(UserAccount(
+            _acc_kwargs = dict(
                 user_id=None, username=name[:64], password_encrypted="",
                 server_id=server_id, product_id=None,
                 status="disabled" if item.get("disabled") else "active",
@@ -554,7 +559,13 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
                 volume_limit_bytes=int(volume_limits.get(name) or 0),
                 expires_at=expiries.get(name),
                 volume_used_bytes=0, is_extra=False,
-                is_imported=True))
+                is_imported=True)
+            # شروع سرویس روی MikroTik = end-time پروفایل منهای validity آن (پیش‌فرض ۳۰ روز)؛
+            # نه تاریخ ایمپورت در ربات. اگر از سرور نیامد، پیش‌فرض دیتابیس (اکنون) می‌ماند.
+            _start = starts.get(name)
+            if _start is not None:
+                _acc_kwargs["created_at"] = _start
+            db.add(UserAccount(**_acc_kwargs))
             imported += 1
         db.add(AuditLog(
             actor_type="admin" if actor_id else "system", actor_id=actor_id,
@@ -570,7 +581,8 @@ def refresh_account_expiry_from_server(account_id: int) -> Optional[datetime]:
     """خواندن تاریخ انقضای اکانت از user-profile روی MikroTik و ذخیره در دیتابیس.
 
     برای اکانت‌های ایمپورت‌شده قدیمی که expires_at خالی دارند؛ تاریخ میلادی سرور
-    به UTC تبدیل و ذخیره می‌شود تا در پنل به شمسی نمایش داده شود.
+    به UTC تبدیل و ذخیره می‌شود تا در پنل به شمسی نمایش داده شود. تاریخ شروع هم
+    از سرور اصلاح می‌شود (= end-time منهای validity پروفایل، پیش‌فرض ۳۰ روز).
     """
     with SessionLocal() as db:
         acc = db.get(UserAccount, int(account_id))
@@ -582,6 +594,12 @@ def refresh_account_expiry_from_server(account_id: int) -> Optional[datetime]:
         _exp = um.get_user_expiry(server.id, acc.username)
         if _exp is not None:
             acc.expires_at = _exp
+            try:
+                _start = um.get_user_start(server.id, acc.username)
+            except Exception:  # noqa: BLE001 - شروع نامعلوم؛ انقضای خوانده‌شده ذخیره می‌شود
+                _start = None
+            if _start is not None:
+                acc.created_at = _start
             db.commit()
         return _exp
 
