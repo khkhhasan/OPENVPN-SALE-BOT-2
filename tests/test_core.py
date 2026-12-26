@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.54")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.55")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.54" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.55" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.54" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.55" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3055,7 +3055,7 @@ try:
           and "📅 شروع:" in _txt_auto and "انقضا:" in _txt_auto
           and "دانلود:" in _txt_auto and "آپلود:" in _txt_auto and "مصرف:" in _txt_auto
           and "حجم باقی‌مانده:" in _txt_auto
-          and "روزهای باقی‌مانده از سرویس: 30 روز" in _txt_auto
+          and "روزهای باقی‌مانده از سرویس" not in _txt_auto and "📅 مصرف:" in _txt_auto
           and f"adm:accfg:{_ac_imp3_id}" in _cbs_auto)
     _auto_get.clear()
     _upd, _q = _fake_cb(f"adm:acc:{_ac_imp4_id}", tg=2001)
@@ -3279,5 +3279,25 @@ check("رفرش انقضا از سرور، شروع اکانت ایمپورت‌
       _r9 == _exp9 and _prov_exp._aware(_acc9.expires_at) == _exp9
       and _prov_exp._aware(_acc9.created_at) == _start9
       and _imp9_created_before != _start9)
+
+print("== مرتب‌سازی پیام اکانت پنل مدیریت (نسخه 1.3.55) ==")
+_acc55 = {
+    "username": "30G-0515", "password": "p3en", "has_password": True,
+    "owner_telegram_id": None, "support_admin": None,
+    "status": "active", "server_name": "ایران",
+    "created_at": um._parse_ros_datetime("2026-12-24 21:12:50"),
+    "expires_at": um._parse_ros_datetime("2027-01-23 21:12:50"),
+    "volume_used_bytes": 3 * 1024 ** 3, "volume_limit_bytes": 30 * 1024 ** 3,
+    "download_used_bytes": int(2.8 * 1024 ** 3),
+    "upload_used_bytes": int(222.3 * 1024 ** 2),
+    "concurrent_limit": 1, "is_extra": False, "is_test": False, "user_id": None,
+}
+_txt55 = _adm_h._acc_admin_text(_acc55)
+check("خط اضافی «روزهای باقی‌مانده از سرویس» از پیام اکانت پنل مدیریت حذف شده است",
+      "روزهای باقی‌مانده از سرویس" not in _txt55)
+check("کنار مصرف آیکون تاریخ آمده و مدت باقی‌مانده پایین پیام (بعد از نوع) است",
+      "📅 مصرف:" in _txt55
+      and _txt55.index("⏳ مدت باقی‌مانده:") > _txt55.index("نوع:")
+      and _txt55.index("⏳ مدت باقی‌مانده:") > _txt55.index("حجم باقی‌مانده:"))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
