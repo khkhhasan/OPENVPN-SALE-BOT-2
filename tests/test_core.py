@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.63")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.64")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.63" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.64" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.63" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.64" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3594,5 +3594,91 @@ check("حذف از فهرست محصول: با تأیید حذف می‌شود �
       and "prodacc63a" not in _after63_txt and "prodacc63b" in _after63_txt
       and f"adm:prodaccdel:{_acc63b}:{_prod63.id}:1" in _after63_cbs
       and _gone63a and _del_calls63 == [(server_id, "prodacc63a")])
+
+print("== حذف سفارش برای مدیر اصلی (نسخه 1.3.64) ==")
+from app.models import Payment as _Payment64
+_prod64 = admin_service.create_product({"name": "محصول سفارش تست", "price": 2000,
+                                        "duration_days": 30, "volume_bytes": 0})
+with SessionLocal() as db:
+    _u64 = User(telegram_id=889904, first_name="کاربر سفارش تست")
+    db.add(_u64)
+    db.commit()
+    _u64_id = _u64.id
+    _o64a = Order(user_id=_u64_id, product_id=_prod64.id, amount=2000,
+                  payment_method="card", status="completed")
+    db.add(_o64a)
+    db.commit()
+    _o64a_id = _o64a.id
+    db.add(UserAccount(user_id=_u64_id, username="ordacc64", password_encrypted="",
+                       server_id=server_id, product_id=_prod64.id,
+                       order_id=_o64a_id, status="active"))
+    db.add(_Payment64(order_id=_o64a_id, method="card", amount=2000, status="paid"))
+    db.add(Commission(order_id=_o64a_id, type="seller", rate=1.0, amount=100))
+    _o64b = Order(user_id=_u64_id, product_id=_prod64.id, amount=2000,
+                  payment_method="wallet", status="pending")
+    db.add(_o64b)
+    db.commit()
+    _o64b_id = _o64b.id
+    _acc64 = db.query(UserAccount).filter_by(username="ordacc64").first().id
+_upd, _q = _fake_cb(f"adm:prod:{_prod64.id}", tg=111)
+_asyncio.run(_adm_h._show_product_detail(_upd, 111, _prod64.id))
+_detail64_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+_upd, _q = _fake_cb(f"adm:prodords:{_prod64.id}:1", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                    f"adm:prodords:{_prod64.id}:1", 111))
+_plist64_txt = str(_q.edit_message_text.call_args.args[0])
+_plist64_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+_upd, _q = _fake_cb(f"adm:prodords:{_prod64.id}:1", tg=2001)
+_asyncio.run(_adm_h._show_product_orders_admin(_upd, 2001, _prod64.id, 1))
+_plist64_sup_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+check("سفارش‌های هر محصول در صفحه خودش می‌آیند و دکمه حذف سفارش فقط مدیر اصلی دارد",
+      f"adm:prodords:{_prod64.id}:1" in _detail64_cbs
+      and f"#{_o64a_id} —" in _plist64_txt and f"#{_o64b_id} —" in _plist64_txt
+      and f"adm:prodorddel:{_o64a_id}:{_prod64.id}:1" in _plist64_cbs
+      and not any(c.startswith("adm:prodorddel:") for c in _plist64_sup_cbs))
+_upd, _q = _fake_cb(f"adm:prodorddelok:{_o64a_id}:{_prod64.id}:1", tg=2001)
+_asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                    f"adm:prodorddelok:{_o64a_id}:{_prod64.id}:1", 2001))
+_sup64_txt = str(_q.edit_message_text.call_args.args[0])
+with SessionLocal() as db:
+    _still64a = db.get(Order, _o64a_id) is not None
+_upd, _q = _fake_cb(f"adm:prodorddel:{_o64a_id}:{_prod64.id}:1", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                    f"adm:prodorddel:{_o64a_id}:{_prod64.id}:1", 111))
+_confirm64_txt = str(_q.edit_message_text.call_args.args[0])
+_confirm64_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+_upd, _q = _fake_cb(f"adm:prodorddelok:{_o64a_id}:{_prod64.id}:1", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                    f"adm:prodorddelok:{_o64a_id}:{_prod64.id}:1", 111))
+_after64_txt = str(_q.edit_message_text.call_args.args[0])
+with SessionLocal() as db:
+    _gone64a = db.get(Order, _o64a_id) is None
+    _pay64 = db.query(_Payment64).filter_by(order_id=_o64a_id).count()
+    _com64 = db.query(Commission).filter_by(order_id=_o64a_id).count()
+    _acc64_row = db.get(UserAccount, _acc64)
+_upd, _q = _fake_cb("adm:orders", tg=111)
+_asyncio.run(_adm_h._show_orders_admin(_upd, 111, "all"))
+_olist64_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+_upd, _q = _fake_cb(f"adm:orddelok:{_o64b_id}:all", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                    f"adm:orddelok:{_o64b_id}:all", 111))
+_after64b_txt = str(_q.edit_message_text.call_args.args[0])
+with SessionLocal() as db:
+    _gone64b = db.get(Order, _o64b_id) is None
+    _acc64_row2 = db.get(UserAccount, _acc64)
+    if _acc64_row2:
+        db.delete(_acc64_row2)
+    db.commit()
+_prod64_del = admin_service.delete_product(_prod64.id)
+check("حذف سفارش فقط مدیر اصلی با تأیید؛ وابسته‌ها پاک، اکانت می‌ماند و محصول بعدش قابل حذف می‌شود",
+      "فقط برای مدیر اصلی" in _sup64_txt and _still64a
+      and "حذف سفارش" in _confirm64_txt
+      and f"adm:prodorddelok:{_o64a_id}:{_prod64.id}:1" in _confirm64_cbs
+      and f"#{_o64a_id} —" not in _after64_txt and f"#{_o64b_id} —" in _after64_txt
+      and _gone64a and _pay64 == 0 and _com64 == 0
+      and _acc64_row is not None and _acc64_row.order_id is None
+      and f"adm:orddel:{_o64b_id}:all" in _olist64_cbs
+      and _gone64b and f"#{_o64b_id} —" not in _after64b_txt
+      and _prod64_del is True and admin_service.get_product(_prod64.id) is None)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

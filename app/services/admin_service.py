@@ -19,7 +19,7 @@ from app.config import settings
 from app.database import SessionLocal
 from app.models import (
     Admin, Backup, BotButton, BotMessage, Commission, Coupon, Expense, MikroTikServer,
-    Notification, Order, PaymentReceipt, Product, Seller, ServerLocation,
+    Notification, Order, Payment, PaymentReceipt, Product, Seller, ServerLocation,
     ServerSyncLog, SupportTicket, SystemSetting, TestAccountConfig, TicketMessage,
     Tutorial, User, UserAccount, WalletTransaction,
 )
@@ -528,6 +528,70 @@ def delete_product(product_id: int) -> bool:
         db.delete(p)
         db.commit()
         return True
+
+
+def get_order_summary(order_id: int) -> Optional[dict]:
+    """خلاصه یک سفارش برای صفحه تأیید حذف در پنل مدیریت."""
+    with SessionLocal() as db:
+        o = db.get(Order, int(order_id))
+        if not o:
+            return None
+        u = db.get(User, o.user_id) if o.user_id else None
+        prod = db.get(Product, o.product_id) if o.product_id else None
+        return {"id": o.id, "product": prod.name if prod else "—",
+                "product_id": o.product_id, "amount": o.amount, "method": o.payment_method,
+                "status": o.status, "user_tg": u.telegram_id if u else None,
+                "account_id": o.account_id, "created_at": _aware(o.created_at)}
+
+
+def list_product_orders(product_id: int, page: int = 1,
+                        per_page: int = 10) -> Optional[dict]:
+    """سفارش‌های یک محصول برای پنل محصول (حذف مدیر اصلی)؛ صفحه‌بندی‌شده."""
+    with SessionLocal() as db:
+        prod = db.get(Product, int(product_id))
+        if not prod:
+            return None
+        per_page = max(1, int(per_page or 10))
+        total = int(db.scalar(select(func.count(Order.id))
+                              .where(Order.product_id == prod.id)) or 0)
+        pages = max(1, (total + per_page - 1) // per_page)
+        page = min(max(1, int(page or 1)), pages)
+        rows = db.scalars(select(Order).where(Order.product_id == prod.id)
+                          .order_by(Order.id.desc()).limit(per_page)
+                          .offset((page - 1) * per_page)).all()
+        items = []
+        for o in rows:
+            u = db.get(User, o.user_id) if o.user_id else None
+            items.append({"id": o.id, "amount": o.amount, "method": o.payment_method,
+                          "status": o.status,
+                          "user_tg": u.telegram_id if u else None,
+                          "created_at": _aware(o.created_at)})
+        return {"product": prod.name, "product_id": prod.id, "items": items,
+                "total": total, "page": page, "pages": pages}
+
+
+def delete_order_for_admin(order_id: int, actor_id: Optional[int] = None) -> dict:
+    """حذف رکورد سفارش و وابسته‌هایش (فقط مدیر اصلی از پنل مدیریت صدا می‌زند).
+
+    پرداخت/رسید/پورسانت وابسته حذف و ارجاع اکانت ساخته‌شده خالی می‌شود؛ موجودی
+    کیف پول و خود اکانت دست نمی‌خورند. حذف در گزارش ممیزی ثبت می‌شود تا محصول
+    (بعد از حذف اکانت‌هایش) قابل حذف شود.
+    """
+    with SessionLocal() as db:
+        o = db.get(Order, int(order_id))
+        if not o:
+            raise ValueError("سفارش یافت نشد")
+        _oid, _pid = o.id, o.product_id
+        _amount, _status = o.amount, o.status
+        db.execute(sa_update(UserAccount).where(UserAccount.order_id == _oid)
+                   .values(order_id=None))
+        for _m in (Payment, PaymentReceipt, Commission):
+            db.execute(sa_delete(_m).where(_m.order_id == _oid))
+        db.delete(o)
+        _audit(db, "admin" if actor_id else "system", actor_id, "order_deleted",
+               "order", _oid, {"product_id": _pid, "amount": _amount, "status": _status})
+        db.commit()
+        return {"order_id": _oid, "product_id": _pid}
 
 
 def toggle_product(product_id: int) -> bool:

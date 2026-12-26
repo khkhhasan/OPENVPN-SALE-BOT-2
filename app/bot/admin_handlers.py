@@ -448,6 +448,64 @@ async def _finish_product_new_callback(q, context, buf: dict, profile_name):
                     reply_markup=back_only(f"adm:prod:{p.id}"))
 
 
+async def _confirm_delete_order(update: Update, tg_id: int, oid: int,
+                              ok_data: str, back_data: str) -> bool:
+    """صفحه تأیید حذف سفارش (فقط مدیر اصلی)؛ حذف واقعی در مسیر تأیید انجام می‌شود."""
+    if not _is_super_admin(tg_id):
+        await safe_edit(update.callback_query, "⛔ حذف سفارش فقط برای مدیر اصلی است.",
+                        reply_markup=back_only(back_data))
+        return True
+    if await _deny(update, tg_id, "orders"):
+        return True
+    o = admin_service.get_order_summary(oid)
+    if not o:
+        await safe_edit(update.callback_query, "⚠️ سفارش یافت نشد.",
+                        reply_markup=back_only(back_data))
+        return True
+    _txt = (f"🧾 سفارش #{o['id']}\n📦 محصول: {o['product']}\n💰 مبلغ: {rial(o['amount'])}\n"
+            f"وضعیت: {status_fa(o['status'])} — کاربر #{o['user_tg'] or '—'}\n\n"
+            "⚠️ <b>حذف سفارش</b>: رکورد سفارش و پرداخت/رسید/پورسانت وابسته‌اش حذف می‌شود "
+            "و قابل برگشت نیست؛ موجودی کیف پول و اکانت ساخته‌شده با این سفارش حذف نمی‌شوند.")
+    await safe_edit(update.callback_query, _txt,
+                    reply_markup=menu([[("✅ بله، حذف شود", ok_data)]], back_data),
+                    parse_mode="HTML")
+    return True
+
+
+async def _show_product_orders_admin(update: Update, tg_id: int, pid: int, page: int = 1):
+    """فهرست سفارش‌های یک محصول؛ حذف هر سفارش فقط برای مدیر اصلی (با ماندن در فهرست)."""
+    if await _deny(update, tg_id, "products"):
+        return
+    data = admin_service.list_product_orders(pid, page, 10)
+    if not data:
+        await safe_edit(update.callback_query, "⚠️ محصول یافت نشد.",
+                        reply_markup=back_only("adm:products"))
+        return
+    lines = [f"📦 {data['product']}",
+             f"🧾 سفارش‌های این محصول: {data['total']} — صفحه {data['page']} از {data['pages']}", ""]
+    if not data["items"]:
+        lines.append("• سفارشی برای این محصول ثبت نشده است.")
+    rows = []
+    for o in data["items"]:
+        lines.append(f"#{o['id']} — @{o['user_tg'] or '—'} — {rial(o['amount'])} — "
+                     f"{method_fa(o['method'])} — {status_fa(o['status'])} — {fmt_dt(o['created_at'])}")
+        if _is_super_admin(tg_id):
+            rows.append([(f"🗑 حذف سفارش #{o['id']}",
+                          f"adm:prodorddel:{o['id']}:{data['product_id']}:{data['page']}")])
+    if data["pages"] > 1:
+        _nav = []
+        if data["page"] > 1:
+            _nav.append(("⏮ صفحه قبل",
+                         f"adm:prodords:{data['product_id']}:{data['page'] - 1}"))
+        if data["page"] < data["pages"]:
+            _nav.append(("⏭ صفحه بعد",
+                         f"adm:prodords:{data['product_id']}:{data['page'] + 1}"))
+        if _nav:
+            rows.append(_nav)
+    await safe_edit(update.callback_query, "\n".join(lines),
+                    reply_markup=menu(rows, f"adm:prod:{data['product_id']}"))
+
+
 async def _show_products_admin(update: Update, tg_id: int):
     if await _deny(update, tg_id, "products"):
         return
@@ -476,6 +534,7 @@ async def _show_product_detail(update: Update, tg_id: int, pid: int):
     rows.append([("📋 انتخاب پروفایل از سرور", f"adm:prodprofiles:{p.id}")])
     rows.append([("⏯ فعال/غیرفعال", f"adm:prodtoggle:{p.id}")])
     rows.append([("👥 اکانت‌های این محصول", f"adm:prodaccs:{p.id}:1")])
+    rows.append([("🧾 سفارش‌های این محصول", f"adm:prodords:{p.id}:1")])
     rows.append([("🗑 حذف محصول", f"adm:proddel:{p.id}")])
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "adm:products"))
 
@@ -846,8 +905,14 @@ async def _show_orders_admin(update: Update, tg_id: int, flt: str = "all"):
     filters = [[(ORDER_FILTER_FA[f], f"adm:ord:{f}")] for f in
                ("all", "pending", "awaiting_receipt", "reviewing", "paid", "rejected", "canceled")]
     filters.append([("🗄 آرشیو سفارش‌های بالای ۹۰ روز", "adm:ordarchive")])
+    rows = []
+    if _is_super_admin(tg_id):
+        # حذف سفارش فقط مدیر اصلی؛ بعد از حذف مستقیم به همین فهرست برمی‌گردد
+        for o in orders:
+            rows.append([(f"🗑 حذف سفارش #{o['id']}", f"adm:orddel:{o['id']}:{flt}")])
+    rows += filters
     await safe_edit(update.callback_query, "\n".join(lines) or "🧾 سفارشی نیست.",
-                    reply_markup=menu(filters, "admin"))
+                    reply_markup=menu(rows, "admin"))
 
 
 # ---------------------------------------------------------------------------
@@ -1866,6 +1931,53 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=back_only("adm:orders"))
         else:
             await _show_orders_admin(update, tg_id, flt)
+    elif route.startswith("prodords:"):
+        _pp = route.split(":")
+        await _show_product_orders_admin(update, tg_id, int(_pp[1]),
+                                         int(_pp[2]) if len(_pp) > 2 else 1)
+    elif route.startswith("prodorddelok:"):
+        _, _oid, _pid, _page = route.split(":")
+        _oid, _pid, _page = int(_oid), int(_pid), int(_page)
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ حذف سفارش فقط برای مدیر اصلی است.",
+                            reply_markup=back_only(f"adm:prodords:{_pid}:{_page}"))
+            return True
+        if await _deny(update, tg_id, "products"):
+            return True
+        try:
+            await asyncio.to_thread(admin_service.delete_order_for_admin, _oid, tg_id)
+        except ValueError as e:
+            await safe_edit(q, f"⚠️ {e}",
+                            reply_markup=back_only(f"adm:prodords:{_pid}:{_page}"))
+            return True
+        await _show_product_orders_admin(update, tg_id, _pid, _page)
+    elif route.startswith("prodorddel:"):
+        _, _oid, _pid, _page = route.split(":")
+        await _confirm_delete_order(
+            update, tg_id, int(_oid),
+            f"adm:prodorddelok:{_oid}:{_pid}:{_page}", f"adm:prodords:{_pid}:{_page}")
+    elif route.startswith("orddelok:"):
+        _oid = int(route.split(":")[1])
+        _flt = route.split(":")[2] if len(route.split(":")) > 2 else "all"
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ حذف سفارش فقط برای مدیر اصلی است.",
+                            reply_markup=back_only(f"adm:ord:{_flt}"))
+            return True
+        if await _deny(update, tg_id, "orders"):
+            return True
+        try:
+            await asyncio.to_thread(admin_service.delete_order_for_admin, _oid, tg_id)
+        except ValueError as e:
+            await safe_edit(q, f"⚠️ {e}",
+                            reply_markup=back_only(f"adm:ord:{_flt}"))
+            return True
+        await _show_orders_admin(update, tg_id, _flt)
+    elif route.startswith("orddel:"):
+        _oid = int(route.split(":")[1])
+        _flt = route.split(":")[2] if len(route.split(":")) > 2 else "all"
+        await _confirm_delete_order(
+            update, tg_id, _oid,
+            f"adm:orddelok:{_oid}:{_flt}", f"adm:ord:{_flt}")
     elif route == "sellers":
         await _show_sellers_admin(update, tg_id)
     elif route.startswith("seller:"):
