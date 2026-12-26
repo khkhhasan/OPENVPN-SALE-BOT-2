@@ -1023,6 +1023,7 @@ async def _show_test_config_admin(update: Update, tg_id: int):
             f"⏱ مدت هر تست: {cfg.duration_hours} ساعت\n"
             f"📶 حجم هر تست: {_vol}\n"
             f"🔢 سقف استفاده هر کاربر: {cfg.max_per_user} بار\n"
+            f"👑 مدیر اصلی: بدون محدودیت دفعات تست (حتی وقتی تست برای کاربران غیرفعال است)\n"
             f"🖥 سرور تست: {_srv.name if _srv else '— تنظیم نشده —'}\n"
             f"🔗 پروفایل MikroTik تست: {cfg.um_profile_name or '— (ساخت خودکار توسط ربات)'}")
     rows = [

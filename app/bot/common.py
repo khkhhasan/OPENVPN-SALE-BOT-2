@@ -93,6 +93,20 @@ def is_admin(tg_id: int) -> bool:
     return get_admin_row(tg_id) is not None
 
 
+def is_main_admin(tg_id: int) -> bool:
+    """مدیر اصلی: در SUPER_ADMIN_IDS یا رکورد Admin فعال با is_super."""
+    if tg_id is None:
+        return False
+    try:
+        tg_id = int(tg_id)
+    except (TypeError, ValueError):
+        return False
+    if tg_id in [int(x) for x in (settings.super_admin_ids or [])]:
+        return True
+    a = get_admin_row(tg_id)
+    return bool(a and a.is_super)
+
+
 def get_seller_row(tg_id: int) -> Optional[Seller]:
     with SessionLocal() as db:
         s = db.scalar(stmt_seller(tg_id))
@@ -690,8 +704,9 @@ def build_main_keyboard(tg_id: int):
     else:
         kb = main_menu(is_admin=is_admin(tg_id), is_seller=has_seller)
     # وقتی تست رایگان از پنل مدیریت فعال است، دکمه‌اش باید حتماً در منوی کاربر باشد
-    # (حتی اگر ردیف دکمه در دیتابیس غیرفعال/حذف شده باشد)
-    if _test_active and not any(
+    # (حتی اگر ردیف دکمه در دیتابیس غیرفعال/حذف شده باشد). برای مدیر اصلی دکمه تست
+    # همیشه هست، چون محدودیت تست (سقف دفعات/غیرفعال بودن برای کاربران) شامل حال او نمی‌شود.
+    if (_test_active or is_main_admin(tg_id)) and not any(
             b.callback_data == "test" for row in kb.inline_keyboard for b in row):
         rows = [list(row) for row in kb.inline_keyboard]
         rows.append([InlineKeyboardButton("🎁 اکانت تست", callback_data="test")])

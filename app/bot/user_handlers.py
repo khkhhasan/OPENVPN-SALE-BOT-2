@@ -422,16 +422,22 @@ async def _account_action_done(update, context, tg_id, acc_id, ok_text, doc_resu
 # ---------------------------------------------------------------------------
 # تست رایگان
 # ---------------------------------------------------------------------------
-def _create_test_account_sync(user_id: int) -> dict:
+def _create_test_account_sync(user_id: int, tg_id: int | None = None) -> dict:
     with SessionLocal() as db:
-        cfg = db.query(TestAccountConfig).filter(
-            TestAccountConfig.is_active.is_(True)).first()
-        if not cfg:
+        if tg_id is None:
+            _u = db.get(User, user_id) if user_id else None
+            tg_id = _u.telegram_id if _u else None
+        # مدیر اصلی از محدودیت تست معاف است: نه سقف دفعات استفاده دارد و نه
+        # غیرفعال بودن تست برای کاربران عادی جلوی ساخت تستِ خودش را می‌گیرد.
+        _main_admin = common.is_main_admin(tg_id)
+        cfg = db.query(TestAccountConfig).order_by(TestAccountConfig.id).first()
+        if not cfg or (not cfg.is_active and not _main_admin):
             raise ValueError("اکانت تست در حال حاضر غیرفعال است.")
-        already = db.query(UserAccount).filter(
-            UserAccount.user_id == user_id, UserAccount.is_test.is_(True)).count()
-        if already >= cfg.max_per_user:
-            raise ValueError("قبلاً از اکانت تست استفاده کرده‌اید.")
+        if not _main_admin:
+            already = db.query(UserAccount).filter(
+                UserAccount.user_id == user_id, UserAccount.is_test.is_(True)).count()
+            if already >= cfg.max_per_user:
+                raise ValueError("قبلاً از اکانت تست استفاده کرده‌اید.")
         server = db.get(MikroTikServer, cfg.server_id) if cfg.server_id else None
         if not server:
             raise ValueError("سرور تست تنظیم نشده است.")
@@ -470,7 +476,7 @@ async def _give_test(update: Update, context, tg_id: int):
         return
     uid = user_id_by_tg(tg_id)
     try:
-        result = await asyncio.to_thread(_create_test_account_sync, uid)
+        result = await asyncio.to_thread(_create_test_account_sync, uid, tg_id)
     except (ValueError, MikroTikClientError) as e:
         await safe_edit(update.callback_query,
                         f"🚫 {e}\n🎁 اکانت تست رایگان است و نیازی به پرداخت نیست.",

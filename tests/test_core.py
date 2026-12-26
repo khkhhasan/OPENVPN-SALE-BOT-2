@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.37 است", APP_VERSION == "1.3.37")
+check("نسخه ربات 1.3.38 است", APP_VERSION == "1.3.38")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.37" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.38" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.37" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.38" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1474,6 +1474,46 @@ _inactive_out = _outgoing_texts(_q, _ctx.bot)
 check("خطای غیرفعال بودن تست هم شماره کارت نمایش نمی‌دهد",
       "اکانت تست در حال حاضر غیرفعال است" in _inactive_out
       and "SENTINEL-CARD" not in _inactive_out and "شماره کارت" not in _inactive_out)
+# مدیر اصلی (111) از محدودیت تست معاف است: سقف ۱ بار و غیرفعال بودن تست برای
+# کاربران عادی نباید جلوی ساخت تست خودش را بگیرد.
+with SessionLocal() as db:
+    _super_test_u = db.query(User).filter_by(telegram_id=111).first()
+    if not _super_test_u:
+        _super_test_u = User(telegram_id=111, first_name="MainAdmin")
+        db.add(_super_test_u)
+        db.commit()
+    _super_test_uid = _super_test_u.id
+    _super_test_before = db.query(UserAccount).filter(
+        UserAccount.user_id == _super_test_uid, UserAccount.is_test.is_(True)).count()
+_super_test_outs = []
+for _i in range(2):
+    _upd, _q = _fake_cb("test", tg=111)
+    _ctx = _NS(user_data={}, bot=_AMock())
+    _asyncio.run(_usr_h.handle_callback(_upd, _ctx, "test", 111))
+    _super_test_outs.append(_outgoing_texts(_q, _ctx.bot))
+with SessionLocal() as db:
+    _super_test_after = db.query(UserAccount).filter(
+        UserAccount.user_id == _super_test_uid, UserAccount.is_test.is_(True)).count()
+check("ادمین اصلی بدون سقف دفعات اکانت تست می‌گیرد (دو بار پشت سر هم با سقف ۱)",
+      all("اکانت تست رایگان فعال شد" in _o for _o in _super_test_outs)
+      and _super_test_after == _super_test_before + 2)
+with SessionLocal() as db:
+    _tbtn = db.query(_BB).filter_by(action="test").first()
+    _tbtn_was_active = bool(_tbtn and _tbtn.is_active)
+    if _tbtn:
+        _tbtn.is_active = False
+        db.commit()
+_kb_super_test = _common.build_main_keyboard(111)
+_kb_normal_off = _common.build_main_keyboard(888011)
+check("با غیرفعال بودن تست برای کاربران، دکمه تست فقط برای ادمین اصلی می‌ماند",
+      "test" in _markup_cbs(_kb_super_test) and "test" not in _markup_cbs(_kb_normal_off))
+with SessionLocal() as db:
+    _tbtn = db.query(_BB).filter_by(action="test").first()
+    if _tbtn:
+        _tbtn.is_active = _tbtn_was_active
+    db.query(UserAccount).filter(
+        UserAccount.user_id == _super_test_uid, UserAccount.is_test.is_(True)).delete()
+    db.commit()
 _usr_h.um.ensure_profile_and_limitation = _orig_t_ens  # type: ignore
 _usr_h.um.create_user = _orig_t_cu  # type: ignore
 admin_service.set_setting("card_number", settings.card_number)
