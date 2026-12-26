@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.47")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.48")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.47" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.48" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.47" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.48" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2955,5 +2955,39 @@ check("دکمه پنل مدیریت روی پیام غیرقابل ویرایش:
       and "پنل مدیریت" in str(_q.message.reply_text.call_args.args[0])
       and 9902 in _common.tracked_message_ids(111))
 _common._TRACKED_MSG_IDS.pop(111, None)
+
+print("== نمایش یوزر/پسورد و کانفیگ اکانت ایمپورت‌شده در پنل مدیریت (نسخه 1.3.48) ==")
+from app.services import provisioning as _prov_pw
+_pw_calls = []
+_orig_set_pw = _prov_pw.um.set_user_password
+def _fake_set_pw(server_id, username, password):
+    _pw_calls.append((server_id, username, password))
+_prov_pw.um.set_user_password = _fake_set_pw
+try:
+    _upd, _q = _fake_cb(f"adm:acc:{_ac_imp_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_imp_id}", 111))
+    _cbs_pw = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+    check("اکانت بدون رمز ذخیره‌شده: دکمه تنظیم رمز هست و دکمه کانفیگ هنوز نیست",
+          f"adm:accpwset:{_ac_imp_id}" in _cbs_pw and f"adm:accfg:{_ac_imp_id}" not in _cbs_pw
+          and "در سیستم ذخیره نشده است" in str(_q.edit_message_text.call_args.args[0]))
+    _upd2, _q2 = _fake_cb(f"adm:accpwset:{_ac_imp_id}", tg=2001)
+    _asyncio.run(_adm_h.handle_callback(_upd2, _NS(user_data={}, bot=_AMock()), f"adm:accpwset:{_ac_imp_id}", 2001))
+    check("تنظیم رمز تازه فقط برای مدیر اصلی است",
+          _pw_calls == [] and "فقط برای مدیر اصلی" in str(_q2.edit_message_text.call_args.args[0]))
+    _upd, _q = _fake_cb(f"adm:accpwset:{_ac_imp_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:accpwset:{_ac_imp_id}", 111))
+    _card_pw = admin_service.get_account_card(_ac_imp_id, _adm_h._support_scope_id(111))
+    _txt_pw = str(_q.edit_message_text.call_args.args[0])
+    _cbs_pw2 = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+    check("با دکمه تنظیم رمز: رمز روی سرور ست و پسورد در صفحه نشان داده می‌شود",
+          len(_pw_calls) == 1 and _pw_calls[0][1] == "vpnadmimp"
+          and _card_pw["password"] == _pw_calls[0][2] and _card_pw["password"] in _txt_pw)
+    check("بعد از تنظیم رمز دکمه دریافت کانفیگ فعال می‌شود",
+          f"adm:accfg:{_ac_imp_id}" in _cbs_pw2 and f"adm:accpwset:{_ac_imp_id}" not in _cbs_pw2)
+    _res_pw = _prov_pw.admin_account_config_result(_ac_imp_id)
+    check("کانفیگ اکانت ایمپورت‌شده با رمز تازه ساخته می‌شود",
+          _res_pw["password"] == _pw_calls[0][2])
+finally:
+    _prov_pw.um.set_user_password = _orig_set_pw
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

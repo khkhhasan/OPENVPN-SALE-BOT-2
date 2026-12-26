@@ -788,3 +788,29 @@ def admin_account_config_result(account_id: int) -> dict:
         except Exception:  # noqa: BLE001
             raise ValueError("رمز ذخیره‌شده این اکانت قابل خواندن نیست؛ کانفیگ قابل ساخت نیست.") from None
         return _result(acc, server, password)
+
+
+def set_account_password_for_admin(account_id: int, actor_tg: int) -> dict:
+    """تنظیم رمز تازه روی MikroTik و ذخیره رمزنگاری‌شده آن برای اکانت بدون رمز ذخیره‌شده.
+
+    برای اکانت‌های ایمپورت‌شده رمز قبلی در سیستم نیست و از User Manager هم قابل
+    خواندن نیست؛ تنها راه نمایش پسورد و ساخت کانفیگ در پنل مدیریت، تنظیم رمز تازه
+    روی سرور و ذخیره آن است. خروجی: _result آماده تحویل کانفیگ.
+    (caller باید مجوز مدیر اصلی و اسکوپ را چک کرده باشد.)
+    """
+    with SessionLocal() as db:
+        acc = db.get(UserAccount, int(account_id))
+        if not acc:
+            raise ValueError("اکانت یافت نشد")
+        server = db.get(MikroTikServer, acc.server_id)
+        if not server:
+            raise ValueError("سرور اکانت یافت نشد")
+        password = _gen_password()
+        um.set_user_password(server.id, acc.username, password)
+        acc.password_encrypted = encrypt(password)
+        _actor = db.scalar(select(Admin).where(Admin.telegram_id == int(actor_tg)))
+        db.add(AuditLog(actor_type="admin", actor_id=_actor.id if _actor else None,
+                        action="account_password_reset_by_admin", entity="user_account",
+                        entity_id=acc.id, detail={"username": acc.username}))
+        db.commit()
+        return _result(acc, server, password)
