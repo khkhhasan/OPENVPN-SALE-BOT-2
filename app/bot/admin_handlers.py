@@ -1227,28 +1227,19 @@ def _effective_bot_text(key: str) -> tuple[str, bool]:
 async def _show_texts_admin(update: Update, tg_id: int):
     if await _deny(update, tg_id, "texts"):
         return
+    lines = ["📝 متن‌های ربات:", "",
+             "متن فعلی هر بخش همین پایین نوشته شده است؛ برای ویرایش روی نام آن بزنید و متن جدید کامل را ارسال کنید:", ""]
     rows = []
     for key, label in _BOT_TEXTS:
-        _cur, is_custom = _effective_bot_text(key)
-        status = "✏️ ویرایش‌شده" if is_custom else "پیش‌فرض"
-        rows.append([(f"{label} ({status})", f"adm:textview:{key}"),
-                     ("✏️ ویرایش", f"adm:textedit:{key}")])
-    await safe_edit(update.callback_query,
-                    "📝 متن‌های ربات:\n\nبرای دیدن متن فعلی روی نام آن، و برای تغییرش روی دکمه «✏️ ویرایش» همان متن بزنید:",
+        cur, is_custom = _effective_bot_text(key)
+        status = "ویرایش‌شده" if is_custom else "پیش‌فرض"
+        shown = cur[:1100] + ("…" if len(cur) > 1100 else "")
+        lines.append(f"{label} ({status}):")
+        lines.append(shown or "—")
+        lines.append("")
+        rows.append([(f"{label} ({status})", f"adm:textedit:{key}")])
+    await safe_edit(update.callback_query, "\n".join(lines).rstrip(),
                     reply_markup=menu(rows, "admin"))
-
-
-async def _show_text_view_admin(update: Update, tg_id: int, key: str):
-    if await _deny(update, tg_id, "texts"):
-        return
-    label = _bot_text_label(key)
-    cur, is_custom = _effective_bot_text(key)
-    status = "✏️ متن سفارشی (ویرایش‌شده)" if is_custom else "🔹 متن پیش‌فرض ربات"
-    shown = cur[:3400] + ("\n…" if len(cur) > 3400 else "")
-    kb = menu([[("✏️ ویرایش این متن", f"adm:textedit:{key}")]], "adm:texts")
-    await safe_edit(update.callback_query,
-                    f"{label}\nوضعیت: {status}\n\n{shown}",
-                    reply_markup=kb)
 
 
 async def _show_broadcast_admin(update: Update, tg_id: int):
@@ -2376,8 +2367,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         reply_markup=back_only("adm:buttons"))
     elif route == "texts":
         await _show_texts_admin(update, tg_id)
-    elif route.startswith("textview:"):
-        await _show_text_view_admin(update, tg_id, route.split(":", 1)[1])
     elif route.startswith("textedit:"):
         key = route.split(":", 1)[1]
         if await _deny(update, tg_id, "texts"):
