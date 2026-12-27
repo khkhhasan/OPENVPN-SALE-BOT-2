@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.89")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.90")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.89" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.90" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.89" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.90" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4741,6 +4741,39 @@ check("گواهی‌ای که در تلاش قبلی امضا شده (فقط fin
       and not any(_p in ("/certificate/sign", "/certificate/add", "/certificate/remove")
                   for _p, _k in _fake89b.calls))
 admin_service.delete_server(_srv89.id)
+
+
+print("== فیکس ssl_wrapper در librouteros و مقاوم‌شدن تست/fallback (نسخه 1.3.90) ==")
+check("ssl_wrapper برای API-SSL یک callable واقعی (ctx.wrap_socket) است نه خود SSLContext",
+      callable(_mtc84._ssl_wrapper(True)) and _mtc84._ssl_wrapper(True).__self__ is not None
+      and _mtc84._ssl_wrapper(False) is None)
+
+
+def _conn_typeerror90(host, port, username, password, login_method, ssl_wrapper):
+    if ssl_wrapper is not None:
+        raise TypeError("'SSLContext' object is not callable")
+    return _FakeConn84()
+
+
+_srv90 = admin_service.create_server({
+    "name": "CERT90", "host": "vpn.example.com", "api_port": 6544,
+    "api_ssl_port": 4455, "use_ssl": True, "username": "admin",
+    "password": "pw90", "location_id": 1})
+_orig_conn90 = _mtc84.connect
+_mtc84.connect = _conn_typeerror90
+try:
+    _pres90 = _mtc84.test_protocols(_srv90.id)
+    with _mtc84.get_api(_srv90.id) as _api90:
+        _rows90 = list(_api90("/system/identity/print"))
+finally:
+    _mtc84.connect = _orig_conn90
+check("تست اتصال با خطای TypeError در پروتکل SSL کرش نمی‌کند و API معمولی را درست گزارش می‌دهد",
+      _pres90["plain"]["ok"] is True and _pres90["plain"]["port"] == 6544
+      and _pres90["ssl"]["ok"] is False and _pres90["ssl"]["port"] == 4455
+      and "not callable" in _pres90["ssl"]["error"])
+check("fallback خودکار get_api با خطای غیر-OSError در حالت اول هم به پروتکل دیگر می‌رسد",
+      _rows90 and _rows90[0].get("name") == "TEST84")
+admin_service.delete_server(_srv90.id)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

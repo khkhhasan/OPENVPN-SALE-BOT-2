@@ -2,7 +2,8 @@
 اگر حالت انتخاب‌شده در دسترس نباشد، حالت دیگر هم خودکار امتحان می‌شود.
 
 با librouteros 3.4.x: رمزنگاری (API-SSL) با ساختن یک ssl.SSLContext و پاس‌دادن
-آن به‌عنوان ssl_wrapper به connect() فعال می‌شود (پارامتر ssl/ssl_verify وجود ندارد).
+ctx.wrap_socket به‌عنوان ssl_wrapper به connect() فعال می‌شود (در نسخه sync خودِ
+SSLContext callable نیست و TypeError می‌دهد؛ پارامتر ssl/ssl_verify وجود ندارد).
 گواهی‌های میکروتیک معمولاً Self-Signed هستند؛ بنابراین verify به‌صورت پیش‌فرض
 خاموش است — در تولید CA واقعی سرور را با ctx.load_verify_locations فعال کنید.
 """
@@ -34,13 +35,15 @@ def _server_row(server_id: int) -> MikroTikServer:
         return srv
 
 
-def _ssl_context(use_ssl: bool):
+def _ssl_wrapper(use_ssl: bool):
+    # در نسخه sync از librouteros مقدار ssl_wrapper باید callable باشد (ctx.wrap_socket)؛
+    # خود SSLContext callable نیست و موقع wrap کردن سوکت TypeError می‌دهد.
     if not use_ssl:
         return None
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # گواهی Self-Signed میکروتیک؛ در تولید CA بارگذاری شود
-    return ctx
+    return ctx.wrap_socket
 
 
 def _open_connection(srv: MikroTikServer, use_ssl: bool):
@@ -51,7 +54,7 @@ def _open_connection(srv: MikroTikServer, use_ssl: bool):
         username=srv.username,
         password=decrypt(srv.password_encrypted),
         login_method=plain,  # روی کانال SSL امن است؛ بدون SSL فقط در شبکه خصوصی
-        ssl_wrapper=_ssl_context(use_ssl),
+        ssl_wrapper=_ssl_wrapper(use_ssl),
     )
 
 
@@ -70,7 +73,7 @@ def get_api(server_id: int):
         try:
             api = _open_connection(srv, mode)
             break
-        except (LibRouterosError, OSError) as e:
+        except Exception as e:  # noqa: BLE001 — هر خطای اتصال یعنی تلاش با پروتکل دیگر
             last_err = e
             api = None
     if api is None:
@@ -104,7 +107,7 @@ def test_protocols(server_id: int) -> dict:
                     pass
             result[key] = {"ok": True, "port": port, "error": None}
             any_ok = True
-        except (LibRouterosError, OSError) as e:
+        except Exception as e:  # noqa: BLE001 — تست یک پروتکل نباید کل تست را خراب کند
             result[key] = {"ok": False, "port": port, "error": str(e)[:200]}
     if any_ok:
         with SessionLocal() as db:
