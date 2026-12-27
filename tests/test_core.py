@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.73")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.74")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.73" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.74" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.73" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.74" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4054,6 +4054,17 @@ check("دانلود install.sh اول مسیر عادی (IPv6/دوگانه) و �
 check("apt روی IPv6-only با اجبار قبلی IPv4 مسدود نمی‌شود (کانفیگ قبلی پاک و فالبک با تایم‌اوت)",
       "rm -f /etc/apt/apt.conf.d/99vpn-bot-force-ipv4" in _inst_src
       and "APT_TIMEOUT" in _inst_src)
+
+
+print("== شرایط شبکه در همه روش‌های نصب (نسخه 1.3.74) ==")
+with open(os.path.join(os.path.dirname(__file__), "..", "Dockerfile"), encoding="utf-8") as _f:
+    _dockerfile_src = _f.read()
+check("Dockerfile هم اول apt عادی (IPv6/دوگانه) و در صورت خطا اجبار IPv4 را امتحان می‌کند",
+      "timeout 180 apt-get update" in _dockerfile_src
+      and 'Acquire::ForceIPv4 "true";' in _dockerfile_src
+      and "99vpn-bot-force-ipv4" in _dockerfile_src)
+check("git clone/pull داخل install.sh تایم‌اوت دارد تا روی شبکه خراب بی‌نهایت هنگ نکند",
+      "GIT_TIMEOUT" in _inst_src and "timeout 600" in _inst_src)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

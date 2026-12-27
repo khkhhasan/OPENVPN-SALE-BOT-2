@@ -151,15 +151,17 @@ if [ -n "$SCRIPT_DIR" ] && is_repo_dir "$SCRIPT_DIR"; then
   REPO_DIR="$SCRIPT_DIR"
 else
   REPO_DIR="${VPN_BOT_DIR:-/root/OPENVPN-SALE-BOT-2}"
+  GIT_TIMEOUT=""
+  command -v timeout >/dev/null 2>&1 && GIT_TIMEOUT="timeout 600"
   if is_repo_dir "$REPO_DIR"; then
     log "به‌روزرسانی پروژه موجود در $REPO_DIR ..."
-    git -C "$REPO_DIR" pull --ff-only || warn "git pull ناموفق بود؛ با کد موجود ادامه می‌دهم."
+    $GIT_TIMEOUT git -C "$REPO_DIR" pull --ff-only || warn "git pull ناموفق بود؛ با کد موجود ادامه می‌دهم."
   elif [ -e "$REPO_DIR" ] && [ -n "$(ls -A "$REPO_DIR" 2>/dev/null || true)" ]; then
     die "پوشه $REPO_DIR وجود دارد ولی پروژه نیست؛ مسیر دیگری با VPN_BOT_DIR بدهید."
   else
     log "دریافت پروژه از گیت‌هاب در $REPO_DIR ..."
     mkdir -p "$(dirname "$REPO_DIR")"
-    git clone "$REPO_URL" "$REPO_DIR"
+    $GIT_TIMEOUT git clone "$REPO_URL" "$REPO_DIR" || die "دریافت پروژه از GitHub ناموفق بود؛ اتصال اینترنت و DNS را بررسی کنید (در کانتینر MikroTik اول /etc/resolv.conf را چک کنید) و دوباره اجرا کنید."
   fi
 fi
 case "$REPO_DIR" in /*) ;; *) REPO_DIR="$PWD/$REPO_DIR";; esac

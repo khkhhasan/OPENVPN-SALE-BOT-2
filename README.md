@@ -30,6 +30,8 @@ cd OPENVPN-SALE-BOT-2
 sudo ./install.sh
 ```
 
+> اگر `git` روی سرور نیست اول نصبش کنید: `apt-get install -y git curl ca-certificates`. خودِ `git clone` و apt داخل `install.sh` روی IPv4 و IPv6 هر دو کار می‌کنند (اول مسیر عادی، در صورت خطا IPv4)؛ روی کانتینر MikroTik اگر clone گیر کرد، DNS را طبق نکته روش ۲ درست کنید یا از روش ۲ استفاده کنید.
+
 #### روش ۲) نصب بدون Clone (دانلود مستقیم اسکریپت)
 
 مناسب نصب سریع بدون clone دستی؛ خود اسکریپت پروژه را در مسیر پیش‌فرض `/root/OPENVPN-SALE-BOT-2` دریافت می‌کند (با متغیر `VPN_BOT_DIR` قابل تغییر است):
@@ -57,6 +59,8 @@ python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().
 docker compose up -d --build
 docker compose logs -f bot
 ```
+
+> بیلد ایمیج داخل `Dockerfile` هم مثل `install.sh` اول apt عادی (IPv6/دوگانه) را امتحان می‌کند و در صورت خطا با اجبار IPv4 ادامه می‌دهد؛ دریافت ایمیج‌ها (`postgres`) توسط Docker روی شبکه هاست انجام می‌شود و روی IPv4/IPv6 هر دو کار می‌کند.
 
 ### روش ب) .بدون Docker روی Ubuntu
 ```bash
