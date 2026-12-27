@@ -7,6 +7,7 @@
 خاموش است — در تولید CA واقعی سرور را با ctx.load_verify_locations فعال کنید.
 """
 from __future__ import annotations
+import ipaddress
 import ssl
 import time
 from contextlib import contextmanager
@@ -121,9 +122,28 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
     اگر api-ssl از قبل گواهی داشته باشد همان حفظ می‌شود. در پایان سرویس api-ssl
     فعال می‌شود و پورتش از تنظیمات سرور در ربات خوانده و ست می‌شود.
     خروجی: {"created", "cert_name", "assigned", "enabled", "api_ssl_port"}
+
+    نکته RouterOS 7: برای اینکه یک قالب گواهی بدون CA جداگانه (self-signed)
+    امضا شود باید key-usage آن شامل key-cert-sign باشد؛ در غیر این صورت روتر
+    با خطای «failure: CA not found» امضا را رد می‌کند. قالب‌های نیم‌ساخته‌ای که
+    نسخه‌های قبلی ربات بدون این مقدار ساخته‌اند هم همین‌جا خودکار تعمیر
+    می‌شوند (set کردن key-usage و trusted) و اگر تعمیر جواب نداد حذف و از نو
+    با مقدار درست ساخته می‌شوند تا مدیر مجبور به پاک‌سازی دستی نباشد.
     """
     srv = _server_row(server_id)
     cert_name = "vpn-bot-ssl"
+    key_usage = "tls-server,key-cert-sign"
+    created = False
+
+    def _san_value():
+        host = str(srv.host or "").strip()
+        if not host:
+            return ""
+        try:
+            ipaddress.ip_address(host)
+            return f"IP:{host}"
+        except ValueError:
+            return f"DNS:{host}"
 
     def _cert_row(api):
         for r in list(api("/certificate/print")):
@@ -139,18 +159,67 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
             time.sleep(1)
         return False
 
-    def _try_sign(api, row):
-        # در RouterOS 7 امضای گواهی پارامتر CA جداگانه نمی‌گیرد؛ امضا بدون آن یعنی self-signed.
-        # شناسه گواهی در بعضی نسخه‌ها با .id و در بعضی با name پذیرفته می‌شود؛ هر دو امتحان می‌شوند.
-        _cid = row.get(".id", cert_name) if row else cert_name
-        _errors = []
-        for _att in ({".id": _cid}, {"name": cert_name}):
+    def _add_cert(api):
+        args = {"name": cert_name,
+                "common-name": str(srv.host),
+                "key-usage": key_usage,
+                "days-valid": "3650", "key-size": "2048"}
+        san = _san_value()
+        if san:
+            args["subject-alt-name"] = san
+        list(api("/certificate/add", **args))
+
+    def _sign_once(api, row):
+        # در RouterOS 7 دستور sign از طریق API شناسه گواهی (template) را با .id می‌گیرد؛
+        # بدون پارامتر CA یعنی self-signed (به شرط key-cert-sign در key-usage قالب).
+        cid = (row or {}).get(".id")
+        attempts = []
+        if cid:
+            attempts.append({".id": cid})
+            attempts.append({".id": cid, "name": cert_name})
+        else:
+            attempts.append({"name": cert_name})
+        errors = []
+        for att in attempts:
             try:
-                list(api("/certificate/sign", **_att))
+                list(api("/certificate/sign", **att))
                 return
             except Exception as e:  # noqa: BLE001 — تلاش با شکل دیگر شناسه
-                _errors.append(str(e))
-        raise MikroTikClientError("امضای گواهی روی MikroTik ناموفق بود: " + " | ".join(_errors))
+                errors.append(str(e))
+        raise Exception(" | ".join(errors))
+
+    def _try_sign(api, row):
+        nonlocal created
+        errors = []
+        try:
+            _sign_once(api, row)
+            return
+        except Exception as e:  # noqa: BLE001 — قالب قبلی احتمالاً key-cert-sign ندارد
+            errors.append(str(e))
+        # تعمیر ۱: روی قالب نیم‌ساخته، key-usage/trusted را درست کن و دوباره امضا کن
+        fresh = _cert_row(api)
+        cid = (fresh or row or {}).get(".id")
+        if cid:
+            try:
+                list(api("/certificate/set",
+                         **{".id": cid, "key-usage": key_usage, "trusted": "yes"}))
+                _sign_once(api, _cert_row(api) or fresh)
+                return
+            except Exception as e:  # noqa: BLE001 — تعمیر نشد؛ می‌رویم سراغ بازسازی
+                errors.append(str(e))
+        # تعمیر ۲: قالب خراب را حذف و با پارامترهای درست از نو بساز و امضا کن
+        try:
+            cur = _cert_row(api)
+            if cur and cur.get(".id"):
+                list(api("/certificate/remove", **{".id": cur.get(".id")}))
+            _add_cert(api)
+            created = True
+            _sign_once(api, _cert_row(api))
+            return
+        except Exception as e:  # noqa: BLE001
+            errors.append(str(e))
+        raise MikroTikClientError(
+            "امضای گواهی روی MikroTik ناموفق بود: " + " | ".join(errors))
 
     with get_api(server_id) as api:
         services = [r for r in list(api("/ip/service/print"))
@@ -160,14 +229,12 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
         svc = services[0]
         current = str(svc.get("certificate") or "").strip()
         certs = {str(r.get("name")): r for r in list(api("/certificate/print"))}
-        created = False
         if current and current != "none" and current in certs:
             cert_name = current
         else:
             existing = certs.get(cert_name)
             if existing is None:
-                list(api("/certificate/add", name=cert_name,
-                         **{"common-name": str(srv.host), "trusted": "no"}))
+                _add_cert(api)
                 created = True
                 existing = _cert_row(api)
             if str(existing.get("status") or "") == "signing":

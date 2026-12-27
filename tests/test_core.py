@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.87")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.88")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.87" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.88" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.87" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.88" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4366,15 +4366,22 @@ from contextlib import contextmanager as _cm84
 
 
 class _FakeCertApi84:
-    def __init__(self, with_cert=False):
+    def __init__(self, with_cert=False, with_broken_template=False, set_fails=False):
         self.calls = []
         self.certs = {}
         self.svc_cert = ""
         self.svc_disabled = "true"
         self.svc_port = "8729"
+        self.set_fails = set_fails
         if with_cert:
             self.certs["my-cert"] = {".id": "*C1", "name": "my-cert", "status": "issued"}
             self.svc_cert = "my-cert"
+        if with_broken_template:
+            # قالب نیم‌ساخته نسخه قبلی ربات: بدون key-cert-sign و با trusted=no
+            self.certs["vpn-bot-ssl"] = {
+                ".id": "*C9", "name": "vpn-bot-ssl",
+                "common-name": "vpn.example.com", "key-usage": "tls-server",
+                "trusted": "no", "status": ""}
 
     def __call__(self, path, **kw):
         self.calls.append((path, dict(kw)))
@@ -4388,13 +4395,41 @@ class _FakeCertApi84:
             return iter([dict(v) for v in self.certs.values()])
         if path == "/certificate/add":
             self.certs[kw["name"]] = {".id": "*C9", "name": kw["name"],
-                                      "common-name": kw.get("common-name", ""), "status": ""}
+                                      "common-name": kw.get("common-name", ""),
+                                      "key-usage": kw.get("key-usage", ""),
+                                      "subject-alt-name": kw.get("subject-alt-name", ""),
+                                      "trusted": kw.get("trusted", "yes"), "status": ""}
+            return iter([])
+        if path == "/certificate/set":
+            if self.set_fails:
+                raise Exception("failure: sim set rejected")
+            for _c in self.certs.values():
+                if str(_c.get(".id")) == str(kw.get(".id")):
+                    for _k in ("key-usage", "trusted"):
+                        if _k in kw:
+                            _c[_k] = kw[_k]
+            return iter([])
+        if path == "/certificate/remove":
+            for _n in [n for n, c in self.certs.items()
+                       if str(c.get(".id")) == str(kw.get(".id"))]:
+                del self.certs[_n]
             return iter([])
         if path == "/certificate/sign":
             if "ca-certificate" in kw:
                 raise Exception("unknown parameter ca-certificate")
+            # RouterOS 7 از طریق API شناسه را با .id می‌خواهد و بدون key-cert-sign
+            # اجازه خودامضایی نمی‌دهد (همان خطاهای گزارش‌شده روی روتر واقعی)
+            if ".id" not in kw:
+                raise Exception("missing =.id=")
+            _target = None
             for _c in self.certs.values():
-                _c["status"] = "issued"
+                if str(_c.get(".id")) == str(kw.get(".id")):
+                    _target = _c
+            if _target is None:
+                raise Exception("no such item")
+            if "key-cert-sign" not in str(_target.get("key-usage") or ""):
+                raise Exception("failure: CA not found")
+            _target["status"] = "issued"
             return iter([])
         if path == "/ip/service/set":
             if "certificate" in kw:
@@ -4430,7 +4465,10 @@ check("ساخت خودکار گواهی: ساخته، امضا، به api-ssl ا
       and _res84["enabled"] is True and _fake84.svc_cert == "vpn-bot-ssl"
       and _fake84.svc_disabled == "no" and _fake84.svc_port == "28729"
       and _fake84.certs["vpn-bot-ssl"]["common-name"] == "vpn.example.com"
-      and any(_p == "/certificate/sign" for _p, _k in _fake84.calls))
+      and "key-cert-sign" in _fake84.certs["vpn-bot-ssl"].get("key-usage", "")
+      and "tls-server" in _fake84.certs["vpn-bot-ssl"].get("key-usage", "")
+      and _fake84.certs["vpn-bot-ssl"].get("subject-alt-name") == "DNS:vpn.example.com"
+      and any(_p == "/certificate/sign" and ".id" in _k for _p, _k in _fake84.calls))
 _fake84b = _FakeCertApi84(with_cert=True)
 _mtc84.get_api = _fake_get_api84(_fake84b)
 try:
@@ -4622,6 +4660,43 @@ with open(os.path.join(os.path.dirname(__file__), "..", "app", "mikrotik", "clie
     _cs87 = _f87.read()
 check("امضای گواهی در RouterOS 7 بدون پارامتر ناشناخته انجام می‌شود (خودامضا با .id یا name)",
       "ca-certificate" not in _cs87 and "_try_sign" in _cs87)
+
+
+print("== تعمیر قالب گواهی قبلی بدون key-cert-sign (نسخه 1.3.88) ==")
+check("کد ساخت گواهی روی MikroTik مقدار key-cert-sign و تعمیر/بازسازی قالب قبلی را دارد",
+      "key-cert-sign" in _cs87 and "/certificate/set" in _cs87
+      and "/certificate/remove" in _cs87)
+_srv88 = admin_service.create_server({
+    "name": "CERT88", "host": "vpn.example.com", "api_port": 28728,
+    "api_ssl_port": 28729, "use_ssl": True, "username": "admin",
+    "password": "pw88", "location_id": 1})
+_orig_gapi88 = _mtc84.get_api
+_fake88a = _FakeCertApi84(with_broken_template=True)
+_mtc84.get_api = _fake_get_api84(_fake88a)
+try:
+    _res88a = _mtc84.ensure_api_ssl_certificate(_srv88.id)
+finally:
+    _mtc84.get_api = _orig_gapi88
+check("قالب قبلی بدون key-cert-sign خودکار تعمیر (set) و امضا می‌شود و به api-ssl اختصاص می‌یابد",
+      _res88a["cert_name"] == "vpn-bot-ssl" and _res88a["enabled"] is True
+      and _fake88a.svc_cert == "vpn-bot-ssl" and _fake88a.svc_disabled == "no"
+      and _fake88a.certs["vpn-bot-ssl"]["status"] == "issued"
+      and "key-cert-sign" in _fake88a.certs["vpn-bot-ssl"].get("key-usage", "")
+      and any(_p == "/certificate/set" for _p, _k in _fake88a.calls))
+_fake88b = _FakeCertApi84(with_broken_template=True, set_fails=True)
+_mtc84.get_api = _fake_get_api84(_fake88b)
+try:
+    _res88b = _mtc84.ensure_api_ssl_certificate(_srv88.id)
+finally:
+    _mtc84.get_api = _orig_gapi88
+check("اگر تعمیر قالب قبلی جواب نداد، حذف و از نو با key-cert-sign ساخته و امضا می‌شود",
+      _res88b["created"] is True and _res88b["cert_name"] == "vpn-bot-ssl"
+      and _res88b["enabled"] is True
+      and _fake88b.certs["vpn-bot-ssl"]["status"] == "issued"
+      and "key-cert-sign" in _fake88b.certs["vpn-bot-ssl"].get("key-usage", "")
+      and _fake88b.certs["vpn-bot-ssl"].get("subject-alt-name") == "DNS:vpn.example.com"
+      and any(_p == "/certificate/remove" for _p, _k in _fake88b.calls))
+admin_service.delete_server(_srv88.id)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
