@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.77")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.78")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.77" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.78" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.77" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.78" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4075,55 +4075,90 @@ check("سوال‌های نصب (توکن و آیدی مدیر) انگلیسی�
       and "Invalid admin ID format" in _inst_src)
 
 
-print("== نمایش متن کامل در بخش متن‌های ربات، بدون دکمه ویرایش جدا (نسخه 1.3.77) ==")
-_orig_welcome77 = admin_service.get_message_text("welcome") or ""
+print("== آماده‌بودن متن فعلی برای ویرایش + دکمه بازگردانی به پیش‌فرض (نسخه 1.3.78) ==")
+_orig_welcome78 = admin_service.get_message_text("welcome") or ""
 admin_service.set_message_text("welcome", "")
 _upd, _q = _fake_cb("adm:texts", tg=111)
-_ctx77 = _NS(user_data={}, bot=_AMock())
-_asyncio.run(_adm_h.handle_callback(_upd, _ctx77, "adm:texts", 111))
-_body77 = str(_q.edit_message_text.call_args.args[0])
-_btns77 = [(b.text, b.callback_data)
+_ctx78 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx78, "adm:texts", 111))
+_body78 = str(_q.edit_message_text.call_args.args[0])
+_btns78 = [(b.text, b.callback_data)
            for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard
            for b in row]
-_cbs77 = [c for _t, c in _btns77]
+_cbs78 = [c for _t, c in _btns78]
 check("متن کامل هر سه متن ربات در خود بخش متن‌ها نمایش داده می‌شود",
-      "به سامانه فروش سرویس OpenVPN خوش آمدید" in _body77
-      and "فایل کانفیگ OpenVPN برای شما ارسال می‌شود" in _body77
-      and "سامانه در حال تعمیرات است" in _body77)
+      "به سامانه فروش سرویس OpenVPN خوش آمدید" in _body78
+      and "فایل کانفیگ OpenVPN برای شما ارسال می‌شود" in _body78
+      and "سامانه در حال تعمیرات است" in _body78)
 check("دکمه ویرایش جدا در بخش متن‌های ربات نیست؛ ویرایش با دکمه نام هر متن است",
-      all(f"adm:textedit:{k}" in _cbs77 for k in ("welcome", "help", "maintenance"))
-      and not any(t == "✏️ ویرایش" for t, _c in _btns77)
-      and not any("ویرایش این متن" in t for t, _c in _btns77)
-      and not any(c.startswith("adm:textview:") for c in _cbs77)
-      and any("پیام خوش‌آمد" in t and c == "adm:textedit:welcome" for t, c in _btns77))
+      all(f"adm:textedit:{k}" in _cbs78 for k in ("welcome", "help", "maintenance"))
+      and not any(t == "✏️ ویرایش" for t, _c in _btns78)
+      and not any(c.startswith("adm:textview:") for c in _cbs78))
 _upd, _q = _fake_cb("adm:textedit:welcome", tg=111)
-_ctx77 = _NS(user_data={}, bot=_AMock())
-_asyncio.run(_adm_h.handle_callback(_upd, _ctx77, "adm:textedit:welcome", 111))
-_prompt77 = str(_q.edit_message_text.call_args.args[0])
-check("با زدن نام متن، فلو ویرایش شروع می‌شود و راه برگشت به پیش‌فرض گفته می‌شود",
-      (_ctx77.user_data.get("state") or {}).get("kind") == "adm_text_edit"
-      and (_ctx77.user_data.get("state") or {}).get("key") == "welcome"
-      and "ویرایش" in _prompt77 and "«-»" in _prompt77)
-_sent77 = _send_adm_text(_ctx77, "🌹 خوش آمدید به سرویس تست {name}")
-check("متن جدید از فلو ویرایش ذخیره می‌شود",
+_ctx78 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx78, "adm:textedit:welcome", 111))
+_prompt78 = str(_q.edit_message_text.call_args.args[0])
+_eb78 = [(b.text, b.callback_data, getattr(b, "copy_text", None))
+         for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard
+         for b in row]
+check("صفحه ویرایش راه چسباندن متن فعلی در قسمت نوشتن را می‌گوید",
+      (_ctx78.user_data.get("state") or {}).get("kind") == "adm_text_edit"
+      and (_ctx78.user_data.get("state") or {}).get("key") == "welcome"
+      and "کپی متن فعلی" in _prompt78 and "بچسبانید" in _prompt78 and "«-»" in _prompt78)
+_copies78 = [ct.text for _t, _c, ct in _eb78 if ct is not None]
+check("دکمه «کپی متن فعلی» متن فعلی را آماده چسباندن در قسمت نوشتن می‌کند",
+      _copies78 == [_adm_h._effective_bot_text("welcome")[0]]
+      and any(t == "📋 کپی متن فعلی" for t, _c, _ct in _eb78))
+check("دکمه «بازگردانی به پیش‌فرض» در صفحه ویرایش هست",
+      any("بازگردانی به پیش‌فرض" in t and c == "adm:textreset:welcome" for t, c, _ct in _eb78))
+_upd, _q = _fake_cb("adm:textedit:help", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                    "adm:textedit:help", 111))
+_eb78h = [(b.text, getattr(b, "copy_text", None))
+          for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard
+          for b in row]
+_chunks78 = [ct.text for _t, ct in _eb78h if ct is not None]
+check("متن بلند راهنما به بخش‌های کپی تقسیم می‌شود و چسباندنشان متن کامل را می‌سازد",
+      len(_chunks78) >= 2
+      and "".join(_chunks78) == _adm_h._effective_bot_text("help")[0]
+      and all(len(ch.encode("utf-16-le")) // 2 <= 256 for ch in _chunks78))
+_upd, _q = _fake_cb("adm:textedit:welcome", tg=111)
+_ctx78 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx78, "adm:textedit:welcome", 111))
+_sent78 = _send_adm_text(_ctx78, "🌹 خوش آمدید به سرویس تست {name}")
+check("متن جدید چسبانده/ارسال‌شده از فلو ویرایش ذخیره می‌شود",
       admin_service.get_message_text("welcome") == "🌹 خوش آمدید به سرویس تست {name}"
-      and _ctx77.user_data.get("state") is None
-      and "به‌روزرسانی شد" in str(_sent77.message.reply_text.call_args.args[0]))
+      and _ctx78.user_data.get("state") is None
+      and "به‌روزرسانی شد" in str(_sent78.message.reply_text.call_args.args[0]))
 _upd, _q = _fake_cb("adm:texts", tg=111)
 _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), "adm:texts", 111))
-_body2_77 = str(_q.edit_message_text.call_args.args[0])
+_body2_78 = str(_q.edit_message_text.call_args.args[0])
 check("بعد از ویرایش، متن جدید در خود بخش متن‌ها نمایش داده می‌شود",
-      "به سرویس تست" in _body2_77 and "ویرایش‌شده" in _body2_77)
-_upd, _q = _fake_cb("adm:textedit:welcome", tg=111)
-_ctx77 = _NS(user_data={}, bot=_AMock())
-_asyncio.run(_adm_h.handle_callback(_upd, _ctx77, "adm:textedit:welcome", 111))
-_sent77 = _send_adm_text(_ctx77, "-")
-_effective77, _is_custom77 = _adm_h._effective_bot_text("welcome")
-check("با فرستادن «-» متن به پیش‌فرض ربات برمی‌گردد",
+      "به سرویس تست" in _body2_78 and "ویرایش‌شده" in _body2_78)
+_ctx78 = _NS(user_data={"state": {"kind": "adm_text_edit", "key": "welcome"}}, bot=_AMock())
+_upd, _q = _fake_cb("adm:textreset:welcome", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx78, "adm:textreset:welcome", 111))
+_body3_78 = str(_q.edit_message_text.call_args.args[0])
+check("با دکمه «بازگردانی به پیش‌فرض» متن به پیش‌فرض برمی‌گردد و به فهرست متن‌ها برمی‌گردد",
       not (admin_service.get_message_text("welcome") or "")
-      and _is_custom77 is False and "خوش آمدید" in _effective77
-      and "پیش‌فرض ربات برگشت" in str(_sent77.message.reply_text.call_args.args[0]))
-admin_service.set_message_text("welcome", _orig_welcome77)
+      and "به پیش‌فرض ربات برگشت" in _body3_78
+      and "به سامانه فروش سرویس OpenVPN خوش آمدید" in _body3_78
+      and _ctx78.user_data.get("state") is None)
+admin_service.set_message_text("welcome", "متن سفارشی تست")
+_upd, _q = _fake_cb("adm:textedit:welcome", tg=111)
+_ctx78 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx78, "adm:textedit:welcome", 111))
+_send_adm_text(_ctx78, "-")
+check("روش قبلی با فرستادن «-» هم متن را به پیش‌فرض برمی‌گرداند",
+      not (admin_service.get_message_text("welcome") or "")
+      and _adm_h._effective_bot_text("welcome")[1] is False)
+admin_service.set_message_text("welcome", "SENTINEL-TEXT-78")
+_upd, _q = _fake_cb("adm:textreset:welcome", tg=1001)
+_asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                    "adm:textreset:welcome", 1001))
+check("کاربر عادی نمی‌تواند متن ربات را بازگردانی کند",
+      admin_service.get_message_text("welcome") == "SENTINEL-TEXT-78")
+admin_service.set_message_text("welcome", _orig_welcome78)
 _upd, _q = _fake_cb("adm:texts", tg=1001)
 _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), "adm:texts", 1001))
 check("کاربر عادی به بخش متن‌های ربات دسترسی ندارد",

@@ -1224,10 +1224,44 @@ def _effective_bot_text(key: str) -> tuple[str, bool]:
     return default, False
 
 
-async def _show_texts_admin(update: Update, tg_id: int):
+def _text_copy_rows(cur: str) -> list[list[InlineKeyboardButton]]:
+    """دکمه‌های کپی متن فعلی تا مدیر آن را در قسمت نوشتن بچسباند و ویرایش کند.
+
+    تلگرام متن را مستقیم داخل باکس نوشتن کاربر نمی‌گذارد؛ دکمه copy_text متن را
+    در کلیپ‌بورد می‌گذارد و مدیر فقط پیست + اصلاح می‌کند (نه تایپ از صفر).
+    سقف هر دکمه کپی ۲۵۶ نویسه است، پس متن بلندتر به بخش‌های حداکثر ۲۰۰ نویسه‌ای
+    تقسیم می‌شود تا به ترتیب چسبانده شوند.
+    """
+    if not cur:
+        return []
+    try:
+        from telegram import CopyTextButton
+    except Exception:  # noqa: BLE001 — PTB قدیمی بدون copy_text
+        return []
+    chunks = [cur[i:i + 200] for i in range(0, len(cur), 200)]
+    rows = []
+    for idx, chunk in enumerate(chunks, 1):
+        label = ("📋 کپی متن فعلی" if len(chunks) == 1
+                 else f"📋 کپی بخش {idx} از {len(chunks)}")
+        rows.append([InlineKeyboardButton(label, copy_text=CopyTextButton(text=chunk))])
+    return rows
+
+
+def _text_copy_hint(cur: str) -> str:
+    if not cur:
+        return "متن جدید کامل را ارسال کنید:"
+    n_chunks = (len(cur) + 199) // 200
+    if n_chunks <= 1:
+        return ("برای ویرایش بدون تایپ دوباره، روی «📋 کپی متن فعلی» بزنید تا متن در حافظه "
+                "کپی شود؛ در قسمت نوشتن بچسبانید (پیست کنید)، اصلاحش کنید و ارسال کنید.")
+    return (f"این متن طولانی است؛ روی دکمه‌های کپی بخش ۱ تا {n_chunks} به ترتیب بزنید و هر "
+            "بخش را در قسمت نوشتن بچسبانید تا متن کامل آماده شود، بعد اصلاح و ارسال کنید.")
+
+
+async def _show_texts_admin(update: Update, tg_id: int, notice: str | None = None):
     if await _deny(update, tg_id, "texts"):
         return
-    lines = ["📝 متن‌های ربات:", "",
+    lines = ([notice, ""] if notice else []) + ["📝 متن‌های ربات:", "",
              "متن فعلی هر بخش همین پایین نوشته شده است؛ برای ویرایش روی نام آن بزنید و متن جدید کامل را ارسال کنید:", ""]
     rows = []
     for key, label in _BOT_TEXTS:
@@ -2373,8 +2407,21 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         cur, is_custom = _effective_bot_text(key)
         set_state(context, "adm_text_edit", key=key)
-        await safe_edit(q, f"✏️ ویرایش {_bot_text_label(key)}\nوضعیت: {'متن سفارشی' if is_custom else 'متن پیش‌فرض ربات'}\n\n📝 متن فعلی:\n{cur[:600]}\n\nمتن جدید کامل را ارسال کنید.\nبرای برگرداندن متن پیش‌فرض، فقط «-» بفرستید:",
-                        reply_markup=back_only("adm:texts"))
+        _kb_rows = _text_copy_rows(cur)
+        _kb_rows.append([InlineKeyboardButton("🔹 بازگردانی به پیش‌فرض",
+                                       callback_data=f"adm:textreset:{key}")])
+        _kb_rows.append([InlineKeyboardButton("🔙 بازگشت", callback_data="adm:texts"),
+                         InlineKeyboardButton("🏠 شروع مجدد", callback_data="main")])
+        _kb_rows.append([InlineKeyboardButton("🛠 پنل مدیریت", callback_data="admin")])
+        await safe_edit(q, f"✏️ ویرایش {_bot_text_label(key)}\nوضعیت: {'متن سفارشی' if is_custom else 'متن پیش‌فرض ربات'}\n\n📝 متن فعلی:\n{cur[:600]}\n\n{_text_copy_hint(cur)}\nیا متن جدید کامل را از اول بنویسید.\nبرای برگرداندن متن پیش‌فرض روی دکمه «🔹 بازگردانی به پیش‌فرض» بزنید (یا فقط «-» بفرستید):",
+                        reply_markup=InlineKeyboardMarkup(_kb_rows))
+    elif route.startswith("textreset:"):
+        key = route.split(":", 1)[1]
+        if await _deny(update, tg_id, "texts"):
+            return True
+        admin_service.set_message_text(key, "")
+        clear_state(context)
+        await _show_texts_admin(update, tg_id, notice="🔹 متن به پیش‌فرض ربات برگشت.")
     elif route == "broadcast":
         await _show_broadcast_admin(update, tg_id)
     elif route.startswith("bcaud:"):
