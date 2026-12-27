@@ -56,46 +56,67 @@ if [ "$(id -u)" -eq 0 ]; then bash /tmp/install.sh; else sudo bash /tmp/install.
 
 ### روش الف) Docker Compose
 
-پیشنیازهای روی هاست (و خودِ Docker) خودکار بررسی می‌شوند؛ فقط نصب‌نبوده‌ها با apt نصب می‌شوند:
+همه‌چیز در **یک بلوک** و کامل خودکار است؛ فقط کپی/پیست کنید و وقتی پرسید، توکن ربات و آیدی مدیر اصلی را وارد کنید:
 ```bash
-# git / curl / ca-certificates + Docker + docker compose
+# همه‌چیز خودکار: پیشنیازها + DNS + Docker + clone/فالبک tarball + ساخت .env + اجرا
 SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"; { command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && dpkg -s ca-certificates >/dev/null 2>&1; } || { timeout 180 $SUDO apt-get update || { echo 'Acquire::ForceIPv4 "true";' | $SUDO tee /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 >/dev/null && timeout 180 $SUDO apt-get update; }; $SUDO apt-get install -y git curl ca-certificates; }
 grep -q '^nameserver' /etc/resolv.conf 2>/dev/null || printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' | $SUDO tee -a /etc/resolv.conf >/dev/null
 command -v docker >/dev/null 2>&1 || { timeout 180 $SUDO apt-get update || { echo 'Acquire::ForceIPv4 "true";' | $SUDO tee /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 >/dev/null && timeout 180 $SUDO apt-get update; }; $SUDO apt-get install -y docker.io; $SUDO systemctl enable --now docker 2>/dev/null || true; }
 docker compose version >/dev/null 2>&1 || $SUDO apt-get install -y docker-compose-v2 || $SUDO apt-get install -y docker-compose
 timeout 600 git clone https://github.com/khkhhasan/OPENVPN-SALE-BOT-2.git || { curl -fsSL --connect-timeout 15 --retry 3 -o /tmp/vpn-bot.tar.gz https://github.com/khkhhasan/OPENVPN-SALE-BOT-2/archive/refs/heads/main.tar.gz || curl -4 -fsSL --connect-timeout 15 --retry 3 -o /tmp/vpn-bot.tar.gz https://github.com/khkhhasan/OPENVPN-SALE-BOT-2/archive/refs/heads/main.tar.gz; mkdir -p OPENVPN-SALE-BOT-2 && tar -xzf /tmp/vpn-bot.tar.gz -C OPENVPN-SALE-BOT-2 --strip-components=1; }
 cd OPENVPN-SALE-BOT-2
+cat > /tmp/vpn-docker-setup.sh <<'EOF'
+#!/usr/bin/env bash
+SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"
+if [ -f .env ] && grep -qE '^TELEGRAM_BOT_TOKEN=[0-9]+:' .env && grep -qE '^SUPER_ADMIN_IDS=[0-9]' .env && grep -qE '^ENCRYPTION_KEY=.' .env; then
+  echo ".env موجود است؛ همان استفاده می‌شود."
+else
+  TOKEN_INPUT=""
+  while ! [[ "$TOKEN_INPUT" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; do
+    [ -n "$TOKEN_INPUT" ] && echo "Invalid bot token format (should look like 123456:ABC...); please enter again:"
+    read -r -p "Telegram bot token from @BotFather: " TOKEN_INPUT
+  done
+  ADMIN_INPUT=""
+  while ! [[ "$ADMIN_INPUT" =~ ^[0-9]+(,[0-9]+)*$ ]]; do
+    [ -n "$ADMIN_INPUT" ] && echo "Invalid admin ID format (numbers and commas only); please enter again:"
+    read -r -p "Super admin Telegram numeric ID (comma-separated): " ADMIN_INPUT
+  done
+  if command -v openssl >/dev/null 2>&1; then
+    ENC_KEY="$(openssl rand -base64 32 | tr '+/' '-_')"
+  elif command -v python3 >/dev/null 2>&1; then
+    ENC_KEY="$(python3 -c 'import os,base64;print(base64.urlsafe_b64encode(os.urandom(32)).decode())')"
+  else
+    echo "openssl/python3 یافت نشد؛ نصب را از اول اجرا کنید."; exit 1
+  fi
+  cat > .env <<ENV_EOF
+TELEGRAM_BOT_TOKEN=$TOKEN_INPUT
+SUPER_ADMIN_IDS=$ADMIN_INPUT
+ENCRYPTION_KEY=$ENC_KEY
+DATABASE_URL=postgresql+psycopg2://vpnuser:strongpass@db:5432/vpn
+LOG_LEVEL=INFO
+ENV_EOF
+  chmod 600 .env
+  echo ".env ساخته شد (TELEGRAM_BOT_TOKEN / SUPER_ADMIN_IDS / ENCRYPTION_KEY)."
+fi
+$SUDO docker compose up -d --build
+$SUDO docker compose ps
+echo "ربات بالا آمد. برای دیدن لاگ: docker compose logs -f bot"
+EOF
+bash /tmp/vpn-docker-setup.sh
 ```
-```bash
-cp .env.example .env
-# مقادیر .env را پر کنید؛ به‌خصوص:
-python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-# خروجی را در ENCRYPTION_KEY بگذارید (⚠️ گمشدن این کلید = از دست رفتن رمزهای ذخیره‌شده)
-
-docker compose up -d --build
-docker compose logs -f bot
-```
-
 > بیلد ایمیج داخل `Dockerfile` هم مثل `install.sh` اول apt عادی (IPv6/دوگانه) را امتحان می‌کند و در صورت خطا با اجبار IPv4 ادامه می‌دهد؛ دریافت ایمیج‌ها (`postgres`) توسط Docker روی شبکه هاست انجام می‌شود و روی IPv4/IPv6 هر دو کار می‌کند. پیشنیازهای داخل ایمیج (git/curl/ca-certificates و بقیه) هم هنگام build خودکار با apt نصب می‌شوند.
+
 
 ### روش ب) .بدون Docker روی Ubuntu
 
-پیشنیازها خودکار بررسی و فقط نصب‌نبوده‌ها با apt نصب می‌شوند:
+همه‌چیز در **یک بلوک** و کامل خودکار است (همان `install.sh`: پیشنیازها + DNS + venv + ساخت `.env` با پرسیدن فقط توکن و آیدی مدیر + `init_db` + اجرای دائمی با systemd/supervisor)؛ فقط کپی/پیست کنید:
 ```bash
-# git / curl / ca-certificates + python3 / python3-venv
+# همه‌چیز خودکار: پیشنیازها + DNS + دانلود install.sh (عادی، سپس IPv4) + اجرا
 SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"; { command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && dpkg -s ca-certificates >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && dpkg -s python3-venv >/dev/null 2>&1; } || { timeout 180 $SUDO apt-get update || { echo 'Acquire::ForceIPv4 "true";' | $SUDO tee /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 >/dev/null && timeout 180 $SUDO apt-get update; }; $SUDO apt-get install -y git curl ca-certificates python3 python3-venv; }
 grep -q '^nameserver' /etc/resolv.conf 2>/dev/null || printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' | $SUDO tee -a /etc/resolv.conf >/dev/null
-timeout 600 git clone https://github.com/khkhhasan/OPENVPN-SALE-BOT-2.git || { curl -fsSL --connect-timeout 15 --retry 3 -o /tmp/vpn-bot.tar.gz https://github.com/khkhhasan/OPENVPN-SALE-BOT-2/archive/refs/heads/main.tar.gz || curl -4 -fsSL --connect-timeout 15 --retry 3 -o /tmp/vpn-bot.tar.gz https://github.com/khkhhasan/OPENVPN-SALE-BOT-2/archive/refs/heads/main.tar.gz; mkdir -p OPENVPN-SALE-BOT-2 && tar -xzf /tmp/vpn-bot.tar.gz -C OPENVPN-SALE-BOT-2 --strip-components=1; }
-cd OPENVPN-SALE-BOT-2
+curl -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/install.sh || curl -4 -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/install.sh
+if [ "$(id -u)" -eq 0 ]; then bash /tmp/install.sh; else sudo bash /tmp/install.sh; fi
 ```
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env   # و پر کردن مقادیر
-python -m app.init_db  # ساخت جداول + ادمین اصلی + محصولات/دکمه‌های نمونه
-python -m app.main
-```
-برای اجرای دائمی، ساده‌ترین راه همان `install.sh` بالا است (روی VPS سرویس systemd و روی کانتینر MikroTik ‏supervisor می‌سازد).
 
 ### بستر اجرا: Container میکروتیک یا VPS؟
 معماری سیستم مستقل از محل اجراست؛ ربات فقط با API-SSL به MikroTik وصل می‌شود.

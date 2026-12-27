@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.80")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.81")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.80" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.81" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.80" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.81" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4214,8 +4214,53 @@ check("README: sudo/root خودکار تشخیص داده می‌شود (بدو�
       'if [ "$(id -u)" -eq 0 ]; then ./install.sh; else sudo ./install.sh; fi' in _readme_src
       and 'if [ "$(id -u)" -eq 0 ]; then bash /tmp/install.sh; else sudo bash /tmp/install.sh; fi' in _readme_src)
 check("README: اگر clone گیر کند دانلود tarball خودکار فالبک است",
-      _readme_src.count("archive/refs/heads/main.tar.gz") >= 3
-      and _readme_src.count("timeout 600 git clone") >= 3)
+      _readme_src.count("archive/refs/heads/main.tar.gz") >= 2
+      and _readme_src.count("timeout 600 git clone") >= 2)
+
+
+print("== یک‌تیکه و ۱۰۰٪ خودکارشدن روش Docker و دستی (نسخه 1.3.81) ==")
+def _section81(_a, _b):
+    return _readme_src.split(_a, 1)[1].split(_b, 1)[0]
+
+
+_docker_sec81 = _section81("### روش الف) Docker Compose", "### روش ب)")
+_manual_sec81 = _section81("### روش ب)", "### بستر اجرا")
+check("روش Docker یک بلوک کد واحد دارد (نه دو تیکه)",
+      _docker_sec81.count("```bash") == 1 and _docker_sec81.count("```") == 2)
+check("روش دستی یک بلوک کد واحد دارد (نه دو تیکه)",
+      _manual_sec81.count("```bash") == 1 and _manual_sec81.count("```") == 2)
+
+
+def _bash_n81(_content, _name):
+    import subprocess as _sp81
+    import tempfile as _tf81
+    with _tf81.NamedTemporaryFile("w", suffix=".sh", delete=False) as _f81:
+        _f81.write(_content)
+        _p81 = _f81.name
+    try:
+        return _sp81.run(["bash", "-n", _p81], capture_output=True).returncode == 0
+    finally:
+        os.unlink(_p81)
+
+
+check("هر دو بلوک تک‌تیکه سینتکس bash معتبر دارند",
+      _bash_n81(_docker_sec81.split("```bash", 1)[1].split("```", 1)[0], "docker")
+      and _bash_n81(_manual_sec81.split("```bash", 1)[1].split("```", 1)[0], "manual"))
+check("Docker: ساخت خودکار .env داخل همان یک بلوک است (پرسیدن فقط توکن و آیدی مدیر + کلید خودکار)",
+      "cat > /tmp/vpn-docker-setup.sh <<'EOF'" in _docker_sec81
+      and "Telegram bot token from @BotFather: " in _docker_sec81
+      and "Super admin Telegram numeric ID (comma-separated): " in _docker_sec81
+      and "openssl rand -base64 32" in _docker_sec81
+      and "chmod 600 .env" in _docker_sec81
+      and "docker compose up -d --build" in _docker_sec81)
+check("روش دستی مستقیم install.sh را اجرا می‌کند (venv/.env/اجرای دائمی خودکار در یک بلوک)",
+      'if [ "$(id -u)" -eq 0 ]; then bash /tmp/install.sh; else sudo bash /tmp/install.sh; fi' in _manual_sec81
+      and "curl -4 -fsSL" in _manual_sec81)
+check("دستورهای دستی قدیمی پرکردن .env و venv از README حذف شده‌اند",
+      "cp .env.example" not in _readme_src
+      and "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())" not in _readme_src
+      and "source .venv/bin/activate" not in _readme_src
+      and "python3 -m venv" not in _manual_sec81)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
