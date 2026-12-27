@@ -332,6 +332,78 @@ def enable_api_services(server_id: int) -> dict:
             "cert_created": bool(cert_res.get("created"))}
 
 
+def _service_disabled(row) -> bool:
+    return str((row or {}).get("disabled") or "").lower() in ("true", "yes", "1")
+
+
+def _services_by_name(api) -> dict:
+    return {str(r.get("name")): r for r in list(api("/ip/service/print"))}
+
+
+def disable_api_service(server_id: int, use_ssl: bool) -> dict:
+    """یکی از سرویس‌های api/api-ssl را روی MikroTik می‌بندد؛ هر دو را هرگز با هم نمی‌بندد.
+
+    اگر پروتکل دیگر خاموش باشد یا اتصال از طریق آن تست نشود، بستن انجام نمی‌شود
+    تا ارتباط ربات با MikroTik کامل از دست نرود. بعد از بستن هم با اتصال‌های
+    تازه تأیید می‌شود که سرویس بسته شده و پروتکل دیگر هنوز کار می‌کند.
+    خروجی: {"service", "port", "other_service", "other_port", "already_disabled"}
+    """
+    srv = _server_row(server_id)
+    target = "api-ssl" if use_ssl else "api"
+    other = "api" if use_ssl else "api-ssl"
+    target_port = srv.api_ssl_port if use_ssl else srv.api_port
+    other_port = srv.api_port if use_ssl else srv.api_ssl_port
+    target_fa = "API-SSL" if use_ssl else "API معمولی"
+    other_fa = "API معمولی" if use_ssl else "API-SSL"
+    target_key = "ssl" if target == "api-ssl" else "plain"
+    other_key = "plain" if other == "api" else "ssl"
+
+    def _refuse_other_off():
+        return MikroTikClientError(
+            f"بستن {target_fa} ممکن نیست چون {other_fa} روی MikroTik خاموش است و با بستن "
+            "این پورت ارتباط ربات با MikroTik کامل قطع می‌شود؛ ابتدا پروتکل دیگر را باز کنید.")
+
+    with get_api(server_id) as api:
+        services = _services_by_name(api)
+    if target not in services:
+        raise MikroTikClientError(f"سرویس {target} روی MikroTik یافت نشد.")
+    if _service_disabled(services[target]):
+        return {"service": target, "port": target_port,
+                "other_service": other, "other_port": other_port,
+                "already_disabled": True}
+    if other not in services or _service_disabled(services[other]):
+        raise _refuse_other_off()
+    # مطمئن شو از طریق پروتکل دیگر واقعاً وصل می‌شود، نه فقط اینکه سرویسش enabled است
+    res = test_protocols(server_id)
+    other_res = res.get(other_key) or {}
+    if not other_res.get("ok"):
+        raise MikroTikClientError(
+            f"بستن {target_fa} ممکن نیست چون اتصال از طریق {other_fa} هم تست نشد "
+            f"({other_res.get('error') or 'ناموفق'})؛ اول مشکل پروتکل دیگر را رفع کنید "
+            "تا ارتباط از دست نرود.")
+    with get_api(server_id) as api:
+        services = _services_by_name(api)
+        if other not in services or _service_disabled(services[other]):
+            raise _refuse_other_off()
+        svc = services[target]
+        if _service_disabled(svc):
+            return {"service": target, "port": target_port,
+                    "other_service": other, "other_port": other_port,
+                    "already_disabled": True}
+        list(api("/ip/service/set", **{".id": svc.get(".id"), "disabled": "yes"}))
+    # تأیید با اتصال تازه: سرویس هدف بسته و پروتکل دیگر برقرار است
+    after = test_protocols(server_id)
+    if not (after.get(other_key) or {}).get("ok"):
+        raise MikroTikClientError(
+            f"{target_fa} بسته شد ولی اتصال از طریق {other_fa} بعد از آن تست نشد؛ "
+            "از WinBox/ترمینال MikroTik پروتکل دیگر را بررسی کنید.")
+    if (after.get(target_key) or {}).get("ok"):
+        raise MikroTikClientError(f"بستن {target_fa} روی MikroTik تأیید نشد.")
+    return {"service": target, "port": target_port,
+            "other_service": other, "other_port": other_port,
+            "already_disabled": False}
+
+
 def test_connection(server_id: int) -> bool:
     try:
         with get_api(server_id) as api:

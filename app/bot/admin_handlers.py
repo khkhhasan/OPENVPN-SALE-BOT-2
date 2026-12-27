@@ -633,16 +633,22 @@ async def _show_server_detail(update: Update, tg_id: int, sid: int):
         await safe_edit(update.callback_query, "⚠️ سرور یافت نشد.",
                         reply_markup=back_only("adm:servers"))
         return
+    # چیدمان دو ستونه با توجه به طول متن دکمه‌ها: دکمه‌های بلند (گواهی/بازکردن پورت/آپلود)
+    # تمام‌عرض می‌مانند و بقیه جفت‌جفت کنار هم می‌آیند.
     rows = [
         [("🧪 تست اتصال", f"adm:srvtest:{s.id}"), ("📥 Import کاربران", f"adm:srvimport:{s.id}")],
         [("🔐 ساخت خودکار گواهی SSL", f"adm:srvcert:{s.id}")],
         [("🔓 بازکردن پورت API و API-SSL", f"adm:srvopen:{s.id}")],
+        [("🔒 بستن API معمولی", f"adm:srvcloseplain:{s.id}"),
+         ("🔒 بستن API-SSL", f"adm:srvclosessl:{s.id}")],
         [("📎 آپلود/جایگزینی فایل .ovpn", f"adm:srvovpn:{s.id}")],
     ]
     if getattr(s, "ovpn_file_data", None):
         rows.append([("🗑 حذف فایل .ovpn", f"adm:srvovpndel:{s.id}")])
-    rows += [[(f"✏️ {SRV_FIELD_FA[f]}", f"adm:srvedit:{s.id}:{f}")] for f in SRV_FIELD_FA]
-    rows.append([("⏯ فعال/غیرفعال", f"adm:srvtoggle:{s.id}")])
+    _field_btns = [(f"✏️ {SRV_FIELD_FA[f]}", f"adm:srvedit:{s.id}:{f}") for f in SRV_FIELD_FA]
+    _field_btns.append(("⏯ فعال/غیرفعال", f"adm:srvtoggle:{s.id}"))
+    for _i in range(0, len(_field_btns), 2):
+        rows.append(_field_btns[_i:_i + 2])
     rows.append([("🗑 حذف سرور", f"adm:srvdel:{s.id}")])
     await safe_edit(update.callback_query, _srv_detail_text(s),
                     reply_markup=menu(rows, "adm:servers"))
@@ -1910,7 +1916,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                + (f"\n\n{_srv_detail_text(s)}" if s else ""))
         await safe_edit(q, msg,
                         reply_markup=menu([[("🔐 ساخت خودکار گواهی SSL", f"adm:srvcert:{sid}")],
-                                           [("🔓 بازکردن پورت API و API-SSL", f"adm:srvopen:{sid}")]],
+                                           [("🔓 بازکردن پورت API و API-SSL", f"adm:srvopen:{sid}")],
+                                           [("🔒 بستن API معمولی", f"adm:srvcloseplain:{sid}"),
+                                            ("🔒 بستن API-SSL", f"adm:srvclosessl:{sid}")]],
                                           f"adm:srv:{sid}"))
     elif route.startswith("srvcert:"):
         sid = int(route.split(":")[1])
@@ -1952,6 +1960,32 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                f"🔓 API معمولی: فعال — پورت {res.get('api_port')}\n"
                f"🔒 API-SSL: فعال — پورت {res.get('api_ssl_port')} (گواهی: {res.get('cert_name')})\n\n"
                "برای اطمینان «تست اتصال» را بزنید؛ هر دو پروتکل جدا تست می‌شوند.")
+        await safe_edit(q, msg,
+                        reply_markup=menu([[("🧪 تست هر دو پروتکل", f"adm:srvtest:{sid}")]],
+                                          f"adm:srv:{sid}"))
+    elif route.startswith(("srvcloseplain:", "srvclosessl:")):
+        sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "servers"):
+            return True
+        s = admin_service.get_server(sid)
+        _use_ssl = route.startswith("srvclosessl:")
+        _label = "API-SSL" if _use_ssl else "API معمولی"
+        _other_label = "API معمولی" if _use_ssl else "API-SSL"
+        try:
+            res = await asyncio.to_thread(mt_client.disable_api_service, sid, _use_ssl)
+        except Exception as e:  # noqa: BLE001 — دلیل رد (مثلاً بسته‌بودن پروتکل دیگر) همان‌جا نشان داده شود
+            await safe_edit(q, f"⚠️ بستن پورت {_label} انجام نشد:\n{str(e)[:400]}",
+                            reply_markup=back_only(f"adm:srv:{sid}"))
+            return True
+        if res.get("already_disabled"):
+            _head = f"پورت {_label} از قبل روی MikroTik بسته بود."
+        else:
+            _head = f"پورت {_label} روی MikroTik بسته شد."
+        msg = (f"🔒 بستن پورت سرور {s.name if s else ''}\n\n✅ {_head}\n"
+               f"🔒 {_label}: بسته — پورت {res.get('port')}\n"
+               f"🔓 {_other_label}: همچنان باز — پورت {res.get('other_port')}\n\n"
+               "ربات از پروتکل دیگر به MikroTik وصل می‌شود. برای بازکردن دوباره "
+               "از «بازکردن پورت API و API-SSL» در صفحه سرور استفاده کنید.")
         await safe_edit(q, msg,
                         reply_markup=menu([[("🧪 تست هر دو پروتکل", f"adm:srvtest:{sid}")]],
                                           f"adm:srv:{sid}"))

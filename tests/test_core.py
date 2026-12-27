@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.90")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.91")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.90" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.91" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.90" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.91" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4774,6 +4774,150 @@ check("تست اتصال با خطای TypeError در پروتکل SSL کرش ن
 check("fallback خودکار get_api با خطای غیر-OSError در حالت اول هم به پروتکل دیگر می‌رسد",
       _rows90 and _rows90[0].get("name") == "TEST84")
 admin_service.delete_server(_srv90.id)
+
+
+print("== چیدمان دو ستونه صفحه سرور و بستن امن پورت‌ها (نسخه 1.3.91) ==")
+
+
+class _FakeCloseApi91:
+    def __init__(self, plain_disabled="false", ssl_disabled="false",
+                 plain_works=True, ssl_works=True):
+        self.calls = []
+        self.plain_works = plain_works
+        self.ssl_works = ssl_works
+        self.svcs = {
+            "api": {".id": "*2", "name": "api", "port": "6544", "certificate": "",
+                    "disabled": plain_disabled},
+            "api-ssl": {".id": "*1", "name": "api-ssl", "port": "4455",
+                        "certificate": "vpn-bot-ssl", "disabled": ssl_disabled}}
+
+    def close(self):
+        pass
+
+    def __call__(self, path, **kw):
+        self.calls.append((path, dict(kw)))
+        if path == "/system/identity/print":
+            return iter([{".id": "*1", "name": "TEST91"}])
+        if path == "/ip/service/print":
+            return iter([dict(v) for v in self.svcs.values()])
+        if path == "/ip/service/set":
+            for _svc in self.svcs.values():
+                if str(_svc[".id"]) == str(kw.get(".id")):
+                    if "disabled" in kw:
+                        _svc["disabled"] = kw["disabled"]
+                    if "port" in kw:
+                        _svc["port"] = str(kw["port"])
+            return iter([])
+        return iter([])
+
+
+def _fake_conn91(fake):
+    def _conn91(host, port, username, password, login_method, ssl_wrapper):
+        if ssl_wrapper is not None and (not fake.ssl_works or fake.svcs["api-ssl"]["disabled"]
+                                        in ("true", "yes")):
+            raise OSError("ssl refused 91")
+        if ssl_wrapper is None and (not fake.plain_works or fake.svcs["api"]["disabled"]
+                                    in ("true", "yes")):
+            raise OSError("plain refused 91")
+        return fake
+    return _conn91
+
+
+def _run_disable91(_fake, _sid, _use_ssl):
+    _orig = _mtc84.connect
+    _mtc84.connect = _fake_conn91(_fake)
+    try:
+        return _mtc84.disable_api_service(_sid, _use_ssl)
+    finally:
+        _mtc84.connect = _orig
+
+
+_srv91 = admin_service.create_server({
+    "name": "CLOSE91", "host": "vpn.example.com", "api_port": 6544,
+    "api_ssl_port": 4455, "use_ssl": True, "username": "admin",
+    "password": "pw91", "location_id": 1})
+_upd91, _q91 = _fake_cb(f"adm:srv:{_srv91.id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd91, _NS(user_data={}, bot=_AMock()),
+                                    f"adm:srv:{_srv91.id}", 111))
+_markup91 = _q91.edit_message_text.call_args.kwargs["reply_markup"]
+_rows91 = [[b.callback_data for b in _row] for _row in _markup91.inline_keyboard]
+_flat91 = [c for _r in _rows91 for c in _r if c]
+_edit_rows91 = [_r for _r in _rows91 if any(c and "srvedit" in c for c in _r)]
+check("صفحه سرور دکمه‌های بستن API و API-SSL دارد و چیدمان دو ستونه است (بلندها تک‌ردیفی)",
+      f"adm:srvcloseplain:{_srv91.id}" in _flat91
+      and f"adm:srvclosessl:{_srv91.id}" in _flat91
+      and any(f"adm:srvcloseplain:{_srv91.id}" in _r and f"adm:srvclosessl:{_srv91.id}" in _r
+              for _r in _rows91)
+      and any(len(_r) == 1 and f"adm:srvcert:{_srv91.id}" in _r for _r in _rows91)
+      and any(len(_r) == 1 and f"adm:srvopen:{_srv91.id}" in _r for _r in _rows91)
+      and _edit_rows91 and all(len(_r) == 2 for _r in _edit_rows91))
+_fake91a = _FakeCloseApi91()
+_res91a = _run_disable91(_fake91a, _srv91.id, True)
+check("بستن API-SSL وقتی API معمولی باز و تست‌شده است انجام می‌شود و API باز می‌ماند",
+      _res91a["service"] == "api-ssl" and _res91a["already_disabled"] is False
+      and _fake91a.svcs["api-ssl"]["disabled"] == "yes"
+      and _fake91a.svcs["api"]["disabled"] == "false")
+_fake91b = _FakeCloseApi91(plain_disabled="true")
+_err91b = ""
+try:
+    _run_disable91(_fake91b, _srv91.id, True)
+except Exception as _e91b:
+    _err91b = str(_e91b)
+check("بستن API-SSL وقتی API معمولی خاموش است رد می‌شود و پورت دست نمی‌خورد",
+      "خاموش است" in _err91b and _fake91b.svcs["api-ssl"]["disabled"] == "false"
+      and not any(_p == "/ip/service/set" for _p, _k in _fake91b.calls))
+_fake91c = _FakeCloseApi91(ssl_works=False)
+_err91c = ""
+try:
+    _run_disable91(_fake91c, _srv91.id, False)
+except Exception as _e91c:
+    _err91c = str(_e91c)
+check("بستن API وقتی API-SSL تست نمی‌شود رد می‌شود و هر دو پورت دست نمی‌خورند",
+      "تست نشد" in _err91c and _fake91c.svcs["api"]["disabled"] == "false"
+      and _fake91c.svcs["api-ssl"]["disabled"] == "false")
+_fake91d = _FakeCloseApi91(ssl_disabled="true")
+_res91d = _run_disable91(_fake91d, _srv91.id, True)
+check("بستن پورتی که از قبل بسته است بدون set تکراری «از قبل بسته» برمی‌گرداند",
+      _res91d["already_disabled"] is True
+      and not any(_p == "/ip/service/set" for _p, _k in _fake91d.calls))
+_orig_dis91 = _mtc84.disable_api_service
+_seen91 = []
+
+
+def _mock_disable_ok91(_sid, _use_ssl):
+    _seen91.append(_use_ssl)
+    return {"service": "api-ssl", "port": 4455, "other_service": "api",
+            "other_port": 6544, "already_disabled": False}
+
+
+_mtc84.disable_api_service = _mock_disable_ok91
+try:
+    _upd91, _q91 = _fake_cb(f"adm:srvclosessl:{_srv91.id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd91, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:srvclosessl:{_srv91.id}", 111))
+finally:
+    _mtc84.disable_api_service = _orig_dis91
+_txt91 = str(_q91.edit_message_text.call_args.args[0])
+check("با زدن «بستن API-SSL» نتیجه بسته‌شدن و بازماندن API معمولی نشان داده می‌شود",
+      _seen91 == [True] and "بسته شد" in _txt91 and "API معمولی" in _txt91
+      and "6544" in _txt91 and "4455" in _txt91)
+
+
+def _mock_disable_refuse91(_sid, _use_ssl):
+    raise _mtc84.MikroTikClientError("بستن API معمولی ممکن نیست چون API-SSL خاموش است")
+
+
+_mtc84.disable_api_service = _mock_disable_refuse91
+try:
+    _upd91, _q91 = _fake_cb(f"adm:srvcloseplain:{_srv91.id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd91, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:srvcloseplain:{_srv91.id}", 111))
+finally:
+    _mtc84.disable_api_service = _orig_dis91
+_txt91 = str(_q91.edit_message_text.call_args.args[0])
+check("رد شدن امن بستن پورت (پروتکل دیگر خاموش) با دلیلش به مدیر نشان داده می‌شود",
+      "انجام نشد" in _txt91 and "خاموش است" in _txt91)
+admin_service.delete_server(_srv91.id)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
