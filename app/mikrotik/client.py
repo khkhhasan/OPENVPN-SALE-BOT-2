@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 import ssl
+import time
 from contextlib import contextmanager
 
 from librouteros import connect
@@ -82,6 +83,100 @@ def get_api(server_id: int):
             api.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+def test_protocols(server_id: int) -> dict:
+    """هر دو پروتکل (API معمولی و API-SSL) را جدا تست می‌کند و نتیجه هرکدام را می‌دهد."""
+    srv = _server_row(server_id)
+    result = {"host": srv.host, "name": srv.name, "plain": None, "ssl": None}
+    any_ok = False
+    for key, use_ssl, port in (("plain", False, srv.api_port),
+                               ("ssl", True, srv.api_ssl_port)):
+        try:
+            api = _open_connection(srv, use_ssl)
+            try:
+                list(api("/system/identity/print"))
+            finally:
+                try:
+                    api.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            result[key] = {"ok": True, "port": port, "error": None}
+            any_ok = True
+        except (LibRouterosError, OSError) as e:
+            result[key] = {"ok": False, "port": port, "error": str(e)[:200]}
+    if any_ok:
+        with SessionLocal() as db:
+            row = db.get(MikroTikServer, server_id)
+            if row:
+                from datetime import datetime, timezone
+                row.last_seen = datetime.now(timezone.utc)
+                db.commit()
+    return result
+
+
+def ensure_api_ssl_certificate(server_id: int) -> dict:
+    """گواهی SSL برای api-ssl را (اگر نیست) خودکار می‌سازد و به سرویس اختصاص می‌دهد.
+
+    اگر api-ssl از قبل گواهی داشته باشد همان حفظ می‌شود. در پایان سرویس api-ssl
+    فعال می‌شود. خروجی: {"created", "cert_name", "assigned", "enabled", "api_ssl_port"}
+    """
+    srv = _server_row(server_id)
+    cert_name = "vpn-bot-ssl"
+
+    def _cert_row(api):
+        for r in list(api("/certificate/print")):
+            if str(r.get("name")) == cert_name:
+                return r
+        return {}
+
+    def _wait_issued(api):
+        for _ in range(20):
+            row = _cert_row(api)
+            if row and str(row.get("status") or "") == "issued":
+                return True
+            time.sleep(1)
+        return False
+
+    with get_api(server_id) as api:
+        services = [r for r in list(api("/ip/service/print"))
+                    if str(r.get("name")) == "api-ssl"]
+        if not services:
+            raise MikroTikClientError("سرویس api-ssl روی MikroTik یافت نشد.")
+        svc = services[0]
+        current = str(svc.get("certificate") or "").strip()
+        certs = {str(r.get("name")): r for r in list(api("/certificate/print"))}
+        created = False
+        if current and current != "none" and current in certs:
+            cert_name = current
+        else:
+            existing = certs.get(cert_name)
+            if existing is None:
+                list(api("/certificate/add", name=cert_name,
+                         **{"common-name": str(srv.host), "trusted": "no"}))
+                created = True
+                existing = _cert_row(api)
+            if str(existing.get("status") or "") == "signing":
+                _wait_issued(api)
+            if str(_cert_row(api).get("status") or "") != "issued":
+                list(api("/certificate/sign",
+                         **{".id": _cert_row(api).get(".id", cert_name),
+                            "ca-certificate": "auto"}))
+                if not _wait_issued(api):
+                    raise MikroTikClientError(
+                        "ساخت گواهی روی MikroTik طول کشید/ناموفق بود؛ دوباره دکمه را بزنید.")
+        was_disabled = str(svc.get("disabled") or "").lower() in ("true", "yes", "1")
+        set_args = {}
+        if current != cert_name:
+            set_args["certificate"] = cert_name
+        if was_disabled:
+            set_args["disabled"] = "no"
+        if set_args:
+            list(api("/ip/service/set", **{".id": svc.get(".id"), **set_args}))
+        enabled = (not was_disabled) or ("disabled" in set_args)
+    return {"created": created, "cert_name": cert_name,
+            "assigned": current != cert_name, "enabled": enabled,
+            "api_ssl_port": srv.api_ssl_port}
 
 
 def test_connection(server_id: int) -> bool:

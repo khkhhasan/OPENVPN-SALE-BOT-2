@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.83")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.84")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.83" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.84" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.83" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.84" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4358,6 +4358,155 @@ admin_service.delete_server(_srv83b.id)
 check("README حالت دیگر را هم خودکار امتحان می‌کند و کافی‌بودن یکی از api/api-ssl را می‌گوید",
       "api/api-ssl روشن باشد" in _readme_src
       and "API در برابر API-SSL" in _readme_src)
+
+
+print("== دکمه ساخت خودکار گواهی SSL و تست هر دو پروتکل (نسخه 1.3.84) ==")
+from app.mikrotik import client as _mtc84
+from contextlib import contextmanager as _cm84
+
+
+class _FakeCertApi84:
+    def __init__(self, with_cert=False):
+        self.calls = []
+        self.certs = {}
+        self.svc_cert = ""
+        self.svc_disabled = "true"
+        if with_cert:
+            self.certs["my-cert"] = {".id": "*C1", "name": "my-cert", "status": "issued"}
+            self.svc_cert = "my-cert"
+
+    def __call__(self, path, **kw):
+        self.calls.append((path, dict(kw)))
+        if path == "/ip/service/print":
+            return iter([
+                {".id": "*1", "name": "api-ssl", "port": "8729",
+                 "certificate": self.svc_cert, "disabled": self.svc_disabled},
+                {".id": "*2", "name": "api", "port": "8728",
+                 "certificate": "", "disabled": "false"}])
+        if path == "/certificate/print":
+            return iter([dict(v) for v in self.certs.values()])
+        if path == "/certificate/add":
+            self.certs[kw["name"]] = {".id": "*C9", "name": kw["name"],
+                                      "common-name": kw.get("common-name", ""), "status": ""}
+            return iter([])
+        if path == "/certificate/sign":
+            for _c in self.certs.values():
+                _c["status"] = "issued"
+            return iter([])
+        if path == "/ip/service/set":
+            if "certificate" in kw:
+                self.svc_cert = kw["certificate"]
+            if "disabled" in kw:
+                self.svc_disabled = kw["disabled"]
+            return iter([])
+        return iter([])
+
+
+def _fake_get_api84(_fake):
+    @_cm84
+    def _gat(_sid):
+        yield _fake
+    return _gat
+
+
+_srv84 = admin_service.create_server({
+    "name": "CERT84", "host": "vpn.example.com", "api_port": 28728,
+    "api_ssl_port": 28729, "use_ssl": True, "username": "admin",
+    "password": "pw84", "location_id": 1})
+_orig_gapi84 = _mtc84.get_api
+_fake84 = _FakeCertApi84()
+_mtc84.get_api = _fake_get_api84(_fake84)
+try:
+    _res84 = _mtc84.ensure_api_ssl_certificate(_srv84.id)
+finally:
+    _mtc84.get_api = _orig_gapi84
+check("ساخت خودکار گواهی: ساخته، امضا، به api-ssl اختصاص و سرویس فعال می‌شود",
+      _res84["created"] is True and _res84["cert_name"] == "vpn-bot-ssl"
+      and _res84["enabled"] is True and _fake84.svc_cert == "vpn-bot-ssl"
+      and _fake84.svc_disabled == "no"
+      and _fake84.certs["vpn-bot-ssl"]["common-name"] == "vpn.example.com"
+      and any(_p == "/certificate/sign" for _p, _k in _fake84.calls))
+_fake84b = _FakeCertApi84(with_cert=True)
+_mtc84.get_api = _fake_get_api84(_fake84b)
+try:
+    _res84b = _mtc84.ensure_api_ssl_certificate(_srv84.id)
+finally:
+    _mtc84.get_api = _orig_gapi84
+check("اگر api-ssl از قبل گواهی داشته باشد همان حفظ و فقط سرویس فعال می‌شود",
+      _res84b["created"] is False and _res84b["cert_name"] == "my-cert"
+      and _res84b["enabled"] is True and _fake84b.svc_cert == "my-cert"
+      and _fake84b.svc_disabled == "no"
+      and not any(_p == "/certificate/add" for _p, _k in _fake84b.calls))
+
+
+class _FakeConn84:
+    def close(self):
+        pass
+
+    def __call__(self, path, **kw):
+        return iter([{".id": "*1", "name": "TEST84"}])
+
+
+def _conn84(host, port, username, password, login_method, ssl_wrapper):
+    if ssl_wrapper is not None:
+        raise OSError("ssl refused 84")
+    return _FakeConn84()
+
+
+_orig_conn84 = _mtc84.connect
+_mtc84.connect = _conn84
+try:
+    _pres84 = _mtc84.test_protocols(_srv84.id)
+finally:
+    _mtc84.connect = _orig_conn84
+check("تست پروتکل‌ها نتیجه API و API-SSL را جدا می‌دهد",
+      _pres84["plain"]["ok"] is True and _pres84["plain"]["port"] == 28728
+      and _pres84["ssl"]["ok"] is False and _pres84["ssl"]["port"] == 28729
+      and "refused 84" in _pres84["ssl"]["error"]
+      and _pres84["host"] == "vpn.example.com")
+_upd, _q = _fake_cb(f"adm:srv:{_srv84.id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                    f"adm:srv:{_srv84.id}", 111))
+check("صفحه سرور دکمه «ساخت خودکار گواهی SSL» دارد",
+      f"adm:srvcert:{_srv84.id}" in _markup_cbs(
+          _q.edit_message_text.call_args.kwargs["reply_markup"]))
+_orig_tp84 = _mtc84.test_protocols
+_mtc84.test_protocols = lambda _sid: {
+    "host": "vpn.example.com", "name": "CERT84",
+    "plain": {"ok": True, "port": 28728, "error": None},
+    "ssl": {"ok": False, "port": 28729, "error": "ssl refused 84"}}
+try:
+    _upd, _q = _fake_cb(f"adm:srvtest:{_srv84.id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:srvtest:{_srv84.id}", 111))
+finally:
+    _mtc84.test_protocols = _orig_tp84
+_txt84 = str(_q.edit_message_text.call_args.args[0])
+_cbs84 = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+check("نتیجه تست اتصال هر دو پروتکل را جدا نشان می‌دهد و دکمه ساخت گواهی دارد",
+      "API معمولی" in _txt84 and "API-SSL" in _txt84 and "✅" in _txt84
+      and "ssl refused 84" in _txt84
+      and f"adm:srvcert:{_srv84.id}" in _cbs84)
+_orig_cert84 = _mtc84.ensure_api_ssl_certificate
+_mtc84.ensure_api_ssl_certificate = lambda _sid: {
+    "created": True, "cert_name": "vpn-bot-ssl", "assigned": True,
+    "enabled": True, "api_ssl_port": 28729}
+try:
+    _upd, _q = _fake_cb(f"adm:srvcert:{_srv84.id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:srvcert:{_srv84.id}", 111))
+finally:
+    _mtc84.ensure_api_ssl_certificate = _orig_cert84
+_txt84 = str(_q.edit_message_text.call_args.args[0])
+_cbs84 = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+check("با زدن دکمه گواهی، نتیجه ساخت/اختصاص گواهی و دکمه تست هر دو پروتکل نشان داده می‌شود",
+      "ساخته و به سرویس api-ssl اختصاص داده شد" in _txt84
+      and "vpn-bot-ssl" in _txt84
+      and f"adm:srvtest:{_srv84.id}" in _cbs84)
+check("README دکمه ساخت گواهی و تست دو پروتکل را توضیح می‌دهد",
+      "ساخت خودکار گواهی SSL" in _readme_src
+      and "هر دو پروتکل (API و API-SSL) را جدا تست" in _readme_src)
+admin_service.delete_server(_srv84.id)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

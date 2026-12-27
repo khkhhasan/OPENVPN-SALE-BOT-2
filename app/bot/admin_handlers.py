@@ -635,6 +635,7 @@ async def _show_server_detail(update: Update, tg_id: int, sid: int):
         return
     rows = [
         [("🧪 تست اتصال", f"adm:srvtest:{s.id}"), ("📥 Import کاربران", f"adm:srvimport:{s.id}")],
+        [("🔐 ساخت خودکار گواهی SSL", f"adm:srvcert:{s.id}")],
         [("📎 آپلود/جایگزینی فایل .ovpn", f"adm:srvovpn:{s.id}")],
     ]
     if getattr(s, "ovpn_file_data", None):
@@ -1886,11 +1887,54 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         sid = int(route.split(":")[1])
         if await _deny(update, tg_id, "servers"):
             return True
-        ok = await asyncio.to_thread(mt_client.test_connection, sid)
+        res = await asyncio.to_thread(mt_client.test_protocols, sid)
         s = admin_service.get_server(sid)
-        msg = ("✅ اتصال به MikroTik برقرار شد." if ok else "❌ اتصال ناموفق بود؛ IP/پورت/API-SSL و رمز را بررسی کنید.")
-        await safe_edit(q, msg + (f"\n\n{_srv_detail_text(s)}" if s else ""),
-                        reply_markup=back_only(f"adm:srv:{sid}"))
+
+        def _proto_line(_label, _r):
+            _r = _r or {}
+            if _r.get("ok"):
+                return f"{_label} (پورت {_r.get('port')}): ✅ وصل شد"
+            return f"{_label} (پورت {_r.get('port')}): ❌ نشد — {str(_r.get('error') or 'ناموفق')[:160]}"
+
+        _plain, _ssl = res.get("plain") or {}, res.get("ssl") or {}
+        if _plain.get("ok") and _ssl.get("ok"):
+            _summary = "✅ هر دو پروتکل کار می‌کنند."
+        elif _plain.get("ok") or _ssl.get("ok"):
+            _summary = "✅ دست‌کم یکی کار می‌کند؛ ربات از همان استفاده می‌کند."
+        else:
+            _summary = "❌ هیچ‌کدام کار نکرد؛ هاست/پورت/رمز و روشن‌بودن api و api-ssl روی MikroTik را بررسی کنید."
+        msg = (f"🧪 نتیجه تست اتصال به {res.get('name') or (s.name if s else '')} ({res.get('host') or ''}):\n\n"
+               f"🔓 {_proto_line('API معمولی', _plain)}\n"
+               f"🔒 {_proto_line('API-SSL', _ssl)}\n\n{_summary}"
+               + (f"\n\n{_srv_detail_text(s)}" if s else ""))
+        await safe_edit(q, msg,
+                        reply_markup=menu([[("🔐 ساخت خودکار گواهی SSL", f"adm:srvcert:{sid}")]],
+                                          f"adm:srv:{sid}"))
+    elif route.startswith("srvcert:"):
+        sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "servers"):
+            return True
+        s = admin_service.get_server(sid)
+        try:
+            res = await asyncio.to_thread(mt_client.ensure_api_ssl_certificate, sid)
+        except Exception as e:  # noqa: BLE001 — خطای MikroTik همان‌جا به مدیر نشان داده شود
+            await safe_edit(q, f"⚠️ ساخت گواهی ناموفق بود:\n{str(e)[:300]}",
+                            reply_markup=back_only(f"adm:srv:{sid}"))
+            return True
+        if res.get("created"):
+            _head = "✅ گواهی SSL ساخته و به سرویس api-ssl اختصاص داده شد."
+        elif res.get("assigned"):
+            _head = "✅ گواهی موجود به سرویس api-ssl اختصاص داده شد."
+        else:
+            _head = "✅ گواهی SSL از قبل روی api-ssl تنظیم شده است."
+        msg = (f"🔐 گواهی API-SSL سرور {s.name if s else ''}\n\n{_head}\n"
+               f"نام گواهی: {res.get('cert_name')}\n"
+               f"سرویس api-ssl (پورت {res.get('api_ssl_port')}): "
+               f"{'فعال است' if res.get('enabled') else 'غیرفعال'}\n\n"
+               "حالا «تست اتصال» را بزنید؛ هر دو پروتکل جدا تست می‌شوند.")
+        await safe_edit(q, msg,
+                        reply_markup=menu([[("🧪 تست هر دو پروتکل", f"adm:srvtest:{sid}")]],
+                                          f"adm:srv:{sid}"))
     elif route.startswith("srvsslset:"):
         _, sid, val = route.split(":")
         if await _deny(update, tg_id, "servers"):
