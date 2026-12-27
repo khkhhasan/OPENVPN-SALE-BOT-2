@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.67")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.68")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.67" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.68" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.67" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.68" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3320,11 +3320,12 @@ print("== حذف عنوان مرحله ورود آموزش (نسخه 1.3.57) =="
 _tut57 = admin_service.create_tutorial("android", "عنوان تست فهرست", "بدنه آموزش متنی تست",
                                        media_type="text")
 _upd, _q = _fake_cb("tut:android", tg=1002)
-_asyncio.run(_usr_h._show_tutorials_list(_upd, "android"))
+_asyncio.run(_usr_h._show_tutorials_list(_upd, _NS(user_data={}, bot=_AMock()), "android"))
 _list57_txt = str(_q.edit_message_text.call_args.args[0])
-check("بعد از انتخاب سیستم‌عامل عنوان مرحله ورود آموزش نمایش داده نمی‌شود و مستقیم فهرست می‌آید",
+check("بعد از انتخاب سیستم‌عامل عنوان مرحله ورود نمایش داده نمی‌شود و آموزش مستقیم می‌آید",
       "آموزش‌های اندروید" not in _list57_txt
-      and f"tutshow:{_tut57.id}" in str(_q.edit_message_text.call_args.kwargs["reply_markup"]))
+      and _list57_txt == "بدنه آموزش متنی تست"
+      and f"tutshow:{_tut57.id}" not in str(_q.edit_message_text.call_args.kwargs["reply_markup"]))
 _upd, _q = _fake_cb(f"tutshow:{_tut57.id}", tg=1002)
 _tut57_ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_usr_h._show_tutorial(_upd, _tut57_ctx, _tut57.id))
@@ -3901,7 +3902,7 @@ _tut67b = admin_service.create_tutorial(
     "linux", "توضیح دوم آموزش لینوکس برای اتصال",
     "توضیح دوم آموزش لینوکس برای اتصال\nبدنه دوم", media_type="text")
 _upd, _q = _fake_cb("tut:linux", tg=1002)
-_asyncio.run(_usr_h._show_tutorials_list(_upd, "linux"))
+_asyncio.run(_usr_h._show_tutorials_list(_upd, _NS(user_data={}, bot=_AMock()), "linux"))
 _markup67 = _q.edit_message_text.call_args.kwargs["reply_markup"]
 _btns67 = [b.text for _row in _markup67.inline_keyboard for b in _row
            if b.callback_data and b.callback_data.startswith("tutshow:")]
@@ -3913,18 +3914,43 @@ check("روی دکمه‌های آموزش متن توضیح نمی‌آید؛ �
       and not any("توضیح" in _b for _b in _btns67))
 admin_service.delete_tutorial(_tut67b.id)
 _upd, _q = _fake_cb("tut:linux", tg=1002)
-_asyncio.run(_usr_h._show_tutorials_list(_upd, "linux"))
-_markup67s = _q.edit_message_text.call_args.kwargs["reply_markup"]
-_btns67s = [b.text for _row in _markup67s.inline_keyboard for b in _row
-            if b.callback_data and b.callback_data.startswith("tutshow:")]
-check("با یک آموزش برای سیستم‌عامل، دکمه فقط «🎬 مشاهده آموزش» است",
-      _btns67s == ["🎬 مشاهده آموزش"])
+_asyncio.run(_usr_h._show_tutorials_list(_upd, _NS(user_data={}, bot=_AMock()), "linux"))
+check("با یک آموزش برای سیستم‌عامل مرحله «مشاهده آموزش» حذف شده و مستقیم آموزش نمایش داده می‌شود",
+      str(_q.edit_message_text.call_args.args[0]).startswith(
+          "این خط اول توضیح طولانی آموزش اتصال لینوکس است")
+      and f"tutshow:{_tut67a.id}" not in str(_q.edit_message_text.call_args.kwargs["reply_markup"]))
 _upd, _q = _fake_cb(f"tutshow:{_tut67a.id}", tg=1002)
 _asyncio.run(_usr_h._show_tutorial(_upd, _NS(user_data={}, bot=_AMock()), _tut67a.id))
 check("بعد از لمس دکمه، توضیح کامل آموزش نمایش داده می‌شود",
       str(_q.edit_message_text.call_args.args[0]).startswith(
           "این خط اول توضیح طولانی آموزش اتصال لینوکس است"))
 admin_service.delete_tutorial(_tut67a.id)
+
+
+print("== نمایش مستقیم آموزش با انتخاب سیستم‌عامل (نسخه 1.3.68) ==")
+_tut68 = admin_service.create_tutorial(
+    "linux", "آموزش ویدئویی لینوکس", "بدنه ویدئوی لینوکس",
+    media_type="video", file_id="VID68")
+_upd, _q = _fake_cb("tut:linux", tg=1002)
+_ctx68 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h._show_tutorials_list(_upd, _ctx68, "linux"))
+_ph68_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+_vid68_cbs = _markup_cbs(_ctx68.bot.send_video.call_args.kwargs["reply_markup"])
+check("با لمس سیستم‌عامل ویدئوی مرتبط مستقیم نمایش داده می‌شود (بدون مرحله «مشاهده آموزش»)",
+      _ctx68.bot.send_video.await_count == 1
+      and _ctx68.bot.send_video.call_args.kwargs["caption"] == "بدنه ویدئوی لینوکس"
+      and not any(c.startswith("tutshow:") for c in _ph68_cbs)
+      and "tutorials" in _vid68_cbs)
+_tut68b = admin_service.create_tutorial(
+    "linux", "آموزش دوم لینوکس", "بدنه آموزش دوم لینوکس", media_type="text")
+_upd, _q = _fake_cb(f"tutshow:{_tut68.id}", tg=1002)
+_ctx68b = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h._show_tutorial(_upd, _ctx68b, _tut68.id))
+_vid68b_cbs = _markup_cbs(_ctx68b.bot.send_video.call_args.kwargs["reply_markup"])
+check("با چند آموزش برای سیستم‌عامل، بازگشت از ویدئو به فهرست همان سیستم‌عامل است",
+      "tut:linux" in _vid68b_cbs)
+admin_service.delete_tutorial(_tut68.id)
+admin_service.delete_tutorial(_tut68b.id)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

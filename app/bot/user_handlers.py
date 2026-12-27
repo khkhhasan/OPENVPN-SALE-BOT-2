@@ -531,20 +531,22 @@ async def _show_tutorials_os(update: Update):
                     reply_markup=list_keyboard(items, "main"))
 
 
-async def _show_tutorials_list(update: Update, os_type: str):
+async def _show_tutorials_list(update: Update, context, os_type: str):
     tuts = [t for t in admin_service.list_tutorials(os_type)]
     if not tuts:
         await safe_edit(update.callback_query, "📘 آموزشی برای این سیستم‌عامل ثبت نشده است.",
                         reply_markup=back_only("tutorials"))
         return
-    # متن دکمه هیچ‌وقت «توضیح» آموزش نیست؛ فقط برچسب کوتاه «مشاهده آموزش» است و
-    # متن کامل آموزش بعد از لمس دکمه زیر ویدئو نمایش داده می‌شود. اگر برای این
-    # سیستم‌عامل چند آموزش باشد، دکمه‌ها شماره‌دار می‌شوند.
     if len(tuts) == 1:
-        items = [("🎬 مشاهده آموزش", f"tutshow:{tuts[0]['id']}")]
-    else:
-        items = [(f"🎬 مشاهده آموزش {_i + 1}", f"tutshow:{t['id']}")
-                 for _i, t in enumerate(tuts)]
+        # مرحله واسط «مشاهده آموزش» حذف شده است: با انتخاب سیستم‌عامل، آموزش
+        # مرتبط (ویدئو + توضیح) مستقیم نمایش داده می‌شود.
+        await _show_tutorial(update, context, tuts[0]["id"])
+        return
+    # متن دکمه هیچ‌وقت «توضیح» آموزش نیست؛ فقط برچسب کوتاه «مشاهده آموزش» است و
+    # متن کامل آموزش بعد از لمس دکمه زیر ویدئو نمایش داده می‌شود. این فهرست فقط
+    # وقتی می‌آید که برای این سیستم‌عامل چند آموزش ثبت شده باشد.
+    items = [(f"🎬 مشاهده آموزش {_i + 1}", f"tutshow:{t['id']}")
+             for _i, t in enumerate(tuts)]
     # عنوانِ مرحله ورودِ آموزش (مثل «آموزش‌های اندروید») نمایش داده نمی‌شود؛
     # بعد از انتخاب سیستم‌عامل مستقیم فهرست آموزش‌ها می‌آید.
     await safe_edit(update.callback_query, "📘",
@@ -558,11 +560,16 @@ async def _show_tutorial(update: Update, context, tut_id: int):
         await safe_edit(q, "⚠️ آموزش یافت نشد.",
                         reply_markup=back_only("tutorials"))
         return
+    # بازگشت از آموزش: اگر برای این سیستم‌عامل چند آموزش هست به فهرست همان
+    # سیستم‌عامل، وگرنه به انتخاب سیستم‌عامل برمی‌گردد.
+    _back_tut = (f"tut:{tut['os_type']}"
+                 if len(admin_service.list_tutorials(tut["os_type"])) > 1
+                 else "tutorials")
     kb_rows = []
     if tut.get("download_url"):
         kb_rows.append([InlineKeyboardButton("⬇️ لینک دانلود نرم‌افزار",
                                              url=tut["download_url"])])
-    kb_rows.append([InlineKeyboardButton("🔙 بازگشت", callback_data=f"tut:{tut['os_type']}"),
+    kb_rows.append([InlineKeyboardButton("🔙 بازگشت", callback_data=_back_tut),
                     InlineKeyboardButton("🏠 شروع مجدد", callback_data="main")])
     if is_admin(q.from_user.id):
         kb_rows.append([InlineKeyboardButton("🛠 پنل مدیریت", callback_data="admin")])
@@ -570,7 +577,7 @@ async def _show_tutorial(update: Update, context, tut_id: int):
     text = tut["text"] or ""
     if tut.get("file_id") and tut.get("media_type") in ("video", "animation"):
         await safe_edit(q, "🎬 ویدئوی آموزشی در پیام بعدی ارسال می‌شود…",
-                        reply_markup=back_only(f"tut:{tut['os_type']}"))
+                        reply_markup=back_only(_back_tut))
         caption = text[:1024]
         try:
             if tut["media_type"] == "animation":
@@ -880,7 +887,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     elif data.startswith("tutshow:"):
         await _show_tutorial(update, context, int(data.split(":")[1]))
     elif data.startswith("tut:"):
-        await _show_tutorials_list(update, data.split(":", 1)[1])
+        await _show_tutorials_list(update, context, data.split(":", 1)[1])
     elif data in ("support", "tickets"):
         await _show_my_tickets(update, tg_id)
     elif data == "ticket_new":
