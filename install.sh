@@ -6,8 +6,8 @@
 #    1) روی Ubuntu (VPS یا کانتینر MikroTik):
 #         git clone https://github.com/khkhhasan/OPENVPN-SALE-BOT-2.git
 #         cd OPENVPN-SALE-BOT-2 && sudo ./install.sh
-#    2) بدون clone (دانلود و اجرای مستقیم):
-#         curl -fsSL https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/install.sh | sudo bash
+#    2) بدون clone (دانلود فایل و اجرای آن؛ روی کانتینر MikroTik که root هستید sudo لازم نیست):
+#         curl -4 -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/install.sh && bash /tmp/install.sh
 #
 #  اسکریپت به‌صورت خودکار: پیشنیازهای apt (git/python/venv/supervisor) را نصب،
 #  .env را می‌سازد/تکمیل می‌کند (در حین نصب فقط توکن ربات و آیدی مدیر اصلی را
@@ -66,6 +66,9 @@ ask_value() { # $1=label $2=current $3=secret(0/1) -> VALUE (اگر مقدار �
 
 # ---------- پیشنیازهای سیستمی (Ubuntu/Debian) ----------
 command -v apt-get >/dev/null 2>&1 || die "apt-get یافت نشد؛ این نصب‌کننده برای Ubuntu/Debian است. روی Alpine از Docker image پروژه (Dockerfile) استفاده کنید."
+# در کانتینر MikroTik معمولاً IPv6 روت ندارد ولی DNS رکورد AAAA برمی‌گرداند و apt
+# روی IPv6 گیر می‌کند؛ اجبار IPv4 برای apt از هنگ‌کردن نصب جلوگیری می‌کند.
+printf 'Acquire::ForceIPv4 "true";\n' >/etc/apt/apt.conf.d/99vpn-bot-force-ipv4 2>/dev/null || true
 log "نصب/به‌روزرسانی پیشنیازهای سیستمی (git, python, venv, pip) ..."
 apt-get update -qq >>/tmp/vpn-bot-apt.log 2>&1 \
   || { cat /tmp/vpn-bot-apt.log >&2; die "apt-get update ناموفق بود؛ اتصال اینترنت و منابع apt را بررسی کنید (لاگ: /tmp/vpn-bot-apt.log)."; }

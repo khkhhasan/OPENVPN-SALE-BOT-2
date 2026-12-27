@@ -35,8 +35,10 @@ sudo ./install.sh
 مناسب نصب سریع بدون clone دستی؛ خود اسکریپت پروژه را در مسیر پیش‌فرض `/root/OPENVPN-SALE-BOT-2` دریافت می‌کند (با متغیر `VPN_BOT_DIR` قابل تغییر است):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/install.sh | sudo bash
+curl -4 -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/install.sh && bash /tmp/install.sh
 ```
+
+> **نکته کانتینر MikroTik:** دستور با `-4` (اجبار IPv4) و تایم‌اوت دانلود می‌شود تا روی DNS/IPv6 کانتینر بی‌صدا هنگ نکند؛ داخل کانتینر که با کاربر `root` هستید `bash` کافی است (نیازی به `sudo` نیست) و روی VPS معمولی به‌جای `bash` بگذارید `sudo bash`. اگر دانلود گیر کرد، اول `cat /etc/resolv.conf` را چک کنید؛ اگر `nameserver` نداشت این را اضافه کنید: `echo 'nameserver 8.8.8.8' >> /etc/resolv.conf` و دوباره تلاش کنید. برای دیدن دقیق مرحله‌ای که گیر می‌کند، به curl سوئیچ `-v` اضافه کنید.
 
 #### هر دو روش چه کار می‌کنند؟
 

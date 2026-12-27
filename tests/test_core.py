@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.70")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.71")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.70" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.71" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.70" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.71" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4027,6 +4027,14 @@ with SessionLocal() as db:
         db.delete(_uu70)
     db.commit()
 admin_service.delete_product(_prod70.id)
+
+
+print("== نصب روی کانتینر MikroTik: اجبار IPv4 (نسخه 1.3.71) ==")
+check("install.sh برای کانتینر MikroTik، apt را روی IPv4 اجبار می‌کند تا روی IPv6 هنگ نکند",
+      'Acquire::ForceIPv4 "true"' in _inst_src and "99vpn-bot-force-ipv4" in _inst_src)
+check("روش دانلود مستقیم با curl -4 و تایم‌اوت به فایل دانلود می‌کند (نه pipe کور به bash)",
+      "curl -4 -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh" in _inst_src
+      and "curl -4 -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh" in _readme_src)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
