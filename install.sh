@@ -49,16 +49,36 @@ if [ -t 0 ]; then HAVE_TTY=1; fi
 if [ "$HAVE_TTY" -eq 0 ] && [ -r /dev/tty ]; then
   if { exec </dev/tty; } 2>/dev/null; then HAVE_TTY=1; fi
 fi
+# بازگشت اکو ترمینال موقع خروج (حتی اگر وسط واردکردن توکن Ctrl+C شود)
+trap 'stty echo 2>/dev/null || true' EXIT
 
 ask_value() { # $1=label $2=current $3=secret(0/1) -> VALUE (اگر مقدار دارد نمی‌پرسد)
   local label="$1" current="${2:-}" secret="${3:-0}"
   VALUE="$current"
   [ -n "$current" ] && return 0
   [ "$HAVE_TTY" -eq 1 ] || return 0
+  # اکو ترمینال را روشن کن تا کاربر حروف تایپ‌شده را ببیند (در بعضی ترمینال‌های
+  # کانتینر MikroTik اکو خاموش است و ورودی کاملاً نامرئی می‌شود)
+  stty echo 2>/dev/null || true
   printf '%s' "$label"
   if [ "$secret" = "1" ]; then
-    read -r -s VALUE || VALUE=""
+    # ورودی مخفی با نمایش یک نقطه به‌ازای هر حرف؛ کاربر می‌بیند تایپ می‌شود ولی توکن لو نمی‌رود
+    local _ch=""
+    VALUE=""
+    while true; do
+      IFS= read -r -n1 -s _ch || break
+      case "$_ch" in
+        $'\n'|$'\r'|'') break ;;
+        $'\177'|$'\b')
+          if [ -n "$VALUE" ]; then VALUE="${VALUE%?}"; printf '\b \b'; fi
+          ;;
+        *)
+          VALUE="$VALUE$_ch"; printf '•'
+          ;;
+      esac
+    done
     printf '\n'
+    stty echo 2>/dev/null || true
   else
     read -r VALUE || VALUE=""
   fi
@@ -68,7 +88,9 @@ ask_value() { # $1=label $2=current $3=secret(0/1) -> VALUE (اگر مقدار �
 command -v apt-get >/dev/null 2>&1 || die "apt-get یافت نشد؛ این نصب‌کننده برای Ubuntu/Debian است. روی Alpine از Docker image پروژه (Dockerfile) استفاده کنید."
 # در کانتینر MikroTik معمولاً IPv6 روت ندارد ولی DNS رکورد AAAA برمی‌گرداند و apt
 # روی IPv6 گیر می‌کند؛ اجبار IPv4 برای apt از هنگ‌کردن نصب جلوگیری می‌کند.
-printf 'Acquire::ForceIPv4 "true";\n' >/etc/apt/apt.conf.d/99vpn-bot-force-ipv4 2>/dev/null || true
+if ! ip -6 route show default 2>/dev/null | grep -q .; then
+  printf 'Acquire::ForceIPv4 "true";\n' >/etc/apt/apt.conf.d/99vpn-bot-force-ipv4 2>/dev/null || true
+fi
 log "نصب/به‌روزرسانی پیشنیازهای سیستمی (git, python, venv, pip) ..."
 apt-get update -qq >>/tmp/vpn-bot-apt.log 2>&1 \
   || { cat /tmp/vpn-bot-apt.log >&2; die "apt-get update ناموفق بود؛ اتصال اینترنت و منابع apt را بررسی کنید (لاگ: /tmp/vpn-bot-apt.log)."; }
@@ -174,6 +196,8 @@ while ! [[ "$TOKEN_CUR" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; do
   ask_value "توکن ربات تلگرام از @BotFather: " "$TOKEN_CUR" 1; TOKEN_CUR="$VALUE"
 done
 while ! [[ "$SUPER_CUR" =~ ^[0-9]+(,[0-9]+)*$ ]]; do
+log "✅ توکن ربات دریافت شد."
+log "✅ آیدی مدیر اصلی: $SUPER_CUR"
   [ "$HAVE_TTY" -eq 1 ] || break
   [ -z "$SUPER_CUR" ] || warn "فرمت آیدی مدیر درست نیست (فقط عدد و کاما)؛ دوباره وارد کنید:"
   SUPER_CUR=""
