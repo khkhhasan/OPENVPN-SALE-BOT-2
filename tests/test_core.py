@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.79")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.80")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.79" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.80" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.79" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.80" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4190,6 +4190,32 @@ with open(os.path.join(os.path.dirname(__file__), "..", "Dockerfile"), encoding=
     _dockerfile_src79 = _f.read()
 check("Dockerfile: git هم داخل ایمیج موقع build خودکار با apt نصب می‌شود",
       "gcc libpq-dev git curl ca-certificates" in _dockerfile_src79)
+
+
+print("== حذف شرط‌های دستی نصب و خودکارسازی کامل (نسخه 1.3.80) ==")
+check("install.sh اگر resolv.conf nameserver نداشت DNS عمومی را خودکار قبل از apt اضافه می‌کند",
+      "grep -q '^nameserver' /etc/resolv.conf" in _inst_src
+      and "nameserver 8.8.8.8" in _inst_src and "nameserver 1.1.1.1" in _inst_src
+      and _inst_src.index("grep -q '^nameserver'") < _inst_src.index("apt-get update -qq"))
+check("install.sh اگر git clone گیر کند خودکار tarball را دانلود و باز می‌کند (عادی، سپس IPv4)",
+      'REPO_TARBALL_URL="${REPO_URL%.git}/archive/refs/heads/main.tar.gz"' in _inst_src
+      and 'curl -4 -fsSL --connect-timeout 15 --retry 3 -o "$_TGZ"' in _inst_src
+      and 'tar -xzf "$_TGZ" -C "$REPO_DIR" --strip-components=1' in _inst_src
+      and _inst_src.index('git clone "$REPO_URL"') < _inst_src.index("REPO_TARBALL_URL="))
+check("tar هم در install.sh پیشنیاز خودکار است (برای فالبک tarball)",
+      'command -v tar >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS tar"' in _inst_src)
+check("README: یادداشت‌های دستی DNS/clone/download حذف شده‌اند",
+      "اگر clone گیر کرد" not in _readme_src
+      and "اگر دانلود گیر کرد" not in _readme_src
+      and "نکته IPv4/IPv6 و کانتینر MikroTik" not in _readme_src)
+check("README: رفع خودکار DNS در هر چهار روش نصب هست",
+      _readme_src.count("grep -q '^nameserver' /etc/resolv.conf") == 4)
+check("README: sudo/root خودکار تشخیص داده می‌شود (بدون دستور دستی کاربر)",
+      'if [ "$(id -u)" -eq 0 ]; then ./install.sh; else sudo ./install.sh; fi' in _readme_src
+      and 'if [ "$(id -u)" -eq 0 ]; then bash /tmp/install.sh; else sudo bash /tmp/install.sh; fi' in _readme_src)
+check("README: اگر clone گیر کند دانلود tarball خودکار فالبک است",
+      _readme_src.count("archive/refs/heads/main.tar.gz") >= 3
+      and _readme_src.count("timeout 600 git clone") >= 3)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

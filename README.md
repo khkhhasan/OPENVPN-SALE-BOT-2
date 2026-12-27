@@ -25,26 +25,27 @@
 مناسب وقتی می‌خواهید پوشه پروژه روی سرور باشد و بعداً با `git pull` آپدیتش کنید:
 
 ```bash
-# پیشنیازها خودکار (فقط اگر نصب نباشند): git / curl / ca-certificates
+# همه‌چیز خودکار: پیشنیازها + DNS + clone (فالبک tarball) + sudo/root
 SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"; { command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && dpkg -s ca-certificates >/dev/null 2>&1; } || { timeout 180 $SUDO apt-get update || { echo 'Acquire::ForceIPv4 "true";' | $SUDO tee /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 >/dev/null && timeout 180 $SUDO apt-get update; }; $SUDO apt-get install -y git curl ca-certificates; }
-git clone https://github.com/khkhhasan/OPENVPN-SALE-BOT-2.git
+grep -q '^nameserver' /etc/resolv.conf 2>/dev/null || printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' | $SUDO tee -a /etc/resolv.conf >/dev/null
+timeout 600 git clone https://github.com/khkhhasan/OPENVPN-SALE-BOT-2.git || { curl -fsSL --connect-timeout 15 --retry 3 -o /tmp/vpn-bot.tar.gz https://github.com/khkhhasan/OPENVPN-SALE-BOT-2/archive/refs/heads/main.tar.gz || curl -4 -fsSL --connect-timeout 15 --retry 3 -o /tmp/vpn-bot.tar.gz https://github.com/khkhhasan/OPENVPN-SALE-BOT-2/archive/refs/heads/main.tar.gz; mkdir -p OPENVPN-SALE-BOT-2 && tar -xzf /tmp/vpn-bot.tar.gz -C OPENVPN-SALE-BOT-2 --strip-components=1; }
 cd OPENVPN-SALE-BOT-2
-sudo ./install.sh
+if [ "$(id -u)" -eq 0 ]; then ./install.sh; else sudo ./install.sh; fi
 ```
 
-> پیشنیازها در همه روش‌های نصب خودکار بررسی و فقط نصب‌نبوده‌ها با apt نصب می‌شوند (داخل `install.sh` هم همین کار قبل از clone/pull انجام می‌شود) و apt روی IPv4 و IPv6 هر دو کار می‌کند (اول مسیر عادی، در صورت خطا IPv4)؛ روی کانتینر MikroTik اگر clone گیر کرد، DNS را طبق نکته روش ۲ درست کنید یا از روش ۲ استفاده کنید. داخل کانتینر که `root` هستید به‌جای `sudo ./install.sh` فقط `./install.sh` بزنید.
 
 #### روش ۲) نصب بدون Clone (دانلود مستقیم اسکریپت)
 
 مناسب نصب سریع بدون clone دستی؛ خود اسکریپت پروژه را در مسیر پیش‌فرض `/root/OPENVPN-SALE-BOT-2` دریافت می‌کند (با متغیر `VPN_BOT_DIR` قابل تغییر است):
 
 ```bash
-# پیشنیازها خودکار (فقط اگر نصب نباشند): git / curl / ca-certificates
+# همه‌چیز خودکار: پیشنیازها + DNS + دانلود (عادی، سپس IPv4) + sudo/root
 SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"; { command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && dpkg -s ca-certificates >/dev/null 2>&1; } || { timeout 180 $SUDO apt-get update || { echo 'Acquire::ForceIPv4 "true";' | $SUDO tee /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 >/dev/null && timeout 180 $SUDO apt-get update; }; $SUDO apt-get install -y git curl ca-certificates; }
-curl -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/install.sh || curl -4 -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/install.sh && bash /tmp/install.sh
+grep -q '^nameserver' /etc/resolv.conf 2>/dev/null || printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' | $SUDO tee -a /etc/resolv.conf >/dev/null
+curl -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/install.sh || curl -4 -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/install.sh
+if [ "$(id -u)" -eq 0 ]; then bash /tmp/install.sh; else sudo bash /tmp/install.sh; fi
 ```
 
-> **نکته IPv4/IPv6 و کانتینر MikroTik:** خط اول (bootstrap) پیشنیازهای نصب‌نبوده (git/curl/ca-certificates) را خودکار با apt نصب می‌کند و همان apt هم اول مسیر عادی (IPv6/دوگانه) با تایم‌اوت و در صورت خطا IPv4 را امتحان می‌کند؛ دستور دانلود هم همین‌طور اول مسیر معمولی و اگر نشد خودکار با IPv4 (`-4`) دانلود می‌کند، پس روی سرور IPv6-only و VPS معمولی و کانتینر MikroTik هر سه کار می‌کند. داخل کانتینر که با کاربر `root` هستید `bash` کافی است (نیازی به `sudo` نیست) و روی VPS معمولی به‌جای `bash` بگذارید `sudo bash`. اگر دانلود گیر کرد، اول `cat /etc/resolv.conf` را چک کنید؛ اگر `nameserver` نداشت این را اضافه کنید: `echo 'nameserver 8.8.8.8' >> /etc/resolv.conf` و دوباره تلاش کنید. برای دیدن دقیق مرحله‌ای که گیر می‌کند، به curl سوئیچ `-v` اضافه کنید.
 
 #### هر دو روش چه کار می‌کنند؟
 
@@ -59,9 +60,10 @@ curl -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh https://raw.githubu
 ```bash
 # git / curl / ca-certificates + Docker + docker compose
 SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"; { command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && dpkg -s ca-certificates >/dev/null 2>&1; } || { timeout 180 $SUDO apt-get update || { echo 'Acquire::ForceIPv4 "true";' | $SUDO tee /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 >/dev/null && timeout 180 $SUDO apt-get update; }; $SUDO apt-get install -y git curl ca-certificates; }
+grep -q '^nameserver' /etc/resolv.conf 2>/dev/null || printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' | $SUDO tee -a /etc/resolv.conf >/dev/null
 command -v docker >/dev/null 2>&1 || { timeout 180 $SUDO apt-get update || { echo 'Acquire::ForceIPv4 "true";' | $SUDO tee /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 >/dev/null && timeout 180 $SUDO apt-get update; }; $SUDO apt-get install -y docker.io; $SUDO systemctl enable --now docker 2>/dev/null || true; }
 docker compose version >/dev/null 2>&1 || $SUDO apt-get install -y docker-compose-v2 || $SUDO apt-get install -y docker-compose
-git clone https://github.com/khkhhasan/OPENVPN-SALE-BOT-2.git || true
+timeout 600 git clone https://github.com/khkhhasan/OPENVPN-SALE-BOT-2.git || { curl -fsSL --connect-timeout 15 --retry 3 -o /tmp/vpn-bot.tar.gz https://github.com/khkhhasan/OPENVPN-SALE-BOT-2/archive/refs/heads/main.tar.gz || curl -4 -fsSL --connect-timeout 15 --retry 3 -o /tmp/vpn-bot.tar.gz https://github.com/khkhhasan/OPENVPN-SALE-BOT-2/archive/refs/heads/main.tar.gz; mkdir -p OPENVPN-SALE-BOT-2 && tar -xzf /tmp/vpn-bot.tar.gz -C OPENVPN-SALE-BOT-2 --strip-components=1; }
 cd OPENVPN-SALE-BOT-2
 ```
 ```bash
@@ -82,7 +84,8 @@ docker compose logs -f bot
 ```bash
 # git / curl / ca-certificates + python3 / python3-venv
 SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"; { command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && dpkg -s ca-certificates >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && dpkg -s python3-venv >/dev/null 2>&1; } || { timeout 180 $SUDO apt-get update || { echo 'Acquire::ForceIPv4 "true";' | $SUDO tee /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 >/dev/null && timeout 180 $SUDO apt-get update; }; $SUDO apt-get install -y git curl ca-certificates python3 python3-venv; }
-git clone https://github.com/khkhhasan/OPENVPN-SALE-BOT-2.git || true
+grep -q '^nameserver' /etc/resolv.conf 2>/dev/null || printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' | $SUDO tee -a /etc/resolv.conf >/dev/null
+timeout 600 git clone https://github.com/khkhhasan/OPENVPN-SALE-BOT-2.git || { curl -fsSL --connect-timeout 15 --retry 3 -o /tmp/vpn-bot.tar.gz https://github.com/khkhhasan/OPENVPN-SALE-BOT-2/archive/refs/heads/main.tar.gz || curl -4 -fsSL --connect-timeout 15 --retry 3 -o /tmp/vpn-bot.tar.gz https://github.com/khkhhasan/OPENVPN-SALE-BOT-2/archive/refs/heads/main.tar.gz; mkdir -p OPENVPN-SALE-BOT-2 && tar -xzf /tmp/vpn-bot.tar.gz -C OPENVPN-SALE-BOT-2 --strip-components=1; }
 cd OPENVPN-SALE-BOT-2
 ```
 ```bash

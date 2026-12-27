@@ -91,11 +91,17 @@ command -v apt-get >/dev/null 2>&1 || die "apt-get یافت نشد؛ این نص
 # اجبار و دوباره تلاش می‌شود. کانفیگ اجبار IPv4 نصب‌های قبلی هم اول پاک می‌شود تا
 # روی سیستم IPv6-only مانع وصل‌شدن apt نشود.
 rm -f /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 2>/dev/null || true
+# اگر resolv.conf هیچ nameserver نداشت (کانتینر MikroTik)، DNS عمومی خودکار اضافه می‌شود تا apt/clone/download گیر نکند
+if ! grep -q '^nameserver' /etc/resolv.conf 2>/dev/null; then
+  log "nameserver در /etc/resolv.conf یافت نشد؛ افزودن خودکار 8.8.8.8 و 1.1.1.1 ..."
+  printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' >>/etc/resolv.conf 2>/dev/null || warn "افزودن خودکار nameserver ناموفق بود؛ شبکه/DNS را بررسی کنید."
+fi
 # پیشنیازها فقط اگر نصب نباشند خودکار با apt نصب می‌شوند (در همه مسیرهای نصب، قبل از clone/pull و venv)؛
 # اگر همه از قبل حاضر باشند apt اصلاً اجرا نمی‌شود تا روی شبکه خراب بی‌جهت گیر نکند.
 MISSING_PKGS=""
 command -v git >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS git"
 command -v curl >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS curl"
+command -v tar >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS tar"
 dpkg -s ca-certificates >/dev/null 2>&1 && [ -f /etc/ssl/certs/ca-certificates.crt ] || MISSING_PKGS="$MISSING_PKGS ca-certificates"
 command -v python3 >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS python3"
 dpkg -s python3-venv >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS python3-venv"
@@ -113,7 +119,7 @@ if [ -n "$MISSING_PKGS" ]; then
   apt-get install -y -qq --no-install-recommends $MISSING_PKGS >>/tmp/vpn-bot-apt.log 2>&1 \
     || { cat /tmp/vpn-bot-apt.log >&2; die "نصب پیشنیازهای apt ناموفق بود؛ لاگ: /tmp/vpn-bot-apt.log"; }
 else
-  log "همه پیشنیازهای سیستمی (git, curl, ca-certificates, python3, python3-venv, python3-pip) از قبل نصب‌اند؛ apt اجرا نمی‌شود."
+  log "همه پیشنیازهای سیستمی (git, curl, tar, ca-certificates, python3, python3-venv, python3-pip) از قبل نصب‌اند؛ apt اجرا نمی‌شود."
 fi
 # supervisor و openssh-server اختیاری‌اند: نبودشان نصب را متوقف نمی‌کند
 if ! command -v supervisord >/dev/null 2>&1; then
@@ -175,7 +181,19 @@ else
   else
     log "دریافت پروژه از گیت‌هاب در $REPO_DIR ..."
     mkdir -p "$(dirname "$REPO_DIR")"
-    $GIT_TIMEOUT git clone "$REPO_URL" "$REPO_DIR" || die "دریافت پروژه از GitHub ناموفق بود؛ اتصال اینترنت و DNS را بررسی کنید (در کانتینر MikroTik اول /etc/resolv.conf را چک کنید) و دوباره اجرا کنید."
+    if ! $GIT_TIMEOUT git clone "$REPO_URL" "$REPO_DIR"; then
+      warn "git clone ناموفق بود یا طول کشید؛ دریافت خودکار tarball از GitHub (اول عادی، سپس IPv4) ..."
+      REPO_TARBALL_URL="${REPO_URL%.git}/archive/refs/heads/main.tar.gz"
+      _TGZ="$(mktemp)"
+      if curl -fsSL --connect-timeout 15 --retry 3 -o "$_TGZ" "$REPO_TARBALL_URL" || curl -4 -fsSL --connect-timeout 15 --retry 3 -o "$_TGZ" "$REPO_TARBALL_URL"; then
+        mkdir -p "$REPO_DIR"
+        tar -xzf "$_TGZ" -C "$REPO_DIR" --strip-components=1 || { rm -f "$_TGZ"; die "بازکردن tarball دانلودشده ناموفق بود."; }
+      else
+        rm -f "$_TGZ"
+        die "دریافت پروژه از GitHub ناموفق بود؛ اتصال اینترنت و DNS را بررسی کنید و دوباره اجرا کنید."
+      fi
+      rm -f "$_TGZ"
+    fi
   fi
 fi
 case "$REPO_DIR" in /*) ;; *) REPO_DIR="$PWD/$REPO_DIR";; esac

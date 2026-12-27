@@ -3,6 +3,10 @@
 قرارداد نسخه: MAJOR.MINOR.PATCH — هر آپدیت قابلیت‌دار MINOR و هر فیکس کوچک PATCH بالا می‌رود.
 نسخه جاری در `app/version.py` تعریف می‌شود.
 
+## 1.3.80
+
+- **حذف همه شرط‌های دستی نصب و خودکارسازی کامل:** اگر `/etc/resolv.conf` هیچ nameserver نداشت (کانتینر MikroTik)، DNS عمومی (8.8.8.8 و 1.1.1.1) حالا خودکار در bootstrap هر چهار روش README و داخل `install.sh` قبل از apt/clone/download اضافه می‌شود؛ اگر `git clone` گیر کند یا خطا بدهد، دانلود tarball از GitHub (اول مسیر عادی، سپس IPv4) خودکار امتحان و استخراج می‌شود — هم در دستورهای README و هم داخل `install.sh`؛ و sudo/root هم خودکار تشخیص داده می‌شود (root بدون sudo، غیر root با sudo). در نتیجه یادداشت‌های راهنمای دستی روش ۱ و ۲ (درست‌کردن DNS دستی، چک‌کردن resolv.conf، گیرکردن clone/download و -v گرفتن از curl) از README حذف شدند و نصب در همه روش‌ها و روی IPv4/IPv6/کانتینر MikroTik کامل خودکار است.
+
 ## 1.3.79
 
 - **نصب خودکار پیشنیازها در همه روش‌های نصب:** اگر git/curl/ca-certificates (و python3/python3-venv/python3-pip و openssh-server) روی سرور نباشند، به‌جای دستور دستی حالا خودکار با apt نصب می‌شوند — فقط نصب‌نبوده‌ها، با همان منطق اول مسیر عادی apt و در صورت خطا IPv4، و اگر همه از قبل حاضر باشند apt اصلاً اجرا نمی‌شود تا روی شبکه خراب گیر نکند. این کار هم داخل `install.sh` قبل از clone/pull انجام می‌شود (هم روش با Clone و هم بدون Clone با curl) و هم در README اول هر چهار روش (کلون، دانلود مستقیم، Docker و دستی) به‌صورت bootstrap آمده است؛ در روش Docker خودِ Docker و docker compose روی هاست و git داخل ایمیج هنگام build هم خودکار نصب می‌شوند.
