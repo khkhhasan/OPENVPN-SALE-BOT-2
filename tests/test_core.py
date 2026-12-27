@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.74")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.75")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.74" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.75" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.74" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.75" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2597,13 +2597,13 @@ check("install.sh: .env تعاملی/پایدار و کلید Fernet خودکا�
           "chmod 600"))
       and '[ -f "$ENV_FILE" ] || cp' in _inst_src)
 check("install.sh در حین نصب فقط توکن و آیدی مدیر اصلی را می‌پرسد (سرور/کارت از پنل ربات)",
-      'ask_value "توکن ربات تلگرام از @BotFather: "' in _inst_src
-      and 'ask_value "آیدی عددی مدیر اصلی در تلگرام' in _inst_src
+      'ask_value "Telegram bot token from @BotFather: "' in _inst_src
+      and 'ask_value "Super admin Telegram numeric ID (comma-separated): "' in _inst_src
       and "شماره کارت بانکی (اختیاری" not in _inst_src
       and "نام صاحب کارت (اختیاری" not in _inst_src
       and "آی‌پی/هاست MikroTik پیش‌فرض" not in _inst_src
       and "رمز MikroTik: " not in _inst_src
-      and "سرور MikroTik و اطلاعات کارت بعداً از داخل پنل مدیریت" in _inst_src)
+      and "configured later inside the bot admin panel" in _inst_src)
 check("install.sh توکن/آیدی نامعتبر را در حالت تعاملی دوباره می‌پرسد",
       'while ! [[ "$TOKEN_CUR" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; do' in _inst_src
       and 'while ! [[ "$SUPER_CUR" =~ ^[0-9]+(,[0-9]+)*$ ]]; do' in _inst_src)
@@ -4045,7 +4045,7 @@ check("apt اول عادی (IPv6/دوگانه) با تایم‌اوت تلاش �
       "rm -f /etc/apt/apt.conf.d/99vpn-bot-force-ipv4" in _inst_src
       and "timeout 180" in _inst_src and 'Acquire::ForceIPv4 "true"' in _inst_src)
 check("بعد از دریافت توکن و آیدی مدیر، تأیید نمایشی چاپ می‌شود",
-      "توکن ربات دریافت شد" in _inst_src and "آیدی مدیر اصلی:" in _inst_src)
+      "Bot token received" in _inst_src and "Super admin ID:" in _inst_src)
 
 
 print("== نصب روی IPv6 و IPv4 هر دو (نسخه 1.3.73) ==")
@@ -4065,6 +4065,14 @@ check("Dockerfile هم اول apt عادی (IPv6/دوگانه) و در صورت 
       and "99vpn-bot-force-ipv4" in _dockerfile_src)
 check("git clone/pull داخل install.sh تایم‌اوت دارد تا روی شبکه خراب بی‌نهایت هنگ نکند",
       "GIT_TIMEOUT" in _inst_src and "timeout 600" in _inst_src)
+
+
+print("== سوال‌های نصب به انگلیسی (نسخه 1.3.75) ==")
+check("سوال‌های نصب (توکن و آیدی مدیر) انگلیسی‌اند تا در ترمینال‌های ساده خوانا باشند",
+      'ask_value "Telegram bot token from @BotFather: "' in _inst_src
+      and 'ask_value "Super admin Telegram numeric ID (comma-separated): "' in _inst_src
+      and "Invalid bot token format" in _inst_src
+      and "Invalid admin ID format" in _inst_src)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

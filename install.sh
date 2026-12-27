@@ -195,21 +195,21 @@ DB_CUR="${DATABASE_URL:-$(get_env_value DATABASE_URL)}"
 KEY_CUR="${ENCRYPTION_KEY:-$(get_env_value ENCRYPTION_KEY)}"
 case "$KEY_CUR" in change_me*|"") KEY_CUR="";; esac
 
-log "توکن ربات و آیدی مدیر اصلی را همینجا وارد کنید؛ لازم نیست فایل .env را دستی ویرایش کنید. سرور MikroTik و اطلاعات کارت بعداً از داخل پنل مدیریت خود ربات اضافه می‌شود."
+log "Enter only the bot token and the super-admin Telegram ID below. The MikroTik server and card details are configured later inside the bot admin panel; no manual .env editing is needed."
 while ! [[ "$TOKEN_CUR" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; do
   [ "$HAVE_TTY" -eq 1 ] || break
-  [ -z "$TOKEN_CUR" ] || warn "فرمت توکن تلگرام درست نیست (باید مثل 123456:ABC... باشد)؛ دوباره وارد کنید:"
+  [ -z "$TOKEN_CUR" ] || warn "Invalid bot token format (should look like 123456:ABC...); please enter again:"
   TOKEN_CUR=""
-  ask_value "توکن ربات تلگرام از @BotFather: " "$TOKEN_CUR" 1; TOKEN_CUR="$VALUE"
+  ask_value "Telegram bot token from @BotFather: " "$TOKEN_CUR" 1; TOKEN_CUR="$VALUE"
 done
+log "✅ Bot token received."
 while ! [[ "$SUPER_CUR" =~ ^[0-9]+(,[0-9]+)*$ ]]; do
-log "✅ توکن ربات دریافت شد."
-log "✅ آیدی مدیر اصلی: $SUPER_CUR"
   [ "$HAVE_TTY" -eq 1 ] || break
-  [ -z "$SUPER_CUR" ] || warn "فرمت آیدی مدیر درست نیست (فقط عدد و کاما)؛ دوباره وارد کنید:"
+  [ -z "$SUPER_CUR" ] || warn "Invalid admin ID format (numbers and commas only); please enter again:"
   SUPER_CUR=""
-  ask_value "آیدی عددی مدیر اصلی در تلگرام (با کاما جدا شود): " "$SUPER_CUR" 0; SUPER_CUR="$VALUE"
+  ask_value "Super admin Telegram numeric ID (comma-separated): " "$SUPER_CUR" 0; SUPER_CUR="$VALUE"
 done
+log "✅ Super admin ID: $SUPER_CUR"
 
 [ -n "$TOKEN_CUR" ] || die "TELEGRAM_BOT_TOKEN خالی است؛ export TELEGRAM_BOT_TOKEN=... بگذارید یا ترمینال تعاملی اجرا کنید."
 [[ "$TOKEN_CUR" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || die "فرمت توکن تلگرام درست نیست (باید مثل 123456:ABC... باشد)."
