@@ -16,7 +16,7 @@
 
 ### نصب یک‌دستوری خودکار — Ubuntu و کانتینر MikroTik (پیشنهاد اصلی)
 
-روی **Ubuntu معمولی (VPS)** یا **Ubuntu داخل کانتینر MikroTik** با اسکریپت `install.sh` نصب می‌شود؛ اسکریپت پیشنیازها (git/python/venv/supervisor/openssh)، ساخت `.venv` و نصب وابستگی‌ها، ساخت/تکمیل `.env` با پرسیدن **فقط توکن ربات و آیدی مدیر اصلی در حین نصب** (بدون نیاز به ویرایش دستی فایل؛ سرور MikroTik و اطلاعات کارت بعداً از داخل پنل مدیریت خود ربات اضافه می‌شوند)، تولید خودکار کلید Fernet، اجرای `init_db` و ثبت اجرای دائم را خودش انجام می‌دهد تا نصاب گیر نکند.
+روی **Ubuntu معمولی (VPS)** یا **Ubuntu داخل کانتینر MikroTik** با اسکریپت `install.sh` نصب می‌شود؛ اسکریپت پیشنیازها (git/python/venv/supervisor/openssh)، ساخت `.venv` و نصب وابستگی‌ها، ساخت/تکمیل `.env` با پرسیدن **فقط توکن ربات و آیدی مدیر اصلی در حین نصب** (بدون نیاز به ویرایش دستی فایل؛ سرور MikroTik و اطلاعات کارت بعداً از داخل پنل مدیریت خود ربات اضافه می‌شوند)، تولید خودکار کلید Fernet، اجرای `init_db` و ثبت اجرای دائم را خودش انجام می‌دهد تا نصاب گیر نکند. پیشنیازها در هر چهار روش نصب (کلون، دانلود مستقیم، Docker و دستی) به‌صورت خودکار و فقط در صورت نبودن نصب می‌شوند.
 
 دو روش مستقل وجود دارد؛ فقط یکی را اجرا کنید:
 
@@ -25,22 +25,26 @@
 مناسب وقتی می‌خواهید پوشه پروژه روی سرور باشد و بعداً با `git pull` آپدیتش کنید:
 
 ```bash
+# پیشنیازها خودکار (فقط اگر نصب نباشند): git / curl / ca-certificates
+SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"; { command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && dpkg -s ca-certificates >/dev/null 2>&1; } || { timeout 180 $SUDO apt-get update || { echo 'Acquire::ForceIPv4 "true";' | $SUDO tee /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 >/dev/null && timeout 180 $SUDO apt-get update; }; $SUDO apt-get install -y git curl ca-certificates; }
 git clone https://github.com/khkhhasan/OPENVPN-SALE-BOT-2.git
 cd OPENVPN-SALE-BOT-2
 sudo ./install.sh
 ```
 
-> اگر `git` روی سرور نیست اول نصبش کنید: `apt-get install -y git curl ca-certificates`. خودِ `git clone` و apt داخل `install.sh` روی IPv4 و IPv6 هر دو کار می‌کنند (اول مسیر عادی، در صورت خطا IPv4)؛ روی کانتینر MikroTik اگر clone گیر کرد، DNS را طبق نکته روش ۲ درست کنید یا از روش ۲ استفاده کنید.
+> پیشنیازها در همه روش‌های نصب خودکار بررسی و فقط نصب‌نبوده‌ها با apt نصب می‌شوند (داخل `install.sh` هم همین کار قبل از clone/pull انجام می‌شود) و apt روی IPv4 و IPv6 هر دو کار می‌کند (اول مسیر عادی، در صورت خطا IPv4)؛ روی کانتینر MikroTik اگر clone گیر کرد، DNS را طبق نکته روش ۲ درست کنید یا از روش ۲ استفاده کنید. داخل کانتینر که `root` هستید به‌جای `sudo ./install.sh` فقط `./install.sh` بزنید.
 
 #### روش ۲) نصب بدون Clone (دانلود مستقیم اسکریپت)
 
 مناسب نصب سریع بدون clone دستی؛ خود اسکریپت پروژه را در مسیر پیش‌فرض `/root/OPENVPN-SALE-BOT-2` دریافت می‌کند (با متغیر `VPN_BOT_DIR` قابل تغییر است):
 
 ```bash
+# پیشنیازها خودکار (فقط اگر نصب نباشند): git / curl / ca-certificates
+SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"; { command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && dpkg -s ca-certificates >/dev/null 2>&1; } || { timeout 180 $SUDO apt-get update || { echo 'Acquire::ForceIPv4 "true";' | $SUDO tee /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 >/dev/null && timeout 180 $SUDO apt-get update; }; $SUDO apt-get install -y git curl ca-certificates; }
 curl -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/install.sh || curl -4 -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh https://raw.githubusercontent.com/khkhhasan/OPENVPN-SALE-BOT-2/main/install.sh && bash /tmp/install.sh
 ```
 
-> **نکته IPv4/IPv6 و کانتینر MikroTik:** دستور اول مسیر معمولی (IPv6/دوگانه) را با تایم‌اوت امتحان می‌کند و اگر نشد خودکار با IPv4 (`-4`) دانلود می‌کند؛ روی سرور IPv6-only و VPS معمولی و کانتینر MikroTik هر سه کار می‌کند. داخل کانتینر که با کاربر `root` هستید `bash` کافی است (نیازی به `sudo` نیست) و روی VPS معمولی به‌جای `bash` بگذارید `sudo bash`. اگر دانلود گیر کرد، اول `cat /etc/resolv.conf` را چک کنید؛ اگر `nameserver` نداشت این را اضافه کنید: `echo 'nameserver 8.8.8.8' >> /etc/resolv.conf` و دوباره تلاش کنید. برای دیدن دقیق مرحله‌ای که گیر می‌کند، به curl سوئیچ `-v` اضافه کنید.
+> **نکته IPv4/IPv6 و کانتینر MikroTik:** خط اول (bootstrap) پیشنیازهای نصب‌نبوده (git/curl/ca-certificates) را خودکار با apt نصب می‌کند و همان apt هم اول مسیر عادی (IPv6/دوگانه) با تایم‌اوت و در صورت خطا IPv4 را امتحان می‌کند؛ دستور دانلود هم همین‌طور اول مسیر معمولی و اگر نشد خودکار با IPv4 (`-4`) دانلود می‌کند، پس روی سرور IPv6-only و VPS معمولی و کانتینر MikroTik هر سه کار می‌کند. داخل کانتینر که با کاربر `root` هستید `bash` کافی است (نیازی به `sudo` نیست) و روی VPS معمولی به‌جای `bash` بگذارید `sudo bash`. اگر دانلود گیر کرد، اول `cat /etc/resolv.conf` را چک کنید؛ اگر `nameserver` نداشت این را اضافه کنید: `echo 'nameserver 8.8.8.8' >> /etc/resolv.conf` و دوباره تلاش کنید. برای دیدن دقیق مرحله‌ای که گیر می‌کند، به curl سوئیچ `-v` اضافه کنید.
 
 #### هر دو روش چه کار می‌کنند؟
 
@@ -50,6 +54,16 @@ curl -fsSL --connect-timeout 15 --retry 3 -o /tmp/install.sh https://raw.githubu
 - اجرای دوباره اسکریپت روی نصب موجود، `.env` و دیتابیس فعلی را بازنویسی نمی‌کند و برای آپدیت هم قابل استفاده است.
 
 ### روش الف) Docker Compose
+
+پیشنیازهای روی هاست (و خودِ Docker) خودکار بررسی می‌شوند؛ فقط نصب‌نبوده‌ها با apt نصب می‌شوند:
+```bash
+# git / curl / ca-certificates + Docker + docker compose
+SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"; { command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && dpkg -s ca-certificates >/dev/null 2>&1; } || { timeout 180 $SUDO apt-get update || { echo 'Acquire::ForceIPv4 "true";' | $SUDO tee /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 >/dev/null && timeout 180 $SUDO apt-get update; }; $SUDO apt-get install -y git curl ca-certificates; }
+command -v docker >/dev/null 2>&1 || { timeout 180 $SUDO apt-get update || { echo 'Acquire::ForceIPv4 "true";' | $SUDO tee /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 >/dev/null && timeout 180 $SUDO apt-get update; }; $SUDO apt-get install -y docker.io; $SUDO systemctl enable --now docker 2>/dev/null || true; }
+docker compose version >/dev/null 2>&1 || $SUDO apt-get install -y docker-compose-v2 || $SUDO apt-get install -y docker-compose
+git clone https://github.com/khkhhasan/OPENVPN-SALE-BOT-2.git || true
+cd OPENVPN-SALE-BOT-2
+```
 ```bash
 cp .env.example .env
 # مقادیر .env را پر کنید؛ به‌خصوص:
@@ -60,9 +74,17 @@ docker compose up -d --build
 docker compose logs -f bot
 ```
 
-> بیلد ایمیج داخل `Dockerfile` هم مثل `install.sh` اول apt عادی (IPv6/دوگانه) را امتحان می‌کند و در صورت خطا با اجبار IPv4 ادامه می‌دهد؛ دریافت ایمیج‌ها (`postgres`) توسط Docker روی شبکه هاست انجام می‌شود و روی IPv4/IPv6 هر دو کار می‌کند.
+> بیلد ایمیج داخل `Dockerfile` هم مثل `install.sh` اول apt عادی (IPv6/دوگانه) را امتحان می‌کند و در صورت خطا با اجبار IPv4 ادامه می‌دهد؛ دریافت ایمیج‌ها (`postgres`) توسط Docker روی شبکه هاست انجام می‌شود و روی IPv4/IPv6 هر دو کار می‌کند. پیشنیازهای داخل ایمیج (git/curl/ca-certificates و بقیه) هم هنگام build خودکار با apt نصب می‌شوند.
 
 ### روش ب) .بدون Docker روی Ubuntu
+
+پیشنیازها خودکار بررسی و فقط نصب‌نبوده‌ها با apt نصب می‌شوند:
+```bash
+# git / curl / ca-certificates + python3 / python3-venv
+SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"; { command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && dpkg -s ca-certificates >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && dpkg -s python3-venv >/dev/null 2>&1; } || { timeout 180 $SUDO apt-get update || { echo 'Acquire::ForceIPv4 "true";' | $SUDO tee /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 >/dev/null && timeout 180 $SUDO apt-get update; }; $SUDO apt-get install -y git curl ca-certificates python3 python3-venv; }
+git clone https://github.com/khkhhasan/OPENVPN-SALE-BOT-2.git || true
+cd OPENVPN-SALE-BOT-2
+```
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt

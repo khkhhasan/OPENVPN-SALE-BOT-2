@@ -91,16 +91,30 @@ command -v apt-get >/dev/null 2>&1 || die "apt-get یافت نشد؛ این نص
 # اجبار و دوباره تلاش می‌شود. کانفیگ اجبار IPv4 نصب‌های قبلی هم اول پاک می‌شود تا
 # روی سیستم IPv6-only مانع وصل‌شدن apt نشود.
 rm -f /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 2>/dev/null || true
-log "نصب/به‌روزرسانی پیشنیازهای سیستمی (git, python, venv, pip) ..."
-APT_TIMEOUT=""
-command -v timeout >/dev/null 2>&1 && APT_TIMEOUT="timeout 180"
-if ! $APT_TIMEOUT apt-get update -qq >>/tmp/vpn-bot-apt.log 2>&1; then
-  warn "apt update در حالت عادی ناموفق بود یا طول کشید؛ تلاش دوباره با اجبار IPv4 ..."
-  printf 'Acquire::ForceIPv4 "true";\n' >/etc/apt/apt.conf.d/99vpn-bot-force-ipv4 2>/dev/null || true
-  $APT_TIMEOUT apt-get update -qq >>/tmp/vpn-bot-apt.log 2>&1 || { cat /tmp/vpn-bot-apt.log >&2; die "apt-get update ناموفق بود؛ اتصال اینترنت و منابع apt را بررسی کنید (لاگ: /tmp/vpn-bot-apt.log)."; }
+# پیشنیازها فقط اگر نصب نباشند خودکار با apt نصب می‌شوند (در همه مسیرهای نصب، قبل از clone/pull و venv)؛
+# اگر همه از قبل حاضر باشند apt اصلاً اجرا نمی‌شود تا روی شبکه خراب بی‌جهت گیر نکند.
+MISSING_PKGS=""
+command -v git >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS git"
+command -v curl >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS curl"
+dpkg -s ca-certificates >/dev/null 2>&1 && [ -f /etc/ssl/certs/ca-certificates.crt ] || MISSING_PKGS="$MISSING_PKGS ca-certificates"
+command -v python3 >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS python3"
+dpkg -s python3-venv >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS python3-venv"
+dpkg -s python3-pip >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS python3-pip"
+if [ -n "$MISSING_PKGS" ]; then
+  log "نصب خودکار پیشنیازهای نصب‌نبوده ($MISSING_PKGS) ..."
+  APT_TIMEOUT=""
+  command -v timeout >/dev/null 2>&1 && APT_TIMEOUT="timeout 180"
+  if ! $APT_TIMEOUT apt-get update -qq >>/tmp/vpn-bot-apt.log 2>&1; then
+    warn "apt update در حالت عادی ناموفق بود یا طول کشید؛ تلاش دوباره با اجبار IPv4 ..."
+    printf 'Acquire::ForceIPv4 "true";\n' >/etc/apt/apt.conf.d/99vpn-bot-force-ipv4 2>/dev/null || true
+    $APT_TIMEOUT apt-get update -qq >>/tmp/vpn-bot-apt.log 2>&1 || { cat /tmp/vpn-bot-apt.log >&2; die "apt-get update ناموفق بود؛ اتصال اینترنت و منابع apt را بررسی کنید (لاگ: /tmp/vpn-bot-apt.log)."; }
+  fi
+  # shellcheck disable=SC2086 -- $MISSING_PKGS عمداً چند کلمه‌ای است
+  apt-get install -y -qq --no-install-recommends $MISSING_PKGS >>/tmp/vpn-bot-apt.log 2>&1 \
+    || { cat /tmp/vpn-bot-apt.log >&2; die "نصب پیشنیازهای apt ناموفق بود؛ لاگ: /tmp/vpn-bot-apt.log"; }
+else
+  log "همه پیشنیازهای سیستمی (git, curl, ca-certificates, python3, python3-venv, python3-pip) از قبل نصب‌اند؛ apt اجرا نمی‌شود."
 fi
-apt-get install -y -qq --no-install-recommends git curl ca-certificates python3 python3-venv python3-pip >>/tmp/vpn-bot-apt.log 2>&1 \
-  || { cat /tmp/vpn-bot-apt.log >&2; die "نصب پیشنیازهای apt ناموفق بود؛ لاگ: /tmp/vpn-bot-apt.log"; }
 # supervisor و openssh-server اختیاری‌اند: نبودشان نصب را متوقف نمی‌کند
 if ! command -v supervisord >/dev/null 2>&1; then
   apt-get install -y -qq supervisor >>/tmp/vpn-bot-apt.log 2>&1 || {
@@ -110,7 +124,7 @@ if ! command -v supervisord >/dev/null 2>&1; then
     apt-get install -y -qq supervisor >>/tmp/vpn-bot-apt.log 2>&1 || warn "supervisor نصب نشد؛ روی این سیستم باید systemd موجود باشد."
   }
 fi
-apt-get install -y -qq openssh-server >>/tmp/vpn-bot-apt.log 2>&1 || warn "openssh-server نصب نشد (اختیاری؛ برای SSH جداگانه نصب کنید)."
+dpkg -s openssh-server >/dev/null 2>&1 || apt-get install -y -qq openssh-server >>/tmp/vpn-bot-apt.log 2>&1 || warn "openssh-server نصب نشد (اختیاری؛ برای SSH جداگانه نصب کنید)."
 
 # ---------- انتخاب پایتون (>=3.11 ترجیح، >=3.10 با هشدار) ----------
 py_minor() { "$1" -c 'import sys; print(sys.version_info.minor)' 2>/dev/null || echo 99; }

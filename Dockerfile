@@ -9,7 +9,7 @@ WORKDIR /app
 # اول apt عادی (IPv6/دوگانه) با تایم‌اوت؛ اگر روی IPv6ِ بدون روت گیر کرد، اجبار IPv4 و تلاش دوباره
 RUN (timeout 180 apt-get update || (echo 'Acquire::ForceIPv4 "true";' > /etc/apt/apt.conf.d/99vpn-bot-force-ipv4 && timeout 180 apt-get update)) \
     && apt-get install -y --no-install-recommends \
-    gcc libpq-dev curl ca-certificates \
+    gcc libpq-dev git curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .

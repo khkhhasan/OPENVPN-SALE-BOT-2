@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.78")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.79")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.78" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.79" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.78" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.79" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4164,6 +4164,32 @@ _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), "adm:
 check("کاربر عادی به بخش متن‌های ربات دسترسی ندارد",
       "adm:textedit:welcome" not in _markup_cbs(
           _q.edit_message_text.call_args.kwargs["reply_markup"]))
+
+
+print("== نصب خودکار پیشنیازها در همه روش‌های نصب (نسخه 1.3.79) ==")
+check("install.sh پیشنیازهای نصب‌نبوده (git/curl/ca-certificates/python) را خودکار با apt نصب می‌کند و اگر حاضر باشند apt اجرا نمی‌شود",
+      'MISSING_PKGS=""' in _inst_src
+      and 'command -v git >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS git"' in _inst_src
+      and 'command -v curl >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS curl"' in _inst_src
+      and "dpkg -s ca-certificates" in _inst_src
+      and "dpkg -s python3-venv" in _inst_src
+      and "--no-install-recommends $MISSING_PKGS" in _inst_src
+      and "همه پیشنیازهای سیستمی" in _inst_src)
+check("بررسی و نصب پیشنیازها در install.sh قبل از git clone/pull انجام می‌شود",
+      _inst_src.index('MISSING_PKGS=""') < _inst_src.index('git clone "$REPO_URL"')
+      and _inst_src.index('MISSING_PKGS=""') < _inst_src.index('git -C "$REPO_DIR" pull'))
+check("openssh-server هم در install.sh فقط اگر نصب نباشد نصب می‌شود",
+      "dpkg -s openssh-server >/dev/null 2>&1 || apt-get install -y -qq openssh-server" in _inst_src)
+check("README: بوت‌استرپ خودکار پیشنیازها در هر چهار روش نصب هست (بدون apt دستی)",
+      _readme_src.count("apt-get install -y git curl ca-certificates") >= 4
+      and _readme_src.count("command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1") >= 4
+      and "command -v docker >/dev/null 2>&1 ||" in _readme_src
+      and "apt-get install -y git curl ca-certificates python3 python3-venv" in _readme_src
+      and "روی سرور نیست اول نصبش کنید" not in _readme_src)
+with open(os.path.join(os.path.dirname(__file__), "..", "Dockerfile"), encoding="utf-8") as _f:
+    _dockerfile_src79 = _f.read()
+check("Dockerfile: git هم داخل ایمیج موقع build خودکار با apt نصب می‌شود",
+      "gcc libpq-dev git curl ca-certificates" in _dockerfile_src79)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
