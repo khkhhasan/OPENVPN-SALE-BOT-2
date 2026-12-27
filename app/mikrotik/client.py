@@ -1,4 +1,4 @@
-"""کلاینت ارتباط امن با MikroTik RouterOS از طریق API-SSL (پورت ۸۷۲۹).
+"""کلاینت ارتباط با MikroTik RouterOS از طریق API معمولی (8728) یا API-SSL (8729) بر اساس تنظیمات هر سرور.
 
 با librouteros 3.4.x: رمزنگاری (API-SSL) با ساختن یک ssl.SSLContext و پاس‌دادن
 آن به‌عنوان ssl_wrapper به connect() فعال می‌شود (پارامتر ssl/ssl_verify وجود ندارد).
@@ -42,7 +42,7 @@ def _ssl_context(use_ssl: bool):
 
 @contextmanager
 def get_api(server_id: int):
-    """یک کانکشن امن به میکروتیک باز می‌کند (API-SSL)."""
+    """یک کانکشن به میکروتیک باز می‌کند (API یا API-SSL بر اساس use_ssl سرور)."""
     srv = _server_row(server_id)
     api = None
     try:

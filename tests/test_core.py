@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.81")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.82")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.81" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.82" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.81" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.82" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4261,6 +4261,23 @@ check("دستورهای دستی قدیمی پرکردن .env و venv از READM
       and "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())" not in _readme_src
       and "source .venv/bin/activate" not in _readme_src
       and "python3 -m venv" not in _manual_sec81)
+
+
+print("== راست‌چین و اصلاح بخش بستر اجرا (API و API-SSL) (نسخه 1.3.82) ==")
+check("بخش بستر اجرا راست‌چین است (div با dir=rtl دور تیتر تا انتهای بخش)",
+      '<div dir="rtl" align="right">' in _readme_src
+      and _readme_src.index('<div dir="rtl"') < _readme_src.index('### بستر اجرا')
+      < _readme_src.index('### ثبت سرور MikroTik')
+      and _readme_src.index('</div>', _readme_src.index('<div dir="rtl"'))
+      < _readme_src.index('### ثبت سرور MikroTik'))
+check("عبارت نادرست «فقط با API-SSL» حذف و هر دو API معمولی و API-SSL توضیح داده شده‌اند",
+      "فقط با API-SSL" not in _readme_src
+      and "API معمولی (پورت 8728)" in _readme_src
+      and "API-SSL (پورت 8729)" in _readme_src
+      and "فقط روی شبکه خصوصی" in _readme_src)
+check("دامنه به‌جای آی‌پی برای هاست سرور و اتصال SSL هر دو در README آمده‌اند",
+      "دامنه هر دو قبول‌اند" in _readme_src
+      and "اتصال API-SSL هم کار می‌کند" in _readme_src)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
