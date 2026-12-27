@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.66")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.67")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.66" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.67" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.66" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.67" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3890,6 +3890,41 @@ with SessionLocal() as db:
         db.delete(_clean66u)
     db.commit()
 admin_service.delete_product(_prod66.id)
+
+
+print("== دکمه آموزش نباید متن توضیح باشد (نسخه 1.3.67) ==")
+_tut67a = admin_service.create_tutorial(
+    "linux", "این خط اول توضیح طولانی آموزش اتصال لینوکس است",
+    "این خط اول توضیح طولانی آموزش اتصال لینوکس است\nخط دوم بدنه آموزش لینوکس",
+    media_type="text")
+_tut67b = admin_service.create_tutorial(
+    "linux", "توضیح دوم آموزش لینوکس برای اتصال",
+    "توضیح دوم آموزش لینوکس برای اتصال\nبدنه دوم", media_type="text")
+_upd, _q = _fake_cb("tut:linux", tg=1002)
+_asyncio.run(_usr_h._show_tutorials_list(_upd, "linux"))
+_markup67 = _q.edit_message_text.call_args.kwargs["reply_markup"]
+_btns67 = [b.text for _row in _markup67.inline_keyboard for b in _row
+           if b.callback_data and b.callback_data.startswith("tutshow:")]
+_cbs67 = [b.callback_data for _row in _markup67.inline_keyboard for b in _row
+          if b.callback_data]
+check("روی دکمه‌های آموزش متن توضیح نمی‌آید؛ فقط برچسب کوتاه «مشاهده آموزش» (شماره‌دار)",
+      _btns67 == ["🎬 مشاهده آموزش 1", "🎬 مشاهده آموزش 2"]
+      and f"tutshow:{_tut67a.id}" in _cbs67 and f"tutshow:{_tut67b.id}" in _cbs67
+      and not any("توضیح" in _b for _b in _btns67))
+admin_service.delete_tutorial(_tut67b.id)
+_upd, _q = _fake_cb("tut:linux", tg=1002)
+_asyncio.run(_usr_h._show_tutorials_list(_upd, "linux"))
+_markup67s = _q.edit_message_text.call_args.kwargs["reply_markup"]
+_btns67s = [b.text for _row in _markup67s.inline_keyboard for b in _row
+            if b.callback_data and b.callback_data.startswith("tutshow:")]
+check("با یک آموزش برای سیستم‌عامل، دکمه فقط «🎬 مشاهده آموزش» است",
+      _btns67s == ["🎬 مشاهده آموزش"])
+_upd, _q = _fake_cb(f"tutshow:{_tut67a.id}", tg=1002)
+_asyncio.run(_usr_h._show_tutorial(_upd, _NS(user_data={}, bot=_AMock()), _tut67a.id))
+check("بعد از لمس دکمه، توضیح کامل آموزش نمایش داده می‌شود",
+      str(_q.edit_message_text.call_args.args[0]).startswith(
+          "این خط اول توضیح طولانی آموزش اتصال لینوکس است"))
+admin_service.delete_tutorial(_tut67a.id)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

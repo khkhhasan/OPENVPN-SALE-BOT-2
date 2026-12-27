@@ -537,7 +537,14 @@ async def _show_tutorials_list(update: Update, os_type: str):
         await safe_edit(update.callback_query, "📘 آموزشی برای این سیستم‌عامل ثبت نشده است.",
                         reply_markup=back_only("tutorials"))
         return
-    items = [(f"• {t['title']}", f"tutshow:{t['id']}") for t in tuts]
+    # متن دکمه هیچ‌وقت «توضیح» آموزش نیست؛ فقط برچسب کوتاه «مشاهده آموزش» است و
+    # متن کامل آموزش بعد از لمس دکمه زیر ویدئو نمایش داده می‌شود. اگر برای این
+    # سیستم‌عامل چند آموزش باشد، دکمه‌ها شماره‌دار می‌شوند.
+    if len(tuts) == 1:
+        items = [("🎬 مشاهده آموزش", f"tutshow:{tuts[0]['id']}")]
+    else:
+        items = [(f"🎬 مشاهده آموزش {_i + 1}", f"tutshow:{t['id']}")
+                 for _i, t in enumerate(tuts)]
     # عنوانِ مرحله ورودِ آموزش (مثل «آموزش‌های اندروید») نمایش داده نمی‌شود؛
     # بعد از انتخاب سیستم‌عامل مستقیم فهرست آموزش‌ها می‌آید.
     await safe_edit(update.callback_query, "📘",

@@ -3031,7 +3031,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _body = buf.get("text", "") or ""
         _title = buf.get("title") or ""
         if not _title:
-            # مرحله عنوان حذف شده است؛ عنوانِ دکمه‌های فهرست از خط اول متن آموزش ساخته می‌شود
+            # مرحله عنوان حذف شده است؛ عنوانِ ذخیره‌شده برای شناسایی آموزش در پنل
+            # مدیریت از خط اول متن ساخته می‌شود (روی دکمه کاربر هیچ‌وقت توضیح نمی‌آید)
             _lines = [_ln.strip() for _ln in _body.splitlines() if _ln.strip()]
             _title = (_lines[0][:80] if _lines else "آموزش")
         admin_service.create_tutorial(
