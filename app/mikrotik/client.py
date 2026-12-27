@@ -1,4 +1,5 @@
 """کلاینت ارتباط با MikroTik RouterOS از طریق API معمولی (8728) یا API-SSL (8729) بر اساس تنظیمات هر سرور.
+اگر حالت انتخاب‌شده در دسترس نباشد، حالت دیگر هم خودکار امتحان می‌شود.
 
 با librouteros 3.4.x: رمزنگاری (API-SSL) با ساختن یک ssl.SSLContext و پاس‌دادن
 آن به‌عنوان ssl_wrapper به connect() فعال می‌شود (پارامتر ssl/ssl_verify وجود ندارد).
@@ -40,29 +41,47 @@ def _ssl_context(use_ssl: bool):
     return ctx
 
 
+def _open_connection(srv: MikroTikServer, use_ssl: bool):
+    """یک کانکشن با حالت مشخص (API-SSL یا API معمولی) باز می‌کند؛ خطا را بالا می‌دهد."""
+    return connect(
+        host=srv.host,
+        port=srv.api_ssl_port if use_ssl else srv.api_port,
+        username=srv.username,
+        password=decrypt(srv.password_encrypted),
+        login_method=plain,  # روی کانال SSL امن است؛ بدون SSL فقط در شبکه خصوصی
+        ssl_wrapper=_ssl_context(use_ssl),
+    )
+
+
 @contextmanager
 def get_api(server_id: int):
-    """یک کانکشن به میکروتیک باز می‌کند (API یا API-SSL بر اساس use_ssl سرور)."""
+    """کانکشن به MikroTik؛ اول حالت انتخاب‌شده سرور (use_ssl) و اگر در دسترس نبود حالت دیگر.
+
+    یعنی با هر کدام از api/api-ssl که روی MikroTik روشن باشد کار می‌کند (با آی‌پی یا
+    دامنه) و use_ssl فقط ترتیب تلاش است، نه الزام.
+    """
     srv = _server_row(server_id)
+    modes = (True, False) if srv.use_ssl else (False, True)
     api = None
+    last_err = None
+    for mode in modes:
+        try:
+            api = _open_connection(srv, mode)
+            break
+        except (LibRouterosError, OSError) as e:
+            last_err = e
+            api = None
+    if api is None:
+        raise MikroTikClientError(f"خطا در اتصال به {srv.name}: {last_err}")
     try:
-        api = connect(
-            host=srv.host,
-            port=srv.effective_port,  # API-SSL یا API بر اساس تنظیمات سرور
-            username=srv.username,
-            password=decrypt(srv.password_encrypted),
-            login_method=plain,  # روی کانال SSL امن است؛ بدون SSL فقط در شبکه خصوصی
-            ssl_wrapper=_ssl_context(srv.use_ssl),
-        )
         yield api
     except (LibRouterosError, OSError) as e:
         raise MikroTikClientError(f"خطا در اتصال به {srv.name}: {e}") from e
     finally:
-        if api is not None:
-            try:
-                api.close()
-            except Exception:  # noqa: BLE001
-                pass
+        try:
+            api.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def test_connection(server_id: int) -> bool:

@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.82")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.83")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.82" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.83" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.82" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.83" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4278,6 +4278,86 @@ check("عبارت نادرست «فقط با API-SSL» حذف و هر دو API �
 check("دامنه به‌جای آی‌پی برای هاست سرور و اتصال SSL هر دو در README آمده‌اند",
       "دامنه هر دو قبول‌اند" in _readme_src
       and "اتصال API-SSL هم کار می‌کند" in _readme_src)
+
+
+print("== کار خودکار با API و API-SSL (فالبک دوطرفه) (نسخه 1.3.83) ==")
+from app.mikrotik import client as _mt83
+
+
+class _FakeConn83:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+_orig_connect83 = _mt83.connect
+_srv83a = admin_service.create_server({
+    "name": "FALLBACK-SSL", "host": "127.0.0.1", "api_port": 28728,
+    "api_ssl_port": 28729, "use_ssl": True, "username": "admin",
+    "password": "pw83", "location_id": 1})
+_calls83 = []
+
+
+def _fake_ssl_fail83(host, port, username, password, login_method, ssl_wrapper):
+    _calls83.append((port, ssl_wrapper is not None))
+    if ssl_wrapper is not None:
+        raise OSError("ssl port refused")
+    return _FakeConn83()
+
+
+_mt83.connect = _fake_ssl_fail83
+try:
+    with _mt83.get_api(_srv83a.id) as _api83:
+        _ok83a = isinstance(_api83, _FakeConn83)
+finally:
+    _mt83.connect = _orig_connect83
+check("اگر API-SSL در دسترس نباشد، اتصال خودکار با API معمولی برقرار می‌شود",
+      _ok83a and _calls83 == [(28729, True), (28728, False)])
+_srv83b = admin_service.create_server({
+    "name": "FALLBACK-PLAIN", "host": "127.0.0.1", "api_port": 28728,
+    "api_ssl_port": 28729, "use_ssl": False, "username": "admin",
+    "password": "pw83", "location_id": 1})
+_calls83 = []
+
+
+def _fake_plain_fail83(host, port, username, password, login_method, ssl_wrapper):
+    _calls83.append((port, ssl_wrapper is not None))
+    if ssl_wrapper is None:
+        raise OSError("plain port refused")
+    return _FakeConn83()
+
+
+_mt83.connect = _fake_plain_fail83
+try:
+    with _mt83.get_api(_srv83b.id) as _api83:
+        _ok83b = isinstance(_api83, _FakeConn83)
+finally:
+    _mt83.connect = _orig_connect83
+check("اگر API معمولی در دسترس نباشد، اتصال خودکار با API-SSL برقرار می‌شود",
+      _ok83b and _calls83 == [(28728, False), (28729, True)])
+
+
+def _fake_all_fail83(host, port, username, password, login_method, ssl_wrapper):
+    raise OSError("no route to host")
+
+
+_mt83.connect = _fake_all_fail83
+_raised83 = False
+try:
+    with _mt83.get_api(_srv83a.id):
+        pass
+except _mt83.MikroTikClientError:
+    _raised83 = True
+finally:
+    _mt83.connect = _orig_connect83
+check("اگر هیچ‌کدام از API/API-SSL در دسترس نباشند خطای اتصال MikroTik داده می‌شود", _raised83)
+admin_service.delete_server(_srv83a.id)
+admin_service.delete_server(_srv83b.id)
+check("README حالت دیگر را هم خودکار امتحان می‌کند و کافی‌بودن یکی از api/api-ssl را می‌گوید",
+      "api/api-ssl روشن باشد" in _readme_src
+      and "API در برابر API-SSL" in _readme_src)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
