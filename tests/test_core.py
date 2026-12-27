@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.91")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.92")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.91" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.92" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.91" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.92" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4621,24 +4621,33 @@ check("دکمه بازکردن پورت: هر دو سرویس با پورت‌ه
 _upd, _q = _fake_cb(f"adm:srv:{_srv86.id}", tg=111)
 _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
                                     f"adm:srv:{_srv86.id}", 111))
-check("صفحه سرور دکمه «بازکردن پورت API و API-SSL» دارد",
-      f"adm:srvopen:{_srv86.id}" in _markup_cbs(
+check("صفحه سرور دکمه‌های بازکردن API و API-SSL را جدا جدا دارد (نه با هم)",
+      f"adm:srvopenplain:{_srv86.id}" in _markup_cbs(
+          _q.edit_message_text.call_args.kwargs["reply_markup"])
+      and f"adm:srvopenssl:{_srv86.id}" in _markup_cbs(
           _q.edit_message_text.call_args.kwargs["reply_markup"]))
-_orig_open86 = _mtc84.enable_api_services
-_mtc84.enable_api_services = lambda _sid: {
-    "api_port": 28728, "api_ssl_port": 28729,
-    "cert_name": "vpn-bot-ssl", "cert_created": False}
+_orig_open86 = _mtc84.enable_api_service
+_seen_open86 = []
+
+
+def _mock_enable_plain86(_sid, _use_ssl):
+    _seen_open86.append(_use_ssl)
+    return {"service": "api", "port": 28728, "api_port": 28728,
+            "api_ssl_port": 28729, "cert_name": None, "cert_created": False}
+
+
+_mtc84.enable_api_service = _mock_enable_plain86
 try:
-    _upd, _q = _fake_cb(f"adm:srvopen:{_srv86.id}", tg=111)
+    _upd, _q = _fake_cb(f"adm:srvopenplain:{_srv86.id}", tg=111)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
-                                        f"adm:srvopen:{_srv86.id}", 111))
+                                        f"adm:srvopenplain:{_srv86.id}", 111))
 finally:
-    _mtc84.enable_api_services = _orig_open86
+    _mtc84.enable_api_service = _orig_open86
 _txt86 = str(_q.edit_message_text.call_args.args[0])
 _cbs86 = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-check("با زدن دکمه بازکردن پورت، فعال‌شدن هر دو پروتکل با پورت‌های ربات اعلام می‌شود",
-      "باز شدند" in _txt86 and "28728" in _txt86 and "28729" in _txt86
-      and f"adm:srvtest:{_srv86.id}" in _cbs86)
+check("با زدن «بازکردن API معمولی» فقط API معمولی با پورت ربات باز اعلام می‌شود",
+      _seen_open86 == [False] and "پورت API معمولی" in _txt86 and "باز شد" in _txt86
+      and "28728" in _txt86 and f"adm:srvtest:{_srv86.id}" in _cbs86)
 _orig_tp86 = _mtc84.test_protocols
 _mtc84.test_protocols = lambda _sid: {
     "host": "vpn.example.com", "name": "OPEN86",
@@ -4650,11 +4659,13 @@ try:
                                         f"adm:srvtest:{_srv86.id}", 111))
 finally:
     _mtc84.test_protocols = _orig_tp86
-check("صفحه نتیجه تست هم دکمه بازکردن پورت دارد",
-      f"adm:srvopen:{_srv86.id}" in _markup_cbs(
+check("صفحه نتیجه تست هم دکمه‌های بازکردن جدا دارد",
+      f"adm:srvopenplain:{_srv86.id}" in _markup_cbs(
+          _q.edit_message_text.call_args.kwargs["reply_markup"])
+      and f"adm:srvopenssl:{_srv86.id}" in _markup_cbs(
           _q.edit_message_text.call_args.kwargs["reply_markup"]))
-check("README دکمه بازکردن پورت را توضیح می‌دهد",
-      "بازکردن پورت API و API-SSL" in _readme_src
+check("README دکمه‌های بازکردن جدا را توضیح می‌دهد",
+      "بازکردن API معمولی" in _readme_src and "بازکردن API-SSL" in _readme_src
       and "پورت هرکدام را از تنظیمات سرور در ربات می‌خواند و ست می‌کند" in _readme_src)
 admin_service.delete_server(_srv86.id)
 
@@ -4849,7 +4860,8 @@ check("صفحه سرور دکمه‌های بستن API و API-SSL دارد و �
       and any(f"adm:srvcloseplain:{_srv91.id}" in _r and f"adm:srvclosessl:{_srv91.id}" in _r
               for _r in _rows91)
       and any(len(_r) == 1 and f"adm:srvcert:{_srv91.id}" in _r for _r in _rows91)
-      and any(len(_r) == 1 and f"adm:srvopen:{_srv91.id}" in _r for _r in _rows91)
+      and any(f"adm:srvopenplain:{_srv91.id}" in _r and f"adm:srvopenssl:{_srv91.id}" in _r
+              for _r in _rows91)
       and _edit_rows91 and all(len(_r) == 2 for _r in _edit_rows91))
 _fake91a = _FakeCloseApi91()
 _res91a = _run_disable91(_fake91a, _srv91.id, True)
@@ -4918,6 +4930,60 @@ _txt91 = str(_q91.edit_message_text.call_args.args[0])
 check("رد شدن امن بستن پورت (پروتکل دیگر خاموش) با دلیلش به مدیر نشان داده می‌شود",
       "انجام نشد" in _txt91 and "خاموش است" in _txt91)
 admin_service.delete_server(_srv91.id)
+
+
+print("== بازکردن جدا جدا هر پروتکل (نسخه 1.3.92) ==")
+_srv92 = admin_service.create_server({
+    "name": "OPEN92", "host": "vpn.example.com", "api_port": 28728,
+    "api_ssl_port": 28729, "use_ssl": True, "username": "admin",
+    "password": "pw92", "location_id": 1})
+_orig_gapi92 = _mtc84.get_api
+_fake92a = _FakeOpenApi86()
+_mtc84.get_api = _fake_get_api86(_fake92a)
+try:
+    _res92a = _mtc84.enable_api_service(_srv92.id, False)
+finally:
+    _mtc84.get_api = _orig_gapi92
+check("«بازکردن API معمولی» فقط api را با پورت ربات باز می‌کند و به api-ssl/گواهی دست نمی‌زند",
+      _res92a["service"] == "api" and _res92a["port"] == 28728
+      and _fake92a.api_svc["disabled"] == "no" and _fake92a.api_svc["port"] == "28728"
+      and _fake92a.ssl_svc["disabled"] == "true" and _fake92a.ssl_svc["port"] == "8729"
+      and not any(_p.startswith("/certificate") for _p, _k in _fake92a.calls)
+      and not any(_p == "/ip/service/set" and str(_k.get(".id")) == "*1"
+                  for _p, _k in _fake92a.calls))
+_fake92b = _FakeOpenApi86()
+_mtc84.get_api = _fake_get_api86(_fake92b)
+try:
+    _res92b = _mtc84.enable_api_service(_srv92.id, True)
+finally:
+    _mtc84.get_api = _orig_gapi92
+check("«بازکردن API-SSL» فقط api-ssl را با گواهی و پورت ربات باز می‌کند و api دست نمی‌خورد",
+      _res92b["service"] == "api-ssl" and _res92b["port"] == 28729
+      and _fake92b.ssl_svc["disabled"] == "no" and _fake92b.ssl_svc["port"] == "28729"
+      and _fake92b.ssl_svc["certificate"] == "vpn-bot-ssl"
+      and _fake92b.api_svc["disabled"] == "true" and _fake92b.api_svc["port"] == "8728")
+_orig_open92 = _mtc84.enable_api_service
+_seen_open92 = []
+
+
+def _mock_enable_ssl92(_sid, _use_ssl):
+    _seen_open92.append(_use_ssl)
+    return {"service": "api-ssl", "port": 28729, "api_port": 28728,
+            "api_ssl_port": 28729, "cert_name": "vpn-bot-ssl", "cert_created": False}
+
+
+_mtc84.enable_api_service = _mock_enable_ssl92
+try:
+    _upd92, _q92 = _fake_cb(f"adm:srvopenssl:{_srv92.id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd92, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:srvopenssl:{_srv92.id}", 111))
+finally:
+    _mtc84.enable_api_service = _orig_open92
+_txt92 = str(_q92.edit_message_text.call_args.args[0])
+check("با زدن «بازکردن API-SSL» فقط همان پورت با گواهی و پورت ربات باز اعلام می‌شود",
+      _seen_open92 == [True] and "پورت API-SSL" in _txt92 and "باز شد" in _txt92
+      and "28729" in _txt92 and "vpn-bot-ssl" in _txt92)
+admin_service.delete_server(_srv92.id)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

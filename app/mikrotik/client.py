@@ -310,14 +310,20 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
             "api_ssl_port": srv.api_ssl_port}
 
 
-def enable_api_services(server_id: int) -> dict:
-    """هر دو سرویس api و api-ssl را روی MikroTik فعال می‌کند و پورت‌ها را از ربات می‌خواند.
+def enable_api_service(server_id: int, use_ssl: bool) -> dict:
+    """فقط یکی از سرویس‌های api/api-ssl را روی MikroTik باز می‌کند و به سرویس دیگر دست نمی‌زند.
 
-    برای api-ssl اول گواهی ساخته/اختصاص داده می‌شود (ensure_api_ssl_certificate) تا
-    سرویس بدون خطا بالا بیاید. خروجی: {"api_port", "api_ssl_port", "cert_name", "cert_created"}
+    پورت از تنظیمات سرور در ربات خوانده می‌شود. برای api-ssl اول گواهی
+    ساخته/اختصاص داده می‌شود (ensure_api_ssl_certificate) تا سرویس بدون خطا بالا بیاید.
+    خروجی: {"service", "port", "api_port", "api_ssl_port", "cert_name", "cert_created"}
     """
     srv = _server_row(server_id)
-    cert_res = ensure_api_ssl_certificate(server_id)
+    if use_ssl:
+        cert_res = ensure_api_ssl_certificate(server_id)
+        return {"service": "api-ssl", "port": srv.api_ssl_port,
+                "api_port": srv.api_port, "api_ssl_port": srv.api_ssl_port,
+                "cert_name": cert_res.get("cert_name"),
+                "cert_created": bool(cert_res.get("created"))}
     with get_api(server_id) as api:
         rows = [r for r in list(api("/ip/service/print"))
                 if str(r.get("name")) == "api"]
@@ -327,9 +333,22 @@ def enable_api_services(server_id: int) -> dict:
         list(api("/ip/service/set",
                  **{".id": svc.get(".id"), "disabled": "no",
                     "port": str(srv.api_port)}))
-    return {"api_port": srv.api_port, "api_ssl_port": srv.api_ssl_port,
-            "cert_name": cert_res.get("cert_name"),
-            "cert_created": bool(cert_res.get("created"))}
+    return {"service": "api", "port": srv.api_port,
+            "api_port": srv.api_port, "api_ssl_port": srv.api_ssl_port,
+            "cert_name": None, "cert_created": False}
+
+
+def enable_api_services(server_id: int) -> dict:
+    """هر دو سرویس api و api-ssl را با enable_api_service جدا جدا باز می‌کند (سازگاری قبلی).
+
+    خروجی: {"api_port", "api_ssl_port", "cert_name", "cert_created"}
+    """
+    ssl_res = enable_api_service(server_id, True)
+    plain_res = enable_api_service(server_id, False)
+    return {"api_port": plain_res["api_port"],
+            "api_ssl_port": ssl_res["api_ssl_port"],
+            "cert_name": ssl_res.get("cert_name"),
+            "cert_created": bool(ssl_res.get("cert_created"))}
 
 
 def _service_disabled(row) -> bool:

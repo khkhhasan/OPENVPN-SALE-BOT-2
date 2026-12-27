@@ -638,7 +638,8 @@ async def _show_server_detail(update: Update, tg_id: int, sid: int):
     rows = [
         [("🧪 تست اتصال", f"adm:srvtest:{s.id}"), ("📥 Import کاربران", f"adm:srvimport:{s.id}")],
         [("🔐 ساخت خودکار گواهی SSL", f"adm:srvcert:{s.id}")],
-        [("🔓 بازکردن پورت API و API-SSL", f"adm:srvopen:{s.id}")],
+        [("🔓 بازکردن API معمولی", f"adm:srvopenplain:{s.id}"),
+         ("🔓 بازکردن API-SSL", f"adm:srvopenssl:{s.id}")],
         [("🔒 بستن API معمولی", f"adm:srvcloseplain:{s.id}"),
          ("🔒 بستن API-SSL", f"adm:srvclosessl:{s.id}")],
         [("📎 آپلود/جایگزینی فایل .ovpn", f"adm:srvovpn:{s.id}")],
@@ -1916,7 +1917,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                + (f"\n\n{_srv_detail_text(s)}" if s else ""))
         await safe_edit(q, msg,
                         reply_markup=menu([[("🔐 ساخت خودکار گواهی SSL", f"adm:srvcert:{sid}")],
-                                           [("🔓 بازکردن پورت API و API-SSL", f"adm:srvopen:{sid}")],
+                                           [("🔓 بازکردن API معمولی", f"adm:srvopenplain:{sid}"),
+                                            ("🔓 بازکردن API-SSL", f"adm:srvopenssl:{sid}")],
                                            [("🔒 بستن API معمولی", f"adm:srvcloseplain:{sid}"),
                                             ("🔒 بستن API-SSL", f"adm:srvclosessl:{sid}")]],
                                           f"adm:srv:{sid}"))
@@ -1945,20 +1947,26 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await safe_edit(q, msg,
                         reply_markup=menu([[("🧪 تست هر دو پروتکل", f"adm:srvtest:{sid}")]],
                                           f"adm:srv:{sid}"))
-    elif route.startswith("srvopen:"):
+    elif route.startswith(("srvopenplain:", "srvopenssl:")):
         sid = int(route.split(":")[1])
         if await _deny(update, tg_id, "servers"):
             return True
         s = admin_service.get_server(sid)
+        _use_ssl = route.startswith("srvopenssl:")
+        _label = "API-SSL" if _use_ssl else "API معمولی"
         try:
-            res = await asyncio.to_thread(mt_client.enable_api_services, sid)
+            res = await asyncio.to_thread(mt_client.enable_api_service, sid, _use_ssl)
         except Exception as e:  # noqa: BLE001 — خطای MikroTik همان‌جا به مدیر نشان داده شود
-            await safe_edit(q, f"⚠️ بازکردن پورت‌ها ناموفق بود:\n{str(e)[:300]}",
+            await safe_edit(q, f"⚠️ بازکردن پورت {_label} ناموفق بود:\n{str(e)[:300]}",
                             reply_markup=back_only(f"adm:srv:{sid}"))
             return True
-        msg = (f"🔓 پورت‌های API سرور {s.name if s else ''} روی MikroTik باز شدند:\n\n"
-               f"🔓 API معمولی: فعال — پورت {res.get('api_port')}\n"
-               f"🔒 API-SSL: فعال — پورت {res.get('api_ssl_port')} (گواهی: {res.get('cert_name')})\n\n"
+        if _use_ssl:
+            _line = (f"🔒 API-SSL: فعال — پورت {res.get('api_ssl_port')} "
+                     f"(گواهی: {res.get('cert_name')})")
+        else:
+            _line = f"🔓 API معمولی: فعال — پورت {res.get('api_port')}"
+        msg = (f"🔓 پورت {_label} سرور {s.name if s else ''} روی MikroTik باز شد:\n\n"
+               f"{_line}\n\n"
                "برای اطمینان «تست اتصال» را بزنید؛ هر دو پروتکل جدا تست می‌شوند.")
         await safe_edit(q, msg,
                         reply_markup=menu([[("🧪 تست هر دو پروتکل", f"adm:srvtest:{sid}")]],
@@ -1985,7 +1993,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                f"🔒 {_label}: بسته — پورت {res.get('port')}\n"
                f"🔓 {_other_label}: همچنان باز — پورت {res.get('other_port')}\n\n"
                "ربات از پروتکل دیگر به MikroTik وصل می‌شود. برای بازکردن دوباره "
-               "از «بازکردن پورت API و API-SSL» در صفحه سرور استفاده کنید.")
+               f"از دکمه «بازکردن {_label}» در صفحه سرور استفاده کنید.")
         await safe_edit(q, msg,
                         reply_markup=menu([[("🧪 تست هر دو پروتکل", f"adm:srvtest:{sid}")]],
                                           f"adm:srv:{sid}"))
