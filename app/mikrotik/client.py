@@ -180,6 +180,28 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
             "api_ssl_port": srv.api_ssl_port}
 
 
+def enable_api_services(server_id: int) -> dict:
+    """هر دو سرویس api و api-ssl را روی MikroTik فعال می‌کند و پورت‌ها را از ربات می‌خواند.
+
+    برای api-ssl اول گواهی ساخته/اختصاص داده می‌شود (ensure_api_ssl_certificate) تا
+    سرویس بدون خطا بالا بیاید. خروجی: {"api_port", "api_ssl_port", "cert_name", "cert_created"}
+    """
+    srv = _server_row(server_id)
+    cert_res = ensure_api_ssl_certificate(server_id)
+    with get_api(server_id) as api:
+        rows = [r for r in list(api("/ip/service/print"))
+                if str(r.get("name")) == "api"]
+        if not rows:
+            raise MikroTikClientError("سرویس api روی MikroTik یافت نشد.")
+        svc = rows[0]
+        list(api("/ip/service/set",
+                 **{".id": svc.get(".id"), "disabled": "no",
+                    "port": str(srv.api_port)}))
+    return {"api_port": srv.api_port, "api_ssl_port": srv.api_ssl_port,
+            "cert_name": cert_res.get("cert_name"),
+            "cert_created": bool(cert_res.get("created"))}
+
+
 def test_connection(server_id: int) -> bool:
     try:
         with get_api(server_id) as api:

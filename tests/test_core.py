@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.85")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.86")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.85" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.86" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.85" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.86" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4519,6 +4519,99 @@ with open(os.path.join(os.path.dirname(__file__), "..", "app", "mikrotik", "clie
 check("دکمه گواهی روی MikroTik پورت api-ssl را از تنظیمات سرور در ربات می‌خواند و ست می‌کند",
       '"port": str(srv.api_ssl_port)' in _client_src85
       and "پورت api-ssl هم از تنظیمات سرور در ربات" in _readme_src)
+
+
+print("== دکمه بازکردن پورت API و API-SSL (نسخه 1.3.86) ==")
+
+
+class _FakeOpenApi86:
+    def __init__(self):
+        self.calls = []
+        self.certs = {"vpn-bot-ssl": {".id": "*C9", "name": "vpn-bot-ssl", "status": "issued"}}
+        self.ssl_svc = {".id": "*1", "name": "api-ssl", "port": "8729",
+                        "certificate": "vpn-bot-ssl", "disabled": "true"}
+        self.api_svc = {".id": "*2", "name": "api", "port": "8728",
+                        "certificate": "", "disabled": "true"}
+
+    def __call__(self, path, **kw):
+        self.calls.append((path, dict(kw)))
+        if path == "/ip/service/print":
+            return iter([dict(self.ssl_svc), dict(self.api_svc)])
+        if path == "/certificate/print":
+            return iter([dict(v) for v in self.certs.values()])
+        if path == "/ip/service/set":
+            _svc = self.ssl_svc if str(kw.get(".id")) == "*1" else self.api_svc
+            for _k in ("certificate", "disabled", "port"):
+                if _k in kw:
+                    _svc[_k] = str(kw[_k])
+            return iter([])
+        return iter([])
+
+
+def _fake_get_api86(_fake):
+    from contextlib import contextmanager as _cm86
+
+    @_cm86
+    def _gat(_sid):
+        yield _fake
+    return _gat
+
+
+_srv86 = admin_service.create_server({
+    "name": "OPEN86", "host": "vpn.example.com", "api_port": 28728,
+    "api_ssl_port": 28729, "use_ssl": True, "username": "admin",
+    "password": "pw86", "location_id": 1})
+_orig_gapi86 = _mtc84.get_api
+_fake86 = _FakeOpenApi86()
+_mtc84.get_api = _fake_get_api86(_fake86)
+try:
+    _res86 = _mtc84.enable_api_services(_srv86.id)
+finally:
+    _mtc84.get_api = _orig_gapi86
+check("دکمه بازکردن پورت: هر دو سرویس با پورت‌های تنظیم‌شده در ربات روی MikroTik فعال می‌شوند",
+      _res86["api_port"] == 28728 and _res86["api_ssl_port"] == 28729
+      and _fake86.api_svc["disabled"] == "no" and _fake86.api_svc["port"] == "28728"
+      and _fake86.ssl_svc["disabled"] == "no" and _fake86.ssl_svc["port"] == "28729"
+      and _fake86.ssl_svc["certificate"] == "vpn-bot-ssl")
+_upd, _q = _fake_cb(f"adm:srv:{_srv86.id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                    f"adm:srv:{_srv86.id}", 111))
+check("صفحه سرور دکمه «بازکردن پورت API و API-SSL» دارد",
+      f"adm:srvopen:{_srv86.id}" in _markup_cbs(
+          _q.edit_message_text.call_args.kwargs["reply_markup"]))
+_orig_open86 = _mtc84.enable_api_services
+_mtc84.enable_api_services = lambda _sid: {
+    "api_port": 28728, "api_ssl_port": 28729,
+    "cert_name": "vpn-bot-ssl", "cert_created": False}
+try:
+    _upd, _q = _fake_cb(f"adm:srvopen:{_srv86.id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:srvopen:{_srv86.id}", 111))
+finally:
+    _mtc84.enable_api_services = _orig_open86
+_txt86 = str(_q.edit_message_text.call_args.args[0])
+_cbs86 = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+check("با زدن دکمه بازکردن پورت، فعال‌شدن هر دو پروتکل با پورت‌های ربات اعلام می‌شود",
+      "باز شدند" in _txt86 and "28728" in _txt86 and "28729" in _txt86
+      and f"adm:srvtest:{_srv86.id}" in _cbs86)
+_orig_tp86 = _mtc84.test_protocols
+_mtc84.test_protocols = lambda _sid: {
+    "host": "vpn.example.com", "name": "OPEN86",
+    "plain": {"ok": True, "port": 28728, "error": None},
+    "ssl": {"ok": False, "port": 28729, "error": "ssl off 86"}}
+try:
+    _upd, _q = _fake_cb(f"adm:srvtest:{_srv86.id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:srvtest:{_srv86.id}", 111))
+finally:
+    _mtc84.test_protocols = _orig_tp86
+check("صفحه نتیجه تست هم دکمه بازکردن پورت دارد",
+      f"adm:srvopen:{_srv86.id}" in _markup_cbs(
+          _q.edit_message_text.call_args.kwargs["reply_markup"]))
+check("README دکمه بازکردن پورت را توضیح می‌دهد",
+      "بازکردن پورت API و API-SSL" in _readme_src
+      and "پورت هرکدام را از تنظیمات سرور در ربات می‌خواند و ست می‌کند" in _readme_src)
+admin_service.delete_server(_srv86.id)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

@@ -636,6 +636,7 @@ async def _show_server_detail(update: Update, tg_id: int, sid: int):
     rows = [
         [("🧪 تست اتصال", f"adm:srvtest:{s.id}"), ("📥 Import کاربران", f"adm:srvimport:{s.id}")],
         [("🔐 ساخت خودکار گواهی SSL", f"adm:srvcert:{s.id}")],
+        [("🔓 بازکردن پورت API و API-SSL", f"adm:srvopen:{s.id}")],
         [("📎 آپلود/جایگزینی فایل .ovpn", f"adm:srvovpn:{s.id}")],
     ]
     if getattr(s, "ovpn_file_data", None):
@@ -1908,7 +1909,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                f"🔒 {_proto_line('API-SSL', _ssl)}\n\n{_summary}"
                + (f"\n\n{_srv_detail_text(s)}" if s else ""))
         await safe_edit(q, msg,
-                        reply_markup=menu([[("🔐 ساخت خودکار گواهی SSL", f"adm:srvcert:{sid}")]],
+                        reply_markup=menu([[("🔐 ساخت خودکار گواهی SSL", f"adm:srvcert:{sid}")],
+                                           [("🔓 بازکردن پورت API و API-SSL", f"adm:srvopen:{sid}")]],
                                           f"adm:srv:{sid}"))
     elif route.startswith("srvcert:"):
         sid = int(route.split(":")[1])
@@ -1932,6 +1934,24 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                f"سرویس api-ssl (پورت {res.get('api_ssl_port')}): "
                f"{'فعال است' if res.get('enabled') else 'غیرفعال'}\n\n"
                "حالا «تست اتصال» را بزنید؛ هر دو پروتکل جدا تست می‌شوند.")
+        await safe_edit(q, msg,
+                        reply_markup=menu([[("🧪 تست هر دو پروتکل", f"adm:srvtest:{sid}")]],
+                                          f"adm:srv:{sid}"))
+    elif route.startswith("srvopen:"):
+        sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "servers"):
+            return True
+        s = admin_service.get_server(sid)
+        try:
+            res = await asyncio.to_thread(mt_client.enable_api_services, sid)
+        except Exception as e:  # noqa: BLE001 — خطای MikroTik همان‌جا به مدیر نشان داده شود
+            await safe_edit(q, f"⚠️ بازکردن پورت‌ها ناموفق بود:\n{str(e)[:300]}",
+                            reply_markup=back_only(f"adm:srv:{sid}"))
+            return True
+        msg = (f"🔓 پورت‌های API سرور {s.name if s else ''} روی MikroTik باز شدند:\n\n"
+               f"🔓 API معمولی: فعال — پورت {res.get('api_port')}\n"
+               f"🔒 API-SSL: فعال — پورت {res.get('api_ssl_port')} (گواهی: {res.get('cert_name')})\n\n"
+               "برای اطمینان «تست اتصال» را بزنید؛ هر دو پروتکل جدا تست می‌شوند.")
         await safe_edit(q, msg,
                         reply_markup=menu([[("🧪 تست هر دو پروتکل", f"adm:srvtest:{sid}")]],
                                           f"adm:srv:{sid}"))
