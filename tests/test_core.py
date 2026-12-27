@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.86")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.87")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.86" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.87" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.86" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.87" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4391,6 +4391,8 @@ class _FakeCertApi84:
                                       "common-name": kw.get("common-name", ""), "status": ""}
             return iter([])
         if path == "/certificate/sign":
+            if "ca-certificate" in kw:
+                raise Exception("unknown parameter ca-certificate")
             for _c in self.certs.values():
                 _c["status"] = "issued"
             return iter([])
@@ -4612,6 +4614,14 @@ check("README دکمه بازکردن پورت را توضیح می‌دهد",
       "بازکردن پورت API و API-SSL" in _readme_src
       and "پورت هرکدام را از تنظیمات سرور در ربات می‌خواند و ست می‌کند" in _readme_src)
 admin_service.delete_server(_srv86.id)
+
+
+print("== رفع خطای unknown parameter در امضای گواهی (نسخه 1.3.87) ==")
+with open(os.path.join(os.path.dirname(__file__), "..", "app", "mikrotik", "client.py"),
+          encoding="utf-8") as _f87:
+    _cs87 = _f87.read()
+check("امضای گواهی در RouterOS 7 بدون پارامتر ناشناخته انجام می‌شود (خودامضا با .id یا name)",
+      "ca-certificate" not in _cs87 and "_try_sign" in _cs87)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

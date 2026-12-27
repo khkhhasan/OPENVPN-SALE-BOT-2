@@ -119,7 +119,8 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
     """گواهی SSL برای api-ssl را (اگر نیست) خودکار می‌سازد و به سرویس اختصاص می‌دهد.
 
     اگر api-ssl از قبل گواهی داشته باشد همان حفظ می‌شود. در پایان سرویس api-ssl
-    فعال می‌شود. خروجی: {"created", "cert_name", "assigned", "enabled", "api_ssl_port"}
+    فعال می‌شود و پورتش از تنظیمات سرور در ربات خوانده و ست می‌شود.
+    خروجی: {"created", "cert_name", "assigned", "enabled", "api_ssl_port"}
     """
     srv = _server_row(server_id)
     cert_name = "vpn-bot-ssl"
@@ -137,6 +138,19 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
                 return True
             time.sleep(1)
         return False
+
+    def _try_sign(api, row):
+        # در RouterOS 7 امضای گواهی پارامتر CA جداگانه نمی‌گیرد؛ امضا بدون آن یعنی self-signed.
+        # شناسه گواهی در بعضی نسخه‌ها با .id و در بعضی با name پذیرفته می‌شود؛ هر دو امتحان می‌شوند.
+        _cid = row.get(".id", cert_name) if row else cert_name
+        _errors = []
+        for _att in ({".id": _cid}, {"name": cert_name}):
+            try:
+                list(api("/certificate/sign", **_att))
+                return
+            except Exception as e:  # noqa: BLE001 — تلاش با شکل دیگر شناسه
+                _errors.append(str(e))
+        raise MikroTikClientError("امضای گواهی روی MikroTik ناموفق بود: " + " | ".join(_errors))
 
     with get_api(server_id) as api:
         services = [r for r in list(api("/ip/service/print"))
@@ -159,9 +173,7 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
             if str(existing.get("status") or "") == "signing":
                 _wait_issued(api)
             if str(_cert_row(api).get("status") or "") != "issued":
-                list(api("/certificate/sign",
-                         **{".id": _cert_row(api).get(".id", cert_name),
-                            "ca-certificate": "auto"}))
+                _try_sign(api, _cert_row(api))
                 if not _wait_issued(api):
                     raise MikroTikClientError(
                         "ساخت گواهی روی MikroTik طول کشید/ناموفق بود؛ دوباره دکمه را بزنید.")
