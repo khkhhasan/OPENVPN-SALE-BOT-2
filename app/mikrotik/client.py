@@ -129,6 +129,9 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
     نسخه‌های قبلی ربات بدون این مقدار ساخته‌اند هم همین‌جا خودکار تعمیر
     می‌شوند (set کردن key-usage و trusted) و اگر تعمیر جواب نداد حذف و از نو
     با مقدار درست ساخته می‌شوند تا مدیر مجبور به پاک‌سازی دستی نباشد.
+    امضاشدن گواهی با وجود fingerprint (و نه فقط status=issued) تشخیص داده
+    می‌شود و برای کلیدهای کندِ بعضی روترها تا ۱۸۰ ثانیه با فاصله فزاینده
+    منتظر می‌مانیم؛ گواهی در حال امضا هم دوباره امضا نمی‌شود.
     """
     srv = _server_row(server_id)
     cert_name = "vpn-bot-ssl"
@@ -151,13 +154,46 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
                 return r
         return {}
 
-    def _wait_issued(api):
-        for _ in range(20):
+    def _is_issued(row):
+        # گواهی امضاشده در RouterOS fingerprint دارد؛ قالب امضانشده ندارد.
+        # گواهی self-signed چون key-cert-sign دارد Authority می‌شود و ممکن است
+        # status آن هیچ‌وقت «issued» نشود، پس status به‌تنهایی معیار نیست.
+        if not row:
+            return False
+        status = str(row.get("status") or "").strip().lower()
+        if status == "signing":
+            return False
+        if status == "issued":
+            return True
+        fp = str(row.get("fingerprint") or "").strip()
+        return bool(fp and fp.lower() != "false")
+
+    def _wait_issued(api, timeout=180):
+        # ساخت کلید RSA روی بعضی روترها کند است و روتر هنگام امضا ممکن است
+        # مدتی جواب ندهد؛ با فاصله فزاینده (حداکثر ۱۰ ثانیه) باز هم چک می‌کنیم.
+        waited = 0
+        delay = 1
+        while True:
+            try:
+                if _is_issued(_cert_row(api)):
+                    return True
+            except Exception:  # noqa: BLE001 — روتر هنگام امضا مشغول است؛ ادامه می‌دهیم
+                pass
+            if waited >= timeout:
+                return False
+            time.sleep(delay)
+            waited += delay
+            delay = min(delay * 2, 10)
+
+    def _timeout_error(api):
+        try:
             row = _cert_row(api)
-            if row and str(row.get("status") or "") == "issued":
-                return True
-            time.sleep(1)
-        return False
+        except Exception:  # noqa: BLE001
+            row = {}
+        fp = "دارد" if str(row.get("fingerprint") or "").strip() else "ندارد"
+        return MikroTikClientError(
+            "ساخت گواهی روی MikroTik طول کشید/ناموفق بود "
+            f"(status={row.get('status') or '-'}, fingerprint={fp})؛ دوباره دکمه را بزنید.")
 
     def _add_cert(api):
         args = {"name": cert_name,
@@ -185,11 +221,16 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
                 list(api("/certificate/sign", **att))
                 return
             except Exception as e:  # noqa: BLE001 — تلاش با شکل دیگر شناسه
+                msg = str(e).lower()
+                if "in progress" in msg or "already signing" in msg:
+                    return  # امضا از قبل در جریان است؛ صبر می‌کنیم issued شود
                 errors.append(str(e))
         raise Exception(" | ".join(errors))
 
     def _try_sign(api, row):
         nonlocal created
+        if _is_issued(row):
+            return
         errors = []
         try:
             _sign_once(api, row)
@@ -198,6 +239,8 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
             errors.append(str(e))
         # تعمیر ۱: روی قالب نیم‌ساخته، key-usage/trusted را درست کن و دوباره امضا کن
         fresh = _cert_row(api)
+        if _is_issued(fresh):
+            return
         cid = (fresh or row or {}).get(".id")
         if cid:
             try:
@@ -210,6 +253,8 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
         # تعمیر ۲: قالب خراب را حذف و با پارامترهای درست از نو بساز و امضا کن
         try:
             cur = _cert_row(api)
+            if _is_issued(cur):
+                return
             if cur and cur.get(".id"):
                 list(api("/certificate/remove", **{".id": cur.get(".id")}))
             _add_cert(api)
@@ -237,13 +282,16 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
                 _add_cert(api)
                 created = True
                 existing = _cert_row(api)
-            if str(existing.get("status") or "") == "signing":
+            was_signing = str(existing.get("status") or "").lower() == "signing"
+            if was_signing:
+                # امضا از قبل در جریان است؛ دوباره امضا نمی‌کنیم، فقط صبر می‌کنیم
                 _wait_issued(api)
-            if str(_cert_row(api).get("status") or "") != "issued":
+            if not _is_issued(_cert_row(api)):
+                if was_signing:
+                    raise _timeout_error(api)
                 _try_sign(api, _cert_row(api))
                 if not _wait_issued(api):
-                    raise MikroTikClientError(
-                        "ساخت گواهی روی MikroTik طول کشید/ناموفق بود؛ دوباره دکمه را بزنید.")
+                    raise _timeout_error(api)
         was_disabled = str(svc.get("disabled") or "").lower() in ("true", "yes", "1")
         # پورت هم از تنظیمات سرور در ربات خوانده می‌شود تا روی MikroTik دقیقاً با پنل یکی باشد
         set_args = {"port": str(srv.api_ssl_port)}
