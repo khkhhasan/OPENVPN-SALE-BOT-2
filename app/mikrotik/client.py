@@ -166,7 +166,8 @@ def ensure_api_ssl_certificate(server_id: int) -> dict:
                     raise MikroTikClientError(
                         "ساخت گواهی روی MikroTik طول کشید/ناموفق بود؛ دوباره دکمه را بزنید.")
         was_disabled = str(svc.get("disabled") or "").lower() in ("true", "yes", "1")
-        set_args = {}
+        # پورت هم از تنظیمات سرور در ربات خوانده می‌شود تا روی MikroTik دقیقاً با پنل یکی باشد
+        set_args = {"port": str(srv.api_ssl_port)}
         if current != cert_name:
             set_args["certificate"] = cert_name
         if was_disabled:
