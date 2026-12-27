@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.69")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.70")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.69" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.70" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.69" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.70" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3975,6 +3975,58 @@ _q69b, _m69b = _fake_uneditable_query69(False)
 _asyncio.run(_common.safe_edit(_q69b, "متن پنل", reply_markup="KB"))
 check("پیام غیرفایلیِ غیرقابل ویرایش مثل قبل با پیام تازه جایگزین و حذف می‌شود",
       _m69b.reply_text.await_count == 1 and _m69b.delete.await_count == 1)
+
+
+print("== دکمه مشاهده رسید زیر اعلان رسید جدید (نسخه 1.3.70) ==")
+_prod70 = admin_service.create_product({"name": "محصول رسید تست", "price": 5000,
+                                       "duration_days": 30, "volume_bytes": 0})
+with SessionLocal() as db:
+    _u70 = User(telegram_id=889907, first_name="کاربر رسید تست")
+    db.add(_u70)
+    db.commit()
+    _u70_id = _u70.id
+    _o70 = Order(user_id=_u70_id, product_id=_prod70.id, amount=5000,
+                 payment_method="card", status="awaiting_receipt")
+    db.add(_o70)
+    db.commit()
+    _o70_id = _o70.id
+_upd70 = _NS(message=_NS(from_user=_NS(id=889907), photo=[_NS(file_id="PH70")],
+                        reply_text=_AMock()))
+_ctx70 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_bot_main.receipt_handler(_upd70, _ctx70))
+_notif70 = [c for c in _ctx70.bot.send_message.call_args_list
+            if c.kwargs.get("chat_id") == 111]
+_txt70 = _notif70[0].kwargs["text"] if _notif70 else ""
+_btns70 = ([(b.text, b.callback_data)
+            for _row in _notif70[0].kwargs["reply_markup"].inline_keyboard
+            for b in _row] if _notif70 else [])
+check("زیر اعلان رسید جدید دکمه «مشاهده رسیدها» هست و متن آدرس‌دهی حذف شده",
+      bool(_notif70) and _txt70 == f"🧾 رسید جدید برای سفارش #{_o70_id} ثبت شد."
+      and "مراجعه کنید" not in _txt70
+      and ("🧾 مشاهده رسیدها", "adm_receipts") in _btns70)
+_upd, _q = _fake_cb("adm_receipts", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                    "adm_receipts", 111))
+_list70_txt = str(_q.edit_message_text.call_args.args[0])
+_list70_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
+with SessionLocal() as db:
+    _rc70 = db.query(_PaymentReceipt).filter_by(order_id=_o70_id).first()
+    _rc70_id = _rc70.id if _rc70 else None
+check("با زدن دکمه، فهرست رسیدهای در انتظار باز می‌شود",
+      "رسیدهای در انتظار" in _list70_txt
+      and _rc70_id is not None and f"receipt:{_rc70_id}:a" in _list70_cbs)
+with SessionLocal() as db:
+    _rc70 = db.query(_PaymentReceipt).filter_by(order_id=_o70_id).first()
+    if _rc70:
+        db.delete(_rc70)
+    _oo70 = db.get(Order, _o70_id)
+    if _oo70:
+        db.delete(_oo70)
+    _uu70 = db.get(User, _u70_id)
+    if _uu70:
+        db.delete(_uu70)
+    db.commit()
+admin_service.delete_product(_prod70.id)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

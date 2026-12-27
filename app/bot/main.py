@@ -177,9 +177,10 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             common.track_sent_message(aid, await context.bot.send_message(
                 chat_id=aid,
-                text=f"🧾 رسید جدید برای سفارش #{order_id} ثبت شد.\n"
-                     "برای بررسی به پنل مدیریت ← رسیدهای در انتظار مراجعه کنید.",
-                reply_markup=common.result_keyboard(aid, "adm:receipts")))
+                text=f"🧾 رسید جدید برای سفارش #{order_id} ثبت شد.",
+                reply_markup=common.result_nav(
+                    "admin", is_admin=True,
+                    extra_rows=[[("🧾 مشاهده رسیدها", "adm_receipts")]])))
         except Exception:  # noqa: BLE001
             continue
 
