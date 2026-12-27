@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.68")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.69")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.68" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.69" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.68" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.69" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3951,6 +3951,30 @@ check("با چند آموزش برای سیستم‌عامل، بازگشت از
       "tut:linux" in _vid68b_cbs)
 admin_service.delete_tutorial(_tut68.id)
 admin_service.delete_tutorial(_tut68b.id)
+
+
+print("== باقی‌ماندن فایل کانفیگ بعد از شروع مجدد (نسخه 1.3.69) ==")
+from telegram.error import BadRequest as _BR69
+
+
+def _fake_uneditable_query69(_with_doc):
+    _msg69 = _NS(chat=_NS(id=1002), message_id=6901,
+                 document=_NS(file_name="user69.ovpn") if _with_doc else None,
+                 reply_text=_AMock(return_value=_NS(message_id=6902)),
+                 delete=_AMock())
+    return (_NS(from_user=_NS(id=1002), message=_msg69,
+                edit_message_text=_AMock(
+                    side_effect=_BR69("message can't be edited"))), _msg69)
+
+
+_q69, _m69 = _fake_uneditable_query69(True)
+_asyncio.run(_common.safe_edit(_q69, "منوی اصلی", reply_markup="KB"))
+check("با «شروع مجدد» روی فایل کانفیگ، پیام تازه می‌آید ولی فایل کانفیگ حذف نمی‌شود",
+      _m69.reply_text.await_count == 1 and _m69.delete.await_count == 0)
+_q69b, _m69b = _fake_uneditable_query69(False)
+_asyncio.run(_common.safe_edit(_q69b, "متن پنل", reply_markup="KB"))
+check("پیام غیرفایلیِ غیرقابل ویرایش مثل قبل با پیام تازه جایگزین و حذف می‌شود",
+      _m69b.reply_text.await_count == 1 and _m69b.delete.await_count == 1)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

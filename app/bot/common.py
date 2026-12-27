@@ -863,6 +863,10 @@ async def safe_edit(query, text: str, reply_markup=None, parse_mode=None) -> Non
             raise e
         track_sent_message(getattr(getattr(_msg, "chat", None), "id", None),
                            getattr(_sent, "message_id", None))
+        # پیام‌های دارای فایل (مثل فایل کانفیگ .ovpn کاربر) هرگز خودکار حذف نمی‌شوند؛
+        # کاربر باید بعد از «شروع مجدد» هم بتواند فایل کانفیگش را در چتش پیدا کند.
+        if getattr(_msg, "document", None):
+            return
         try:
             _del = getattr(_msg, "delete", None)
             if callable(_del):
