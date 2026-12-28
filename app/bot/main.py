@@ -332,9 +332,26 @@ class _TrackingExtBot(ExtBot):
         return _result
 
 
+async def _track_incoming(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """ردیاب سراسری پیام‌های ورودی (گروه -۱، قبل از همه هندلرها).
+
+    شناسه هر پیام ورودی در چت مدیر ثبت می‌شود تا «شروع مجدد»/«پنل مدیریت»/
+    «/start» بتواند کل سابقه چت مدیر را پاک کند (نسخه 1.3.102). خودِ
+    track_sent_message فقط چت مدیران را نگه می‌دارد و بقیه را رد می‌کند.
+    """
+    try:
+        msg = getattr(update, "message", None)
+        chat = getattr(update, "effective_chat", None)
+        if msg is not None and chat is not None:
+            common.track_sent_message(chat.id, msg.message_id)
+    except Exception:  # noqa: BLE001 — ردیابی هرگز پردازش پیام را خراب نمی‌کند
+        pass
+
+
 def build_application() -> Application:
     app = Application.builder().bot(
         _TrackingExtBot(token=settings.telegram_bot_token)).build()
+    app.add_handler(MessageHandler(filters.ALL, _track_incoming), group=-1)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("menu", start))
     app.add_handler(CallbackQueryHandler(button))

@@ -293,7 +293,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.101")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.102")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -424,7 +424,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.101" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.102" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -517,7 +517,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.101" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.102" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5508,6 +5508,29 @@ _asyncio.run(_bot_main.media_router(_upd101b, _ctx101b))
 check("حذف ویدیوی فلو با جایگزین آیدی کاربر برای chat_id هم کار می‌کند",
       [(c.kwargs.get("chat_id"), c.kwargs.get("message_id"))
        for c in _ctx101b.bot.delete_message.call_args_list] == [(111, 9402)])
+_common._TRACKED_MSG_IDS.pop(111, None)
+
+
+print("== ردیابی سراسری همه پیام‌های ورودی مدیر برای پاک‌شدن کل سابقه چت (نسخه 1.3.102) ==")
+admin_service.set_setting("admin_msg_ids:111", "[]")
+_common._TRACKED_MSG_IDS.pop(111, None)
+_upd102 = _NS(message=_NS(message_id=9501), effective_chat=_NS(id=111),
+              effective_user=_NS(id=111), callback_query=None)
+_asyncio.run(_bot_main._track_incoming(_upd102, _NS(user_data={}, bot=_AMock())))
+_upd102b = _NS(message=_NS(message_id=9502), effective_chat=_NS(id=888090),
+               effective_user=_NS(id=888090), callback_query=None)
+_asyncio.run(_bot_main._track_incoming(_upd102b, _NS(user_data={}, bot=_AMock())))
+_app102 = _bot_main.build_application()
+_group102 = _app102.handlers.get(-1) or []
+check("همه پیام‌های ورودی مدیر (هر نوعی) ردیابی می‌شوند و ردیاب قبل از هندلرها ثبت است",
+      9501 in _common.tracked_message_ids(111)
+      and _common.tracked_message_ids(888090) == []
+      and any(getattr(_h, "callback", None) is _bot_main._track_incoming for _h in _group102))
+_bot102 = _AMock()
+_asyncio.run(_common.clear_admin_chat_history(_bot102, 111))
+check("با پاک‌سازی سابقه، پیام ورودی ثبت‌شده مدیر هم حذف می‌شود",
+      [c.kwargs.get("message_id") for c in _bot102.delete_message.call_args_list] == [9501]
+      and _common.tracked_message_ids(111) == [])
 _common._TRACKED_MSG_IDS.pop(111, None)
 
 
