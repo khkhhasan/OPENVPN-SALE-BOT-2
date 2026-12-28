@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.115")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.116")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.115" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.116" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.115" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.116" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -6074,6 +6074,139 @@ try:
           and "فقط برای مدیر اصلی" in _txt115s and "exp115botacc" not in _txt115s)
 finally:
     _prov_exp.um.fetch_existing_users = _orig_fetch115
+
+
+print("== فعال/غیرفعال‌کردن کاربر میکروتیک از ربات (نسخه 1.3.116) ==")
+import datetime as _dt116
+_future116 = _dt116.datetime.now(_dt116.timezone.utc) + _dt116.timedelta(days=30)
+_past116 = _dt116.datetime.now(_dt116.timezone.utc) - _dt116.timedelta(days=1)
+with SessionLocal() as _db116:
+    _u116a = User(telegram_id=8881161, first_name="TogBot116", status="active")
+    _db116.add(_u116a); _db116.flush()
+    _db116.add(UserAccount(user_id=_u116a.id, username="tog116botacc",
+                           password_encrypted="", server_id=server_id,
+                           status="active", expires_at=_future116))
+    _u116b = User(telegram_id=8881162, first_name="TogExp116", status="active")
+    _db116.add(_u116b); _db116.flush()
+    _db116.add(UserAccount(user_id=_u116b.id, username="tog116botexp",
+                           password_encrypted="", server_id=server_id,
+                           status="expired", expires_at=_past116))
+    _db116.commit()
+_mkt116_users = [
+    {"source": "user-manager", "username": "tog116botacc", "disabled": False, "shared_users": 1},
+    {"source": "user-manager", "username": "tog116botexp", "disabled": True, "shared_users": 1,
+     "um_states": ["used"], "um_profiles": ["oldprof116"]},
+    {"source": "user-manager", "username": "tog116onlyoff", "disabled": True, "shared_users": 1},
+    {"source": "user-manager", "username": "tog116onlyon", "disabled": False, "shared_users": 1},
+]
+_tog_calls116 = []
+def _setdis116(_sid, _uname, _dis):
+    _tog_calls116.append((_sid, _uname, bool(_dis)))
+    for _it in _mkt116_users:
+        if _it["username"] == _uname:
+            _it["disabled"] = bool(_dis)
+            break
+    return True
+_orig_fetch116 = _prov_exp.um.fetch_existing_users
+_orig_set116 = _prov_exp.um.set_user_disabled
+_renew_calls116 = []
+def _renew116(_sid, _uname, _prof, concurrent_connections=None):
+    _renew_calls116.append((_sid, _uname, _prof, concurrent_connections))
+    for _it in _mkt116_users:
+        if _it["username"] == _uname:
+            _it["disabled"] = False
+            break
+_orig_profiles116 = _prov_exp.um.list_um_profiles
+_orig_renew116 = _prov_exp.um.renew_user
+_orig_getexp116 = _prov_exp.um.get_user_expiry
+_prov_exp.um.fetch_existing_users = lambda _sid: (list(_mkt116_users), [])
+_prov_exp.um.set_user_disabled = _setdis116
+_prov_exp.um.list_um_profiles = lambda _sid: ["prof116-a", "prof116-b"]
+_prov_exp.um.renew_user = _renew116
+_prov_exp.um.get_user_expiry = lambda _sid, _u: _future116
+try:
+    _upd116, _q116 = _fake_cb(f"adm:mktlist:{server_id}:1:disabled", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd116, _NS(user_data={}, bot=_AMock()), f"adm:mktlist:{server_id}:1:disabled", 111))
+    _txt116 = str(_q116.edit_message_text.call_args.args[0])
+    _cbs116 = _markup_cbs(_q116.edit_message_text.call_args.kwargs["reply_markup"])
+    check("فیلتر غیرفعال‌های سرور: فقط disableهای روی میکروتیک دیده می‌شوند و دکمه فعال‌سازی دارند",
+          "غیرفعال‌های روی سرور" in _txt116 and "tog116botexp" in _txt116
+          and "tog116onlyoff" in _txt116 and "tog116onlyon" not in _txt116
+          and "tog116botacc" not in _txt116
+          and "state: used" in _txt116
+          and any(c.startswith("adm:mktact:") for c in _cbs116))
+    _upd116a, _q116a = _fake_cb(f"adm:mktset:{server_id}:1:disabled:1:0", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd116a, _NS(user_data={}, bot=_AMock()), f"adm:mktset:{server_id}:1:disabled:1:0", 111))
+    _txt116a = str(_q116a.edit_message_text.call_args.args[0])
+    check("فعال‌کردن کاربر فقط-میکروتیکِ غیرفعال از ربات: روی سرور فعال و از لیست غیرفعال‌ها حذف می‌شود",
+          _tog_calls116 == [(server_id, "tog116onlyoff", False)]
+          and "tog116onlyoff" not in _txt116a)
+    _upd116b, _q116b = _fake_cb(f"adm:mktset:{server_id}:1:all:0:1", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd116b, _NS(user_data={}, bot=_AMock()), f"adm:mktset:{server_id}:1:all:0:1", 111))
+    with SessionLocal() as _db116b:
+        _st116 = _db116b.query(UserAccount.status).filter_by(
+            username="tog116botacc").scalar()
+        _st116e = _db116b.query(UserAccount.status).filter_by(
+            username="tog116botexp").scalar()
+    check("غیرفعال‌کردن کاربر ربات از لیست میکروتیک: روی سرور disable و اکانت ربات معلق (suspended) می‌شود",
+          _tog_calls116[-1] == (server_id, "tog116botacc", True) and _st116 == "suspended")
+    _upd116c, _q116c = _fake_cb(f"adm:mktset:{server_id}:1:all:1:0", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd116c, _NS(user_data={}, bot=_AMock()), f"adm:mktset:{server_id}:1:all:1:0", 111))
+    _txt116c = str(_q116c.edit_message_text.call_args.args[0])
+    _upd116d, _q116d = _fake_cb(f"adm:mktset:{server_id}:1:all:0:0", tg=2001)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd116d, _NS(user_data={}, bot=_AMock()), f"adm:mktset:{server_id}:1:all:0:0", 2001))
+    _txt116d = str(_q116d.edit_message_text.call_args.args[0])
+    check("فعال‌کردن اکانت رباتِ منقضی از لیست میکروتیک رد می‌شود (اول تمدید) و تاگل فقط برای مدیر اصلی است",
+          "منقضی شده است" in _txt116c and len(_tog_calls116) == 2 and _st116e == "expired"
+          and "فقط برای مدیر اصلی" in _txt116d and len(_tog_calls116) == 2)
+    _upd116u, _q116u = _fake_cb("adm:allmktflt:disabled", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd116u, _NS(user_data={}, bot=_AMock()), "adm:allmktflt:disabled", 111))
+    _txt116u = str(_q116u.edit_message_text.call_args.args[0])
+    _cbs116u = _markup_cbs(_q116u.edit_message_text.call_args.kwargs["reply_markup"])
+    check("نمای همه سرورها: فیلتر غیرفعال‌های سرور و دکمه‌های فعال/غیرفعال‌کردن هست",
+          "tog116botacc" in _txt116u and "tog116botexp" in _txt116u
+          and "tog116onlyon" not in _txt116u
+          and any(c.startswith("adm:allmktact:") for c in _cbs116u))
+    _upd116p, _q116p = _fake_cb(f"adm:mktact:{server_id}:1:all:1", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd116p, _NS(user_data={}, bot=_AMock()), f"adm:mktact:{server_id}:1:all:1", 111))
+    _txt116p = str(_q116p.edit_message_text.call_args.args[0])
+    _cbs116p = _markup_cbs(_q116p.edit_message_text.call_args.kwargs["reply_markup"])
+    _labels116p = [b.text for row in _q116p.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    _upd116c2, _q116c2 = _fake_cb(f"adm:mktprof:{server_id}:1:all:1:1", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd116c2, _NS(user_data={}, bot=_AMock()), f"adm:mktprof:{server_id}:1:all:1:1", 111))
+    _txt116c2 = str(_q116c2.edit_message_text.call_args.args[0])
+    _upd116o, _q116o = _fake_cb(f"adm:mktprofok:{server_id}:1:all:1:1", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd116o, _NS(user_data={}, bot=_AMock()), f"adm:mktprofok:{server_id}:1:all:1:1", 111))
+    _txt116o = str(_q116o.edit_message_text.call_args.args[0])
+    with SessionLocal() as _db116o:
+        _st116o = _db116o.query(UserAccount.status).filter_by(
+            username="tog116botexp").scalar()
+    check("انتخاب پروفایل: صفحه پروفایل‌ها و تأیید نشان داده می‌شود و تمدید با پروفایل انتخابی مصرف را صفر و اکانت را فعال می‌کند",
+          "پروفایل را انتخاب کنید" in _txt116p
+          and any("prof116-a" in _l for _l in _labels116p)
+          and "state پروفایل UM: used" in _txt116p
+          and f"adm:mktprof:{server_id}:1:all:1:1" in _cbs116p
+          and f"adm:mktset:{server_id}:1:all:1:0" in _cbs116p
+          and "prof116-b" in _txt116c2 and "کاربر صفر" in _txt116c2
+          and f"adm:mktprofok:{server_id}:1:all:1:1" in _markup_cbs(
+              _q116c2.edit_message_text.call_args.kwargs["reply_markup"])
+          and _renew_calls116 == [(server_id, "tog116botexp", "prof116-b", 3)]
+          and _st116o == "active" and "tog116botexp" in _txt116o)
+finally:
+    _prov_exp.um.fetch_existing_users = _orig_fetch116
+    _prov_exp.um.set_user_disabled = _orig_set116
+    _prov_exp.um.list_um_profiles = _orig_profiles116
+    _prov_exp.um.renew_user = _orig_renew116
+    _prov_exp.um.get_user_expiry = _orig_getexp116
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

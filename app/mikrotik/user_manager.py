@@ -262,6 +262,28 @@ def disable_user(server_id: int, username: str) -> None:
                   **{".id": users[0][".id"], "disabled": "yes"})
 
 
+def set_user_disabled(server_id: int, username: str, disabled: bool) -> bool:
+    """فعال/غیرفعال‌کردن کاربر روی سرور در هر دو منبع (UM و PPP Secret هم‌نام).
+
+    اگر کاربر در هیچ منبعی روی سرور نباشد MikroTikClientError می‌دهد.
+    """
+    _val = "yes" if disabled else "no"
+    _found = False
+    with get_api(server_id) as api:
+        for _u in _find_um_user(api, username):
+            _exec(api, "/user-manager/user/set",
+                  **{".id": _u[".id"], "disabled": _val})
+            _found = True
+        for _sec in _rows_where(api, "/ppp/secret/print", "name", username):
+            _args = {".id": _sec[".id"]} if _sec.get(".id") else {"numbers": str(username)}
+            _args["disabled"] = _val
+            _exec(api, "/ppp/secret/set", **_args)
+            _found = True
+    if not _found:
+        raise MikroTikClientError("کاربر روی سرور یافت نشد")
+    return True
+
+
 def renew_user(
     server_id: int,
     username: str,
@@ -749,6 +771,27 @@ def fetch_existing_users(server_id: int) -> tuple[list[dict], list[str]]:
                 })
     except Exception as e:  # noqa: BLE001
         errors.append(f"User Manager: {e}")
+    # وضعیت انتساب پروفایل هر کاربر UM (used/running/...) — فقط برای نمایش در پنل (نسخه 1.3.116)
+    _um_states: dict[str, list[str]] = {}
+    _um_profiles: dict[str, list[str]] = {}
+    try:
+        with get_api(server_id) as api:
+            for _up in list(api("/user-manager/user-profile/print")):
+                _un = _profile_row_user(_up)
+                if not _un:
+                    continue
+                _st = str(_up.get("state") or "").strip()
+                if _st and _st not in _um_states.setdefault(_un, []):
+                    _um_states[_un].append(_st)
+                _pn = _row_profile_name(_up)
+                if _pn and _pn not in _um_profiles.setdefault(_un, []):
+                    _um_profiles[_un].append(_pn)
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"User Profile: {e}")
+    for _u in users:
+        if _u.get("source") == "user-manager":
+            _u["um_states"] = _um_states.get(_u["username"], [])
+            _u["um_profiles"] = _um_profiles.get(_u["username"], [])
     # سکرت‌های PPP محلی (اگر RADIUS غیرفعال باشد)
     try:
         with get_api(server_id) as api:

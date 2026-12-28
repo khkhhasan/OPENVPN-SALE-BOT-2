@@ -499,6 +499,102 @@ def resume_account(account_id: int, user_id: Optional[int] = None,
         return {"account_id": acc.id, "username": acc.username, "status": acc.status}
 
 
+def renew_mikrotik_user_for_admin(server_id: int, username: str,
+                                  profile_name: str,
+                                  actor_id: Optional[int] = None) -> dict:
+    """تمدید/فعال‌سازی کاربر میکروتیک با پروفایل انتخابی مدیر (نسخه 1.3.116).
+
+    انتساب‌های پروفایل قبلی حذف و پروفایل انتخابی فعال می‌شود؛ با این کار
+    اعتبار پروفایل از نو شروع و شمارنده‌های مصرف کاربر (تب Users در UM)
+    برای دوره جدید صفر می‌شود و کاربر از حالت disabled خارج می‌گردد.
+    اگر اکانت رباتِ هم‌نامی روی همین سرور باشد: وضعیتش active و تاریخ
+    انقضایش از روی سرور خوانده و ثبت می‌شود.
+    """
+    server_id = int(server_id)
+    username = str(username or "").strip()
+    profile_name = str(profile_name or "").strip()
+    if not username:
+        raise ValueError("نام کاربری خالی است")
+    if not profile_name:
+        raise ValueError("پروفایل انتخاب نشده است")
+    with SessionLocal() as db:
+        acc = db.scalar(select(UserAccount).where(
+            UserAccount.server_id == server_id,
+            UserAccount.username == username))
+        _conc = acc.concurrent_limit if acc else None
+    um.renew_user(server_id, username, profile_name,
+                  concurrent_connections=_conc)
+    try:
+        _new_exp = um.get_user_expiry(server_id, username)
+    except Exception:  # noqa: BLE001 — خواندن انقضای تازه از سرور نشد؛ قبلی می‌ماند
+        _new_exp = None
+    _in_bot = False
+    with SessionLocal() as db:
+        acc = db.scalar(select(UserAccount).where(
+            UserAccount.server_id == server_id,
+            UserAccount.username == username))
+        _in_bot = acc is not None
+        if acc is not None:
+            acc.status = "active"
+            acc.expires_at = _aware(_new_exp) if _new_exp is not None else None
+        db.add(AuditLog(
+            actor_type="admin" if actor_id else "system", actor_id=actor_id,
+            action="mikrotik_user_renewed", entity="user_account",
+            entity_id=acc.id if acc else None,
+            detail={"username": username, "server_id": server_id,
+                    "profile": profile_name}))
+        db.commit()
+    return {"username": username, "profile_name": profile_name,
+            "expires_at": _new_exp, "in_bot": _in_bot}
+
+
+def set_mikrotik_user_disabled_for_admin(server_id: int, username: str,
+                                         disabled: bool,
+                                         actor_id: Optional[int] = None) -> dict:
+    """فعال/غیرفعال‌کردن کاربر میکروتیک از پنل مدیریت (نسخه 1.3.116).
+
+    اول روی سرور انجام می‌شود (UM و PPP Secret هم‌نام)؛ اگر اکانت رباتِ
+    هم‌نامی روی همین سرور داشته باشد وضعیتش هم هم‌گام می‌شود: غیرفعال‌سازیِ
+    اکانتِ فعال آن را «suspended» می‌کند و فعال‌سازی، اکانت معلق را برمی‌گرداند.
+    فعال‌کردنِ اکانت رباتِ تاریخ‌گذشته فقط با تمدید ممکن است (مثل
+    resume_account) و قبل از هر تغییری روی سرور خطا داده می‌شود.
+    """
+    server_id = int(server_id)
+    username = str(username or "").strip()
+    if not username:
+        raise ValueError("نام کاربری خالی است")
+    with SessionLocal() as db:
+        acc = db.scalar(select(UserAccount).where(
+            UserAccount.server_id == server_id,
+            UserAccount.username == username))
+        if acc is not None and not disabled:
+            exp = _aware(acc.expires_at)
+            if exp and exp <= _now():
+                raise ValueError(
+                    "این اکانت منقضی شده است؛ فعال‌سازی ساده ممکن نیست — از لیست میکروتیک با انتخاب پروفایل تمدیدش کنید")
+    um.set_user_disabled(server_id, username, bool(disabled))
+    with SessionLocal() as db:
+        acc = db.scalar(select(UserAccount).where(
+            UserAccount.server_id == server_id,
+            UserAccount.username == username))
+        _in_bot = acc is not None
+        if acc is not None:
+            if disabled and acc.status == "active":
+                acc.status = "suspended"
+            elif not disabled and acc.status in ("suspended", "disabled", "expired"):
+                acc.status = "active"
+        db.add(AuditLog(
+            actor_type="admin" if actor_id else "system", actor_id=actor_id,
+            action="mikrotik_user_toggled", entity="user_account",
+            entity_id=acc.id if acc else None,
+            detail={"username": username, "server_id": server_id,
+                    "disabled": bool(disabled)}))
+        db.commit()
+        return {"username": username, "server_id": server_id,
+                "disabled": bool(disabled), "in_bot": _in_bot,
+                "account_id": acc.id if acc else None}
+
+
 def delete_account_for_admin(account_id: int, actor_id: Optional[int] = None) -> dict:
     """حذف کامل اکانت (فقط مدیر اصلی از پنل مدیریت صدا می‌زند).
 
@@ -553,7 +649,8 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
         if not name:
             continue
         m = merged.setdefault(name, {"username": name, "disabled": True,
-                                     "sources": [], "shared_users": None})
+                                     "sources": [], "shared_users": None,
+                                     "um_states": [], "um_profiles": []})
         _src = str(item.get("source") or "").strip()
         if _src and _src not in m["sources"]:
             m["sources"].append(_src)
@@ -565,6 +662,10 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
             _sh = 0
         if _sh and (m["shared_users"] is None or _sh > m["shared_users"]):
             m["shared_users"] = _sh
+        for _k116 in ("um_states", "um_profiles"):
+            for _v116 in item.get(_k116) or []:
+                if _v116 not in m[_k116]:
+                    m[_k116].append(_v116)
     with SessionLocal() as db:
         server = db.get(MikroTikServer, server_id)
         server_name = server.name if server else f"سرور #{server_id}"
@@ -602,6 +703,7 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
             "owner_telegram_id": _bot["owner_telegram_id"] if _bot else None,
             "bot_status": _bot["bot_status"] if _bot else None,
             "expiry_category": _exp_cat,
+            "um_states": m["um_states"], "um_profiles": m["um_profiles"],
         })
     return {"server_id": server_id, "server_name": server_name,
             "items": items, "total": len(items),
