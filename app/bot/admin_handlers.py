@@ -3087,6 +3087,8 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE,
     file_id, media_type = None, None
     if getattr(msg, "video", None):
         file_id, media_type = msg.video.file_id, "video"
+    elif getattr(msg, "video_note", None):
+        file_id, media_type = msg.video_note.file_id, "video"
     elif getattr(msg, "animation", None):
         file_id, media_type = msg.animation.file_id, "animation"
     elif getattr(msg, "document", None):

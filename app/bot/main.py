@@ -126,6 +126,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # پیام ورودی مدیر در فلوهای پنل هم از سابقه چت پاک شود (تلاش بی‌صدا)
             _adm_tg = (getattr(getattr(update, "effective_user", None), "id", None)
                        or getattr(getattr(update, "effective_chat", None), "id", None))
+            common.track_sent_message(_adm_tg, getattr(update.message, "message_id", None))
             await common.delete_message_quietly(
                 context.bot, _adm_tg, getattr(update.message, "message_id", None))
     else:
@@ -195,6 +196,12 @@ async def media_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     state = common.get_state(context)
     kind = (state or {}).get("kind") or ""
+    # آیدی پیام ورودی مدیر ردیابی می‌شود تا اگر حذف فوری آن ناموفق بود، در
+    # پاک‌سازی بعدی سابقه چت (شروع مجدد/پنل مدیریت) حذف گردد (نسخه 1.3.101).
+    _flow_cid = getattr(update.effective_chat, "id", None) or (
+        update.effective_user.id if update.effective_user else None)
+    if _flow_cid:
+        common.track_sent_message(_flow_cid, getattr(update.message, "message_id", None))
     if kind in ("adm_backup_channel", "adm_srv_ovpn", "adm_default_ovpn", "adm_tut_new"):
         try:
             if kind == "adm_backup_channel":
@@ -207,8 +214,7 @@ async def media_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # پیام ورودی مدیر در فلوهای پنل (ویدئوی آموزش، فایل کانفیگ و...) هم
             # مثل پیام‌های متنی حذف شود تا سابقه چت مدیر بالا نماند.
             await common.delete_message_quietly(
-                context.bot,
-                update.effective_chat.id if update.effective_chat else None,
+                context.bot, _flow_cid,
                 getattr(update.message, "message_id", None))
         return
     # فایل .ovpn بدون اینکه مدیر اول دکمه آپلود را زده باشد: به‌جای سکوت، راهنمایی کن
@@ -334,7 +340,7 @@ def build_application() -> Application:
     app.add_handler(CallbackQueryHandler(button))
     app.add_handler(MessageHandler(filters.PHOTO, receipt_handler))
     app.add_handler(MessageHandler(
-        filters.Document.ALL | filters.VIDEO | filters.ANIMATION, media_router))
+        filters.Document.ALL | filters.VIDEO | filters.ANIMATION | filters.VIDEO_NOTE, media_router))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
     app.add_error_handler(_error_handler)
     if app.job_queue:

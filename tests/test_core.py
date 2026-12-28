@@ -293,7 +293,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.100")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.101")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -424,7 +424,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.100" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.101" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -517,7 +517,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.100" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.101" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5484,6 +5484,31 @@ check("مدیر میانی با /start: پیام استارت و سابقه قب
       and _ctx100b.bot.send_message.await_count >= 1
       and _ctx100b.user_data == {})
 _common._TRACKED_MSG_IDS.pop(2001, None)
+
+
+print("== ردیابی پیام‌های ورودی مدیر در media_router + جایگزین chat_id (نسخه 1.3.101) ==")
+admin_service.set_setting("admin_msg_ids:111", "[]")
+_common._TRACKED_MSG_IDS.pop(111, None)
+_ctx101 = _NS(user_data={}, bot=_AMock())
+_upd101 = _NS(callback_query=None, effective_user=_NS(id=111),
+              effective_chat=_NS(id=111),
+              message=_NS(document=_NS(file_id="doc101"), video=None, animation=None,
+                          video_note=None, message_id=9401, reply_text=_AMock()))
+_asyncio.run(_bot_main.media_router(_upd101, _ctx101))
+check("فایل ارسالی مدیر خارج از فلو هم ردیابی می‌شود تا در پاک‌سازی بعدی حذف گردد",
+      9401 in _common.tracked_message_ids(111))
+_common._TRACKED_MSG_IDS.pop(111, None)
+
+_ctx101b = _NS(user_data={"state": {"kind": "adm_tut_new", "os": "android",
+                                    "step": 1, "buf": {}}}, bot=_AMock())
+_upd101b = _NS(callback_query=None, effective_user=_NS(id=111), effective_chat=None,
+               message=_NS(video=_NS(file_id="vid101"), video_note=None, animation=None,
+                           document=None, message_id=9402, reply_text=_AMock()))
+_asyncio.run(_bot_main.media_router(_upd101b, _ctx101b))
+check("حذف ویدیوی فلو با جایگزین آیدی کاربر برای chat_id هم کار می‌کند",
+      [(c.kwargs.get("chat_id"), c.kwargs.get("message_id"))
+       for c in _ctx101b.bot.delete_message.call_args_list] == [(111, 9402)])
+_common._TRACKED_MSG_IDS.pop(111, None)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

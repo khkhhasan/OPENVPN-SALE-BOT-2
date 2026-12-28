@@ -826,11 +826,12 @@ def tracked_message_ids(chat_id) -> list[int]:
 
 
 async def delete_message_quietly(bot, chat_id, message_id) -> bool:
-    """حذف بی‌صدای یک پیام مشخص (مثل پیام /start مدیر)؛ خطای تلگرام رد می‌شود."""
+    """حذف یک پیام مشخص (مثل پیام /start مدیر)؛ خطای تلگرام رد می‌شود ولی لاگ می‌گردد."""
     try:
         await bot.delete_message(chat_id=int(chat_id), message_id=int(message_id))
         return True
-    except Exception:  # noqa: BLE001 — پیام قدیمی/مجاز نیست؛ رد شو
+    except Exception as e:  # noqa: BLE001 — پیام قدیمی/مجاز نیست؛ رد شو ولی در لاگ بماند
+        logger.warning("delete_message failed chat=%s msg=%s: %s", chat_id, message_id, e)
         return False
 
 
