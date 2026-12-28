@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.125")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.126")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.125" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.126" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.125" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.126" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -6771,5 +6771,195 @@ _txt125t = str(_q125t.edit_message_text.call_args.args[0])
 check("ویرایش مدت اکانت تست: مدت فعلی در پیام ویرایش نشان داده می‌شود",
       f"مدت اکانت تست (ساعت) فعلی: {_cfg125_now}" in _txt125t)
 
+
+
+
+print("== تست سرتاسری تمدید از داخل ربات: کاربر با تغییر محصول + مدیر از کارت کاربر و نمای همه سرورها (نسخه 1.3.126) ==")
+import datetime as _dt126
+_future126 = _dt126.datetime.now(_dt126.timezone.utc) + _dt126.timedelta(days=33)
+_past126 = _dt126.datetime.now(_dt126.timezone.utc) - _dt126.timedelta(days=5)
+_renew126_calls = []
+_ensure126_calls = []
+def _renew126(_sid, _uname, _prof, _conc=None, concurrent_connections=None, password=None):
+    _renew126_calls.append((_sid, _uname, _prof,
+                            _conc if _conc is not None else concurrent_connections,
+                            password))
+def _ensure126(_sid, _pname, _vol, _val="30d"):
+    _ensure126_calls.append((_sid, _pname, _vol, _val))
+    return f"prof126-{_pname}"
+def _live126_item(_uname, _acc_id, _tg, _conc, _disabled):
+    return {"username": _uname, "in_bot": True, "bot_account_id": _acc_id,
+            "disabled": _disabled, "shared_users": _conc,
+            "sources": ["user-manager"],
+            "expiry_category": "expired" if _disabled else "valid",
+            "um_states": [], "um_profiles": [], "owner_telegram_id": _tg}
+_live126 = {"items": []}
+_orig_renew126 = um.renew_user
+_orig_ensure126 = um.ensure_profile_and_limitation
+_orig_listprof126 = um.list_um_profiles
+_orig_getexp126 = um.get_user_expiry
+_orig_lmfa126 = _adm_h.list_mikrotik_users_for_admin
+um.renew_user = _renew126  # type: ignore
+um.ensure_profile_and_limitation = _ensure126  # type: ignore
+um.list_um_profiles = lambda _sid: ["Prof126A", "Prof126B"]  # type: ignore
+um.get_user_expiry = lambda _sid, _u: _future126  # type: ignore
+_adm_h.list_mikrotik_users_for_admin = lambda _sid: {  # type: ignore
+    "items": [dict(x) for x in _live126["items"]] if _sid == server_id else [],
+    "errors": [], "server_name": "Srv126"}
+try:
+    # --- الف) تمدید توسط خود کاربر از داخل ربات، با محصول دیگر (پرداخت کیف پول) ---
+    with SessionLocal() as _db126:
+        _u126 = User(telegram_id=8881261, first_name="Renew126", status="active")
+        _db126.add(_u126); _db126.flush()
+        _acc126 = UserAccount(
+            user_id=_u126.id, username="renew126acc",
+            password_encrypted=encrypt("Pw126secret"), server_id=server_id,
+            product_id=product_id, status="active",
+            expires_at=_future126 - _dt126.timedelta(days=23),
+            volume_limit_bytes=1024 ** 3, volume_used_bytes=999000,
+            download_used_bytes=700000, upload_used_bytes=299000,
+            concurrent_limit=3)
+        _db126.add(_acc126); _db126.commit()
+        _u126_id, _acc126_id = _u126.id, _acc126.id
+    wallet.credit(_u126_id, 50_000_000, "gift", note="تست 126")
+    _p126 = admin_service.create_product({
+        "name": "Renew126NewProd", "price": 555000, "duration_days": 90,
+        "volume_bytes": 8 * 1024 ** 3})
+    _ctx126 = _NS(user_data={}, bot=_AMock())
+    _d126 = f"renewacc:{_acc126_id}"
+    _upd126, _q126 = _fake_cb(_d126, tg=8881261)
+    _asyncio.run(_usr_h.handle_callback(_upd126, _ctx126, _d126, 8881261))
+    _args126, _kwargs126 = _q126.edit_message_text.call_args
+    _mk126 = _kwargs126.get("reply_markup") or (_args126[1] if len(_args126) > 1 else None)
+    _cbs126 = _markup_cbs(_mk126) if _mk126 else []
+    _d126b = f"renewprod:{_p126.id}"
+    _upd126b, _q126b = _fake_cb(_d126b, tg=8881261)
+    _asyncio.run(_usr_h.handle_callback(_upd126b, _ctx126, _d126b, 8881261))
+    _txt126b = str(_q126b.edit_message_text.call_args.args[0])
+    _upd126c, _q126c = _fake_cb("pay_wallet", tg=8881261)
+    _asyncio.run(_usr_h.handle_callback(_upd126c, _ctx126, "pay_wallet", 8881261))
+    _txt126c = str(_q126c.edit_message_text.call_args.args[0])
+    with SessionLocal() as _db126b:
+        _acc126_after = _db126b.get(UserAccount, _acc126_id)
+    check("تمدید کاربر از ربات با محصول دیگر: محصول و سقف حجم عوض شد و مصرف قبلی کامل صفر شد",
+          f"renewprod:{_p126.id}" in _cbs126
+          and "Renew126NewProd" in _txt126b
+          and _acc126_after.product_id == _p126.id
+          and _acc126_after.volume_limit_bytes == 8 * 1024 ** 3
+          and _acc126_after.volume_used_bytes == 0
+          and _acc126_after.download_used_bytes == 0
+          and _acc126_after.upload_used_bytes == 0
+          and _acc126_after.status == "active")
+    check("تمدید کاربر از ربات: روی سرور پروفایل محصول جدید با بازسازی کاربر UM (همان رمز) فعال شد تا مصرف سرور هم صفر شود",
+          _ensure126_calls == [(server_id, "Renew126NewProd", 8 * 1024 ** 3, "90d")]
+          and _renew126_calls == [(server_id, "renew126acc", "prof126-Renew126NewProd", 3, "Pw126secret")]
+          and "مصرف شما صفر شد" in _txt126c)
+
+    # --- ب) تمدید مدیر از بخش کاربران (کارت کاربر) با پروفایل دیگر ---
+    with SessionLocal() as _db126c:
+        _u126b = User(telegram_id=8881262, first_name="Adm126", status="active")
+        _db126c.add(_u126b); _db126c.flush()
+        _acc126b = UserAccount(
+            user_id=_u126b.id, username="adm126acc",
+            password_encrypted=encrypt("Adm126pw"), server_id=server_id,
+            product_id=product_id, status="disabled", expires_at=_past126,
+            volume_limit_bytes=2 * 1024 ** 3, volume_used_bytes=888000,
+            download_used_bytes=600000, upload_used_bytes=288000,
+            concurrent_limit=2)
+        _db126c.add(_acc126b); _db126c.commit()
+        _u126b_id, _acc126b_id = _u126b.id, _acc126b.id
+    _live126["items"].append(_live126_item("adm126acc", _acc126b_id, 8881262, 2, True))
+    _d126d = f"adm:accprof:{_acc126b_id}:u{_u126b_id}:1"
+    _upd126d, _q126d = _fake_cb(_d126d, tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd126d, _NS(user_data={}, bot=_AMock()), _d126d, 111))
+    _txt126d = str(_q126d.edit_message_text.call_args.args[0])
+    _d126e = f"adm:accprofok:{_acc126b_id}:1:u{_u126b_id}"
+    _upd126e, _q126e = _fake_cb(_d126e, tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd126e, _NS(user_data={}, bot=_AMock()), _d126e, 111))
+    _txt126e = str(_q126e.edit_message_text.call_args.args[0])
+    with SessionLocal() as _db126d:
+        _acc126b_after = _db126d.get(UserAccount, _acc126b_id)
+    _exp126b = _acc126b_after.expires_at
+    if _exp126b is not None and _exp126b.tzinfo is None:
+        _exp126b = _exp126b.replace(tzinfo=_dt126.timezone.utc)
+    check("تمدید مدیر از بخش کاربران با پروفایل دیگر: مصرف دیتابیس صفر، اکانت فعال و انقضا از سرور تازه شد",
+          "Prof126B" in _txt126d
+          and _acc126b_after.volume_used_bytes == 0
+          and _acc126b_after.download_used_bytes == 0
+          and _acc126b_after.upload_used_bytes == 0
+          and _acc126b_after.status == "active"
+          and _exp126b is not None
+          and (_exp126b - _dt126.datetime.now(_dt126.timezone.utc)).days >= 30)
+    check("تمدید مدیر از بخش کاربران: روی سرور پروفایل انتخابی با بازسازی UM (رمز ذخیره‌شده) اعمال شد",
+          _renew126_calls[-1] == (server_id, "adm126acc", "Prof126B", 2, "Adm126pw")
+          and "مصرف کاربر صفر شد" in _txt126e)
+
+    # --- ج) تمدید مدیر از نمای «همه کاربران میکروتیک» (همه سرورها)، اکانت بدون رمز ذخیره‌شده ---
+    with SessionLocal() as _db126e:
+        _u126c = User(telegram_id=8881263, first_name="All126", status="active")
+        _db126e.add(_u126c); _db126e.flush()
+        _acc126c = UserAccount(
+            user_id=_u126c.id, username="all126acc",
+            password_encrypted="", server_id=server_id,
+            product_id=product_id, status="disabled", expires_at=_past126,
+            volume_limit_bytes=1024 ** 3, volume_used_bytes=777000,
+            download_used_bytes=500000, upload_used_bytes=277000,
+            concurrent_limit=1)
+        _db126e.add(_acc126c); _db126e.commit()
+        _u126c_id, _acc126c_id = _u126c.id, _acc126c.id
+    _live126["items"].append(_live126_item("all126acc", _acc126c_id, 8881263, 1, True))
+    _d126f = "adm:allmktprofok:q_all126acc:1:0:0"
+    _upd126f, _q126f = _fake_cb(_d126f, tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd126f, _NS(user_data={}, bot=_AMock()), _d126f, 111))
+    _txt126f = str(_q126f.edit_message_text.call_args.args[0])
+    with SessionLocal() as _db126f:
+        _acc126c_after = _db126f.get(UserAccount, _acc126c_id)
+    _gen126 = _renew126_calls[-1][4] if _renew126_calls else None
+    check("تمدید مدیر از نمای همه سرورها: مصرف صفر و اکانت فعال شد؛ رمز تازه ساخته، در DB ذخیره و به مدیر نشان داده شد",
+          _renew126_calls[-1][:4] == (server_id, "all126acc", "Prof126A", 1)
+          and bool(_gen126)
+          and _gen126 in _txt126f
+          and "رمز جدید کاربر" in _txt126f
+          and decrypt(_acc126c_after.password_encrypted) == _gen126
+          and _acc126c_after.volume_used_bytes == 0
+          and _acc126c_after.download_used_bytes == 0
+          and _acc126c_after.upload_used_bytes == 0
+          and _acc126c_after.status == "active")
+
+    # --- د) تمدید مدیر از فهرست تفصیلی یک سرور (مسیر سوم مدیر) ---
+    with SessionLocal() as _db126g:
+        _u126d = User(telegram_id=8881264, first_name="Mkt126", status="active")
+        _db126g.add(_u126d); _db126g.flush()
+        _acc126d = UserAccount(
+            user_id=_u126d.id, username="mkt126acc",
+            password_encrypted=encrypt("Mkt126pw"), server_id=server_id,
+            product_id=product_id, status="disabled", expires_at=_past126,
+            volume_limit_bytes=1024 ** 3, volume_used_bytes=666000,
+            download_used_bytes=400000, upload_used_bytes=266000,
+            concurrent_limit=3)
+        _db126g.add(_acc126d); _db126g.commit()
+        _u126d_id, _acc126d_id = _u126d.id, _acc126d.id
+    _live126["items"].append(_live126_item("mkt126acc", _acc126d_id, 8881264, 3, True))
+    _d126g = f"adm:mktprofok:{server_id}:1:q_mkt126acc:0:1"
+    _upd126g, _q126g = _fake_cb(_d126g, tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd126g, _NS(user_data={}, bot=_AMock()), _d126g, 111))
+    with SessionLocal() as _db126h:
+        _acc126d_after = _db126h.get(UserAccount, _acc126d_id)
+    check("تمدید مدیر از فهرست یک سرور با پروفایل دیگر: مصرف صفر و روی سرور با بازسازی UM اعمال شد",
+          _renew126_calls[-1] == (server_id, "mkt126acc", "Prof126B", 3, "Mkt126pw")
+          and _acc126d_after.volume_used_bytes == 0
+          and _acc126d_after.download_used_bytes == 0
+          and _acc126d_after.upload_used_bytes == 0
+          and _acc126d_after.status == "active")
+finally:
+    um.renew_user = _orig_renew126  # type: ignore
+    um.ensure_profile_and_limitation = _orig_ensure126  # type: ignore
+    um.list_um_profiles = _orig_listprof126  # type: ignore
+    um.get_user_expiry = _orig_getexp126  # type: ignore
+    _adm_h.list_mikrotik_users_for_admin = _orig_lmfa126  # type: ignore
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
