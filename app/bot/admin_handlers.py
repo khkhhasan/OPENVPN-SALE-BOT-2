@@ -660,6 +660,7 @@ async def _show_products_admin(update: Update, tg_id: int):
     items = [(f"{'✅' if p.is_active else '⏸'} {p.name} — {rial(p.price)}",
               f"adm:prod:{p.id}") for p in products]
     items.append(("➕ محصول جدید", "adm:prodnew"))
+    items.append(("💰 تغییر دسته‌جمعی قیمت همه محصولات", "adm:prodpricebulk"))
     await safe_edit(update.callback_query, "📦 مدیریت محصولات:",
                     reply_markup=list_keyboard(items, "admin", cols=1))
 
@@ -2656,6 +2657,37 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         set_state(context, "adm_prod_new", step=4, buf=_buf)
         await safe_edit(q, PROD_NEW_STEPS[-1][1] + "\n\n🖥 سرور را انتخاب کنید:",
                         reply_markup=_prod_new_profile_server_keyboard())
+    elif route == "prodpricebulk":
+        if await _deny(update, tg_id, "products"):
+            return True
+        _n_bulk = len(admin_service.list_products())
+        set_state(context, "adm_prod_bulk_price")
+        await safe_edit(q,
+                        "💰 تغییر دسته‌جمعی قیمت همه محصولات\n\n"
+                        f"همه {_n_bulk} محصول (فعال و غیرفعال) تغییر می‌کنند.\n"
+                        "مبلغ را به ریال ارسال کنید:\n"
+                        "• افزایش: عدد مثبت (مثلاً 100000 یا +100000)\n"
+                        "• کاهش: عدد منفی (مثلاً -50000)\n"
+                        "• بدون علامت، افزایش حساب می‌شود.\n\n"
+                        "قیمت هیچ محصولی کمتر از صفر نمی‌شود.",
+                        reply_markup=back_only("adm:products"))
+    elif route.startswith("prodpricebulkdo:"):
+        if await _deny(update, tg_id, "products"):
+            return True
+        try:
+            _delta_bulk = int(route.split(":", 1)[1])
+            _res_bulk = admin_service.bulk_adjust_product_prices(_delta_bulk)
+        except ValueError as e:
+            await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("adm:products"))
+            return True
+        _amt_bulk = f"+{rial(_delta_bulk)}" if _delta_bulk > 0 else f"-{rial(-_delta_bulk)}"
+        _txt_bulk = (f"✅ قیمت‌ها به‌روز شدند.\n"
+                     f"مبلغ اعمال‌شده روی همه محصولات: {_amt_bulk}\n"
+                     f"محصولات تغییرکرده: {_res_bulk['changed']} از {_res_bulk['total']}")
+        if _res_bulk["clamped"]:
+            _txt_bulk += (f"\n⚠️ {_res_bulk['clamped']} محصول به کف صفر رسیدند "
+                          "(قیمت منفی نمی‌شود).")
+        await safe_edit(q, _txt_bulk, reply_markup=back_only("adm:products"))
     elif route == "prodnew":
         if await _deny(update, tg_id, "products"):
             return True
@@ -4019,6 +4051,29 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             int(state["pid"]), state["field"], text)
         await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg,
                                         reply_markup=back_only(f"adm:prod:{int(state['pid'])}"))
+        return True
+
+    if kind == "adm_prod_bulk_price":
+        try:
+            _delta_bulk = admin_service.parse_price_delta(text)
+        except ValueError as e:
+            await update.message.reply_text(
+                f"⚠️ {e}\nمبلغ درست را بفرستید یا با بازگشت انصراف دهید.",
+                reply_markup=back_only("adm:products"))
+            return True
+        clear_state(context)
+        _n_bulk = len(admin_service.list_products())
+        _amt_bulk = f"+{rial(_delta_bulk)}" if _delta_bulk > 0 else f"-{rial(-_delta_bulk)}"
+        _verb_bulk = "افزایش" if _delta_bulk > 0 else "کاهش"
+        await update.message.reply_text(
+            "💰 تغییر دسته‌جمعی قیمت همه محصولات\n\n"
+            f"مبلغ {_verb_bulk}: {_amt_bulk}\n"
+            f"روی همه {_n_bulk} محصول (فعال و غیرفعال) اعمال می‌شود.\n"
+            "قیمت هیچ محصولی کمتر از صفر نمی‌شود.\n\nمطمئن هستید؟",
+            reply_markup=menu(
+                [[(f"✅ بله، {_verb_bulk} بده", f"adm:prodpricebulkdo:{_delta_bulk}")],
+                 [("❌ انصراف", "adm:products")]],
+                "adm:products"))
         return True
 
     if kind == "adm_prod_new_profile":

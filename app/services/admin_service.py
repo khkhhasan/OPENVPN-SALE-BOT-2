@@ -596,6 +596,43 @@ def _parse_int(raw: str, field_fa: str) -> int:
         raise ValueError(f"مقدار «{field_fa}» باید عدد باشد")
 
 
+def parse_price_delta(raw: str) -> int:
+    """پارس مبلغ تغییر دسته‌جمعی قیمت (نسخه 1.3.121): علامت‌دار؛ بدون علامت = افزایش."""
+    t = (str(raw or "").strip().replace(",", "").replace("٬", "")
+         .replace(" ", "").replace("−", "-"))
+    try:
+        v = int(t)
+    except (TypeError, ValueError):
+        raise ValueError("مبلغ باید عدد باشد؛ مثلاً 100000 برای افزایش یا -50000 برای کاهش")
+    if v == 0:
+        raise ValueError("مبلغ صفر تغییری ایجاد نمی‌کند")
+    return v
+
+
+def bulk_adjust_product_prices(delta_rial: int) -> dict:
+    """اضافه/کسر مبلغ ثابت (ریال) به قیمت همه محصولات (نسخه 1.3.121).
+
+    قیمت هیچ محصولی کمتر از صفر نمی‌شود؛ محصولاتی که به کف صفر می‌رسند شمرده
+    می‌شوند. خروجی: {"changed": تعداد تغییرکرده، "clamped": تعداد رسیده به صفر، "total": کل}.
+    """
+    delta = int(delta_rial or 0)
+    if delta == 0:
+        raise ValueError("مبلغ صفر تغییری ایجاد نمی‌کند")
+    with SessionLocal() as db:
+        rows = db.scalars(select(Product)).all()
+        changed = clamped = 0
+        for p in rows:
+            raw_new = int(p.price or 0) + delta
+            new_price = max(0, raw_new)
+            if new_price != int(p.price or 0):
+                p.price = new_price
+                changed += 1
+                if raw_new < 0:
+                    clamped += 1
+        db.commit()
+        return {"changed": changed, "clamped": clamped, "total": len(rows)}
+
+
 def update_product_field(product_id: int, field: str, raw: str) -> tuple[bool, str]:
     with SessionLocal() as db:
         p = db.get(Product, product_id)

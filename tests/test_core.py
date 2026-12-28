@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.120")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.121")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.120" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.121" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.120" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.121" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -6352,6 +6352,65 @@ try:
                         ("🛠 پنل مدیریت", "admin")])
 finally:
     _adm_h.list_mikrotik_users_for_admin = _orig_lmfa120
+
+
+print("== تغییر دسته‌جمعی قیمت همه محصولات (نسخه 1.3.121) ==")
+check("پارس مبلغ تغییر قیمت: با علامت، بدون علامت و ارقام فارسی",
+      admin_service.parse_price_delta("+100000") == 100000
+      and admin_service.parse_price_delta("100000") == 100000
+      and admin_service.parse_price_delta("-50000") == -50000
+      and admin_service.parse_price_delta("۵۰٬۰۰۰") == 50000)
+_bad_ok121 = True
+for _bad121 in ("0", "abc", ""):
+    try:
+        admin_service.parse_price_delta(_bad121)
+        _bad_ok121 = False
+    except ValueError:
+        pass
+check("مبلغ صفر یا غیرعددی برای تغییر دسته‌جمعی رد می‌شود", _bad_ok121)
+_pa121 = admin_service.create_product({"name": "Bulk121A", "price": 100000})
+_pb121 = admin_service.create_product({"name": "Bulk121B", "price": 30000})
+_res121 = admin_service.bulk_adjust_product_prices(50000)
+check("افزایش دسته‌جمعی: قیمت هر محصول دقیقاً به اندازه مبلغ زیاد می‌شود",
+      admin_service.get_product(_pa121.id).price == 150000
+      and admin_service.get_product(_pb121.id).price == 80000
+      and _res121["changed"] >= 2 and _res121["clamped"] == 0)
+_res121b = admin_service.bulk_adjust_product_prices(-200000)
+check("کاهش دسته‌جمعی: قیمت کمتر از صفر نمی‌شود و محصول‌های رسیده به کف صفر گزارش می‌شوند",
+      admin_service.get_product(_pa121.id).price == 0
+      and admin_service.get_product(_pb121.id).price == 0
+      and _res121b["clamped"] >= 2)
+_upd121, _q121 = _fake_cb("adm:products", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd121, _NS(user_data={}, bot=_AMock()), "adm:products", 111))
+check("صفحه محصولات دکمه تغییر دسته‌جمعی قیمت دارد",
+      "adm:prodpricebulk" in _markup_cbs(
+          _q121.edit_message_text.call_args.kwargs["reply_markup"]))
+_pc121 = admin_service.create_product({"name": "Bulk121C", "price": 70000})
+_ctx121 = _NS(user_data={}, bot=_AMock())
+_upd121b, _q121b = _fake_cb("adm:prodpricebulk", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd121b, _ctx121, "adm:prodpricebulk", 111))
+check("دکمه تغییر دسته‌جمعی حالت دریافت مبلغ را فعال می‌کند",
+      (_ctx121.user_data.get("state") or {}).get("kind") == "adm_prod_bulk_price")
+_txt121bad = _NS(effective_user=_NS(id=111),
+                 message=_NS(text="abc", reply_text=_AMock()))
+_asyncio.run(_adm_h.handle_text(_txt121bad, _ctx121, _ctx121.user_data["state"], "abc"))
+check("مبلغ نامعتبر رد می‌شود و حالت دریافت مبلغ باقی می‌ماند",
+      "⚠️" in str(_txt121bad.message.reply_text.call_args.args[0])
+      and (_ctx121.user_data.get("state") or {}).get("kind") == "adm_prod_bulk_price")
+_txt121 = _NS(effective_user=_NS(id=111),
+              message=_NS(text="-20000", reply_text=_AMock()))
+_asyncio.run(_adm_h.handle_text(_txt121, _ctx121, _ctx121.user_data["state"], "-20000"))
+_conf121_cbs = _markup_cbs(_txt121.message.reply_text.call_args.kwargs["reply_markup"])
+check("پس از ارسال مبلغ، صفحه تأیید با دکمه اعمال همان مبلغ نشان داده می‌شود",
+      "adm:prodpricebulkdo:-20000" in _conf121_cbs
+      and "مطمئن" in str(_txt121.message.reply_text.call_args.args[0]))
+_upd121c, _q121c = _fake_cb("adm:prodpricebulkdo:-20000", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd121c, _ctx121, "adm:prodpricebulkdo:-20000", 111))
+check("تأیید: مبلغ از قیمت محصولات کم می‌شود و نتیجه گزارش می‌شود",
+      admin_service.get_product(_pc121.id).price == 50000
+      and "به‌روز شدند" in str(_q121c.edit_message_text.call_args.args[0]))
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
