@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.113")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.114")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.113" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.114" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.113" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.114" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5899,9 +5899,9 @@ check("بخش همه کاربران یکجا: کاربران با وضعیت ف�
       and "AllUsersBlocked112" in _txt112 and "مسدود در ربات" in _txt112
       and any("AllUsersActive112" in _l and "فعال" in _l for _l in _labels112)
       and f"adm:user:{_u112a_id}" in _cbs112
-      and "adm:allusersflt:cat_active" in _cbs112
-      and "adm:allusersflt:cat_inactive" in _cbs112
-      and "adm:allusersflt:cat_blocked" in _cbs112)
+      and "adm:allusersflt:exp_valid" in _cbs112
+      and "adm:allusersflt:exp_expired" in _cbs112
+      and "adm:allusersflt:exp_noaccount" in _cbs112)
 _upd112b, _q112b = _fake_cb("adm:allusersflt:blocked", tg=111)
 _asyncio.run(_adm_h.handle_callback(
     _upd112b, _NS(user_data={}, bot=_AMock()), "adm:allusersflt:blocked", 111))
@@ -5951,10 +5951,63 @@ check("نمای دسته غیرفعال: کاربر غیرفعال دیده می
       "CatInactive113" in _txt113 and "AllUsersActive112" not in _txt113
       and "AllUsersBlocked112" not in _txt113
       and "کاربران غیرفعال" in _txt113 and "دسته‌بندی:" in _txt113
-      and "کاربران فعال:" in _txt113
-      and any("غیرفعال (" in _l for _l in _labels113)
-      and "adm:allusersflt:cat_active" in _cbs113
-      and "adm:allusersflt:cat_blocked" in _cbs113)
+      and "غیرمنقضی:" in _txt113
+      and any("غیرمنقضی (" in _l for _l in _labels113)
+      and "adm:allusersflt:exp_valid" in _cbs113
+      and "adm:allusersflt:exp_expired" in _cbs113)
+
+
+print("== دسته‌بندی انقضای کاربران: غیرمنقضی/منقضی/بدون اکانت (نسخه 1.3.114) ==")
+import datetime as _dt114
+_future114 = _dt114.datetime.now(_dt114.timezone.utc) + _dt114.timedelta(days=30)
+_past114 = _dt114.datetime.now(_dt114.timezone.utc) - _dt114.timedelta(days=1)
+with SessionLocal() as _db114:
+    _u114v = User(telegram_id=8881141, first_name="ExpValid114",
+                  username="exp114valid", status="active")
+    _db114.add(_u114v); _db114.flush()
+    _db114.add(UserAccount(user_id=_u114v.id, username="exp114vacc",
+                           password_encrypted="", server_id=server_id,
+                           status="active", expires_at=_future114))
+    _u114s = User(telegram_id=8881142, first_name="ExpStale114",
+                  username="exp114stale", status="active")
+    _db114.add(_u114s); _db114.flush()
+    _db114.add(UserAccount(user_id=_u114s.id, username="exp114sacc",
+                           password_encrypted="", server_id=server_id,
+                           status="active", expires_at=_past114))
+    _u114n = User(telegram_id=8881143, first_name="ExpNoAcc114",
+                  username="exp114noacc", status="active")
+    _db114.add(_u114n); _db114.flush()
+    _db114.commit()
+    _u114v_id, _u114s_id, _u114n_id = _u114v.id, _u114s.id, _u114n.id
+_l114_valid = admin_service.list_users(1, 50, None, "exp_valid")
+_ids114_valid = {u["id"] for u in _l114_valid["items"]}
+_l114_exp = admin_service.list_users(1, 50, None, "exp_expired")
+_ids114_exp = {u["id"] for u in _l114_exp["items"]}
+_l114_noacc = admin_service.list_users(1, 50, None, "exp_noaccount")
+_ids114_noacc = {u["id"] for u in _l114_noacc["items"]}
+_sm114 = (admin_service.list_users(1, 50, None, "all").get("summary") or {})
+check("دسته غیرمنقضی: اکانت فعالِ آینده‌دار و اکانت فعال بدون تاریخ، غیرمنقضی‌اند (منقضی‌شده و تاریخ‌گذشته نیستند)",
+      _u114v_id in _ids114_valid and _u112a_id in _ids114_valid
+      and _u114s_id not in _ids114_valid and _u112b_id not in _ids114_valid
+      and _u114n_id not in _ids114_valid
+      and all(u.get("has_valid_account") for u in _l114_valid["items"]))
+check("دسته منقضی و بدون اکانت جدا هستند و هر سه دسته کل کاربران را پوشش می‌دهند",
+      _u114s_id in _ids114_exp and _u112b_id in _ids114_exp
+      and _u114n_id not in _ids114_exp and _u114v_id not in _ids114_exp
+      and _u114n_id in _ids114_noacc and _u114v_id not in _ids114_noacc
+      and not (_ids114_valid & _ids114_exp) and not (_ids114_valid & _ids114_noacc)
+      and _sm114.get("exp_valid", 0) >= 1 and _sm114.get("exp_expired", 0) >= 1
+      and _sm114.get("exp_noaccount", 0) >= 1
+      and _sm114.get("exp_valid", 0) + _sm114.get("exp_expired", 0)
+      + _sm114.get("exp_noaccount", 0) == _sm114.get("total", -1))
+_upd114, _q114 = _fake_cb("adm:allusersflt:exp_expired", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd114, _NS(user_data={}, bot=_AMock()), "adm:allusersflt:exp_expired", 111))
+_txt114 = str(_q114.edit_message_text.call_args.args[0])
+check("نمای دسته منقضی: کاربر منقضی با برچسب منقضی دیده می‌شود و کاربر غیرمنقضی نه",
+      "ExpStale114" in _txt114 and "ExpValid114" not in _txt114
+      and "⏰ منقضی" in _txt114 and "غیرمنقضی:" in _txt114
+      and "دسته‌بندی:" in _txt114)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

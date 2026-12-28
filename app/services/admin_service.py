@@ -1105,6 +1105,10 @@ def list_users(page: int = 1, per_page: int = 10,
     کاربران فعال (فعال در ربات و دارای اکانت VPN فعال)، کاربران غیرفعال
     (فعال در ربات ولی بدون اکانت فعال) و کاربران مسدود در ربات؛ این سه
     دسته روی هم همه کاربران محدوده را بدون هم‌پوشانی پوشش می‌دهند.
+    دسته‌بندی انقضا نسخه 1.3.114: exp_valid | exp_expired | exp_noaccount
+    یعنی غیرمنقضی (دست‌کم یک اکانت فعالِ تاریخ‌نگذشته دارد)، منقضی
+    (اکانت دارد ولی هیچ اکانت فعالِ تاریخ‌نگذشته‌ای ندارد) و بدون اکانت؛
+    این سه هم همه کاربران محدوده را بدون هم‌پوشانی پوشش می‌دهند.
     خروجی علاوه بر آیتم‌ها، شمار اکانت‌های هر کاربر (accounts_*) و خلاصه وضعیت
     کل محدوده (summary: فعال/مسدود در ربات، دارای/بدون اکانت فعال، اکانت بدون مالک)
     را هم دارد تا بخش «همه کاربران یکجا» وضعیت هر کاربر را نشان دهد.
@@ -1113,7 +1117,8 @@ def list_users(page: int = 1, per_page: int = 10,
     per_page = max(1, min(200, int(per_page or 10)))
     flt = str(account_filter or "all")
     if flt not in ("all", "active", "blocked", "has_active", "no_active",
-                  "cat_active", "cat_inactive", "cat_blocked"):
+                  "cat_active", "cat_inactive", "cat_blocked",
+                  "exp_valid", "exp_expired", "exp_noaccount"):
         flt = "all"
     with SessionLocal() as db:
         _backfill_support_admins(db)
@@ -1148,6 +1153,26 @@ def list_users(page: int = 1, per_page: int = 10,
                            if _scope_status.get(uid) == "active"}
         _cat_inactive_ids = {uid for uid, st in _scope_status.items()
                              if st == "active" and uid not in active_ids}
+        # دسته‌های انقضا (نسخه 1.3.114): اکانت فعالِ تاریخ‌نگذشته =
+        # وضعیت active و (بدون تاریخ انقضا یا انقضا در آینده) — هم‌سو با جاب انقضا.
+        _now_exp = _now()
+        _exp_q = (select(UserAccount.user_id, UserAccount.status,
+                         UserAccount.expires_at)
+                  .join(User, User.id == UserAccount.user_id))
+        if support_admin_id is not None:
+            _exp_q = _exp_q.where(User.support_admin_id == support_admin_id)
+        _valid_by_user: dict[int, int] = {}
+        for _uid2, _st2, _exp2 in db.execute(_exp_q).all():
+            if _uid2 is None or str(_st2) != "active":
+                continue
+            if _exp2 is None or _aware(_exp2) > _now_exp:
+                _uid2 = int(_uid2)
+                _valid_by_user[_uid2] = _valid_by_user.get(_uid2, 0) + 1
+        _exp_valid_ids = set(_valid_by_user)
+        _exp_expired_ids = {uid for uid in acc_by_user
+                            if uid not in _exp_valid_ids}
+        _exp_noacc_ids = {uid for uid in _scope_status
+                          if uid not in acc_by_user}
         _q = _scoped_q()
         if flt == "active":
             _q = _q.where(User.status == "active")
@@ -1161,6 +1186,12 @@ def list_users(page: int = 1, per_page: int = 10,
                           User.id.in_(sorted(_cat_inactive_ids) or [-1]))
         elif flt == "cat_blocked":
             _q = _q.where(User.status == "blocked")
+        elif flt == "exp_valid":
+            _q = _q.where(User.id.in_(sorted(_exp_valid_ids) or [-1]))
+        elif flt == "exp_expired":
+            _q = _q.where(User.id.in_(sorted(_exp_expired_ids) or [-1]))
+        elif flt == "exp_noaccount":
+            _q = _q.where(User.id.in_(sorted(_exp_noacc_ids) or [-1]))
         elif flt == "has_active":
             _q = _q.where(User.id.in_(sorted(active_ids) or [-1]))
         elif flt == "no_active":
@@ -1186,6 +1217,10 @@ def list_users(page: int = 1, per_page: int = 10,
                 "accounts_suspended": int(_m.get("suspended") or 0),
                 "accounts_disabled": int(_m.get("disabled") or 0),
                 "has_active_account": bool(_m.get("active")),
+                "accounts_valid": int(_valid_by_user.get(u.id, 0)),
+                "has_valid_account": bool(_valid_by_user.get(u.id)),
+                "expiry_category": ("valid" if _valid_by_user.get(u.id)
+                                    else ("expired" if _m else "none")),
             })
         summary = {
             "total": total_all,
@@ -1194,6 +1229,9 @@ def list_users(page: int = 1, per_page: int = 10,
             "cat_active": len(_cat_active_ids),
             "cat_inactive": len(_cat_inactive_ids),
             "cat_blocked": _count(_scoped_q("blocked")),
+            "exp_valid": len(_exp_valid_ids),
+            "exp_expired": len(_exp_expired_ids),
+            "exp_noaccount": len(_exp_noacc_ids),
             "with_active_account": len(active_ids),
             "without_active_account": max(total_all - len(active_ids), 0),
             "unclaimed_accounts": int(db.scalar(

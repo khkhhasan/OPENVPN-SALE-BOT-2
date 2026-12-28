@@ -1039,15 +1039,16 @@ async def _show_users_admin(update: Update, tg_id: int, page: int = 1):
 async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
                                 flt: str = "all"):
     """بخش «همه کاربران یکجا» (نسخه 1.3.112): همه کاربران در یک صفحه با خلاصه
-    وضعیت‌ها؛ جلوی نام هر کاربر وضعیتش در ربات (فعال/مسدود) و وضعیت اکانت
-    VPN او (اکانت فعال دارد یا نه) نوشته شده و با فیلترها می‌توان فقط
-    فعال‌ها، مسدودها یا دارای اکانت فعال را دید. روی هر کاربر = پنل او."""
+    وضعیت‌ها؛ جلوی نام هر کاربر وضعیتش در ربات (فعال/مسدود) و انقضای اکانت
+    VPN او (غیرمنقضی/منقضی/بدون اکانت) نوشته شده و با دسته‌بندی انقضای
+    نسخه 1.3.114 می‌توان هر دسته را جدا دید. روی هر کاربر = پنل او."""
     if await _deny(update, tg_id, "users"):
         return
     _scope = _support_scope_id(tg_id)
     _flt = str(flt or "all")
     if _flt not in ("all", "active", "blocked", "has_active", "no_active",
-                  "cat_active", "cat_inactive", "cat_blocked"):
+                  "cat_active", "cat_inactive", "cat_blocked",
+                  "exp_valid", "exp_expired", "exp_noaccount"):
         _flt = "all"
     data = admin_service.list_users(page, 50, _scope, _flt)
     _sm = data.get("summary") or {}
@@ -1056,14 +1057,16 @@ async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
                "no_active": "⏰ بدون اکانت فعال",
                "cat_active": "🟢 کاربران فعال",
                "cat_inactive": "🔴 کاربران غیرفعال",
-               "cat_blocked": "⛔ کاربران مسدود"}[_flt]
+               "cat_blocked": "⛔ کاربران مسدود",
+               "exp_valid": "🟢 غیرمنقضی", "exp_expired": "⏰ منقضی",
+               "exp_noaccount": "📭 بدون اکانت"}[_flt]
     _title = ("📋 کاربران من — همه یکجا" if _scope is not None
               else "📋 همه کاربران یکجا")
     lines = [
         f"{_title} ({_sm.get('total', data['total'])} کاربر)",
         f"🟢 فعال در ربات: {_sm.get('bot_active', 0)} | ⛔ مسدود در ربات: {_sm.get('bot_blocked', 0)}",
         f"✅ دارای اکانت فعال: {_sm.get('with_active_account', 0)} | ⏰ بدون اکانت فعال: {_sm.get('without_active_account', 0)}",
-        f"🟢 کاربران فعال: {_sm.get('cat_active', 0)} | 🔴 کاربران غیرفعال: {_sm.get('cat_inactive', 0)} | ⛔ مسدود: {_sm.get('cat_blocked', 0)}",
+        f"🟢 غیرمنقضی: {_sm.get('exp_valid', 0)} | ⏰ منقضی: {_sm.get('exp_expired', 0)} | 📭 بدون اکانت: {_sm.get('exp_noaccount', 0)}",
     ]
     if _sm.get("unclaimed_accounts"):
         lines.append(f"🔑 اکانت بدون مالک (Claim نشده): {_sm['unclaimed_accounts']}")
@@ -1072,7 +1075,7 @@ async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
         f"نمایش: {_flt_fa} — {data['total']} کاربر"
         + (f" — صفحه {data['page']} از {data['pages']}" if data["pages"] > 1
            else " — همه در همین صفحه"),
-        "دسته‌بندی: 🟢 فعال = فعال در ربات و دارای اکانت VPN فعال | 🔴 غیرفعال = فعال در ربات ولی بدون اکانت فعال | ⛔ مسدود = مسدود در ربات",
+        "دسته‌بندی: 🟢 غیرمنقضی = دست‌کم یک اکانت فعالِ منقضی‌نشده دارد | ⏰ منقضی = اکانت دارد ولی هیچ اکانت فعالِ منقضی‌نشده‌ای ندارد | 📭 بدون اکانت = هنوز اکانتی ندارد",
         "وضعیت هر کاربر جلوی نامش نوشته شده است؛ روی نامش بزنید تا پنل او باز شود:",
         "",
     ]
@@ -1089,12 +1092,12 @@ async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
         _bot_word = "مسدود در ربات" if _blocked else "فعال در ربات"
         _n_active = int(u.get("accounts_active") or 0)
         _n_expired = int(u.get("accounts_expired") or 0)
-        if _n_active:
-            _acc_word = f"✅ {_n_active} اکانت فعال"
+        if int(u.get("accounts_valid") or 0) or str(u.get("expiry_category") or "") == "valid":
+            _acc_word = f"🟢 غیرمنقضی (✅ {_n_active} اکانت فعال)"
             if _n_expired:
                 _acc_word += f" + {_n_expired} منقضی"
         elif int(u.get("accounts_total") or 0):
-            _acc_word = "⏰ اکانت فعال ندارد"
+            _acc_word = "⏰ منقضی (اکانت فعال ندارد)"
         else:
             _acc_word = "📭 بدون اکانت"
         _line = (f"{_bot_icon} {_name} ({_uname} #{u['telegram_id']})"
@@ -1116,12 +1119,12 @@ async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
 
     rows.append([
         (_flt_label(f"👥 همه ({_sm.get('total', 0)})", "all"), "adm:allusersflt:all"),
-        (_flt_label(f"🟢 فعال ({_sm.get('cat_active', 0)})", "cat_active"),
-         "adm:allusersflt:cat_active"),
-        (_flt_label(f"🔴 غیرفعال ({_sm.get('cat_inactive', 0)})", "cat_inactive"),
-         "adm:allusersflt:cat_inactive"),
-        (_flt_label(f"⛔ مسدود ({_sm.get('cat_blocked', 0)})", "cat_blocked"),
-         "adm:allusersflt:cat_blocked"),
+        (_flt_label(f"🟢 غیرمنقضی ({_sm.get('exp_valid', 0)})", "exp_valid"),
+         "adm:allusersflt:exp_valid"),
+        (_flt_label(f"⏰ منقضی ({_sm.get('exp_expired', 0)})", "exp_expired"),
+         "adm:allusersflt:exp_expired"),
+        (_flt_label(f"📭 بدون اکانت ({_sm.get('exp_noaccount', 0)})", "exp_noaccount"),
+         "adm:allusersflt:exp_noaccount"),
     ])
     rows.append([("🔍 جستجوی کاربر", "adm:usersearch")])
     nav = []
