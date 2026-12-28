@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.126")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.127")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.126" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.127" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.126" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.127" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1847,8 +1847,10 @@ _nc_pw_calls = []
 _orig_nc_renew = um.renew_user
 _orig_nc_setpw = um.set_user_password
 _orig_nc_ens = um.ensure_profile_and_limitation
+_orig_nc_getpw = um.get_user_password
 um.renew_user = lambda *a, **k: None  # type: ignore
 um.set_user_password = lambda sid, uname, pw: _nc_pw_calls.append((uname, pw))  # type: ignore
+um.get_user_password = lambda sid, uname: "FoundOldPw1"  # type: ignore
 um.ensure_profile_and_limitation = lambda *a, **k: "vpn-profile"  # type: ignore
 _nc_o1 = orders.create_order(_nc_uid, product_id, "wallet", server_id=server_id,
                              account_id=_nc_id1, idempotency_key="v114-renew1")
@@ -1856,25 +1858,27 @@ orders.mark_paid(_nc_o1.id)
 _nc_r1 = provisioning.provision_order(_nc_o1.id)
 with SessionLocal() as db:
     _nc_after1 = db.get(UserAccount, _nc_id1)
-    check("تمدید اول اکانت ایمپورت‌شده: شمارنده ۱، هنوز قفل، رمز تازه تنظیم نشده",
+    check("تمدید اول اکانت ایمپورت‌شده: شمارنده ۱، هنوز قفل، رمز فعلی از سرور خوانده و ذخیره شد (عوض نشد)",
           _nc_r1["renewals_count"] == 1 and _common.credentials_locked(_nc_r1)
-          and _nc_after1.renewals_count == 1 and not _nc_after1.password_encrypted
+          and _nc_after1.renewals_count == 1
+          and decrypt(_nc_after1.password_encrypted) == "FoundOldPw1"
           and _nc_pw_calls == [])
-# و) تمدید دوم: رمز تازه روی MikroTik تنظیم و تحویل کانفیگ/رمز باز می‌شود
+# و) تمدید دوم: قفل باز می‌شود و کانفیگ/رمز با همان رمز فعلی (خوانده‌شده از سرور) تحویل‌پذیر است
 _nc_o2 = orders.create_order(_nc_uid, product_id, "wallet", server_id=server_id,
                              account_id=_nc_id1, idempotency_key="v114-renew2")
 orders.mark_paid(_nc_o2.id)
 _nc_r2 = provisioning.provision_order(_nc_o2.id)
 um.renew_user = _orig_nc_renew  # type: ignore
 um.set_user_password = _orig_nc_setpw  # type: ignore
+um.get_user_password = _orig_nc_getpw  # type: ignore
 um.ensure_profile_and_limitation = _orig_nc_ens  # type: ignore
 with SessionLocal() as db:
     _nc_after2 = db.get(UserAccount, _nc_id1)
-    check("تمدید دوم: رمز تازه تنظیم شد، قفل باز شد و یوزر/پسورد+کانفیگ قابل تحویل است",
+    check("تمدید دوم: رمز کاربر عوض نشد (روی سرور ست نشد)، قفل باز شد و یوزر/پسورد+کانفیگ با همان رمز فعلی قابل تحویل است",
           _nc_r2["renewals_count"] == 2 and not _common.credentials_locked(_nc_r2)
-          and _nc_after2.password_encrypted and _nc_r2["password"]
-          and len(_nc_pw_calls) == 1 and _nc_pw_calls[0][0] == "vpnfound1"
-          and _nc_pw_calls[0][1] == _nc_r2["password"])
+          and _nc_r2["password"] == "FoundOldPw1"
+          and decrypt(_nc_after2.password_encrypted) == "FoundOldPw1"
+          and _nc_pw_calls == [] and _nc_r2.get("usage_zeroed"))
 _upd, _q = _fake_cb(f"acc:{_nc_id1}", tg=888030)
 _asyncio.run(_usr_h._show_account_detail(_upd, 888030, _nc_id1))
 check("بعد از ۲ تمدید دکمه دریافت کانفیگ در جزئیات اکانت ظاهر می‌شود",
@@ -2408,11 +2412,14 @@ check("مدیر نامربوط نمی‌تواند درخواست را تأیی�
       and provisioning.get_pending_identity_request(_idv_id) is not None)
 _idv_pw_calls = []
 _orig_spw = provisioning.um.set_user_password
+_orig_sgpw = provisioning.um.get_user_password
 provisioning.um.set_user_password = lambda sid, uname, pw: _idv_pw_calls.append((sid, uname, pw))  # type: ignore
+provisioning.um.get_user_password = lambda *a: None  # type: ignore
 _upd, _q = _fake_cb(f"adm:idvok:{_idv_pend['id']}", tg=2001)
 _ctx_idv3 = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx_idv3, f"adm:idvok:{_idv_pend['id']}", 2001))
 provisioning.um.set_user_password = _orig_spw  # type: ignore
+provisioning.um.get_user_password = _orig_sgpw  # type: ignore
 with SessionLocal() as db:
     _idv_db = db.get(UserAccount, _idv_id)
     _idv_pw_ok = bool(_idv_db.password_encrypted) and decrypt(_idv_db.password_encrypted) == _idv_pw_calls[0][2]
@@ -4011,7 +4018,8 @@ _btns70 = ([(b.text, b.callback_data)
             for _row in _notif70[0].kwargs["reply_markup"].inline_keyboard
             for b in _row] if _notif70 else [])
 check("زیر اعلان رسید جدید دکمه «مشاهده رسیدها» هست و متن آدرس‌دهی حذف شده",
-      bool(_notif70) and _txt70 == f"🧾 رسید جدید برای سفارش #{_o70_id} ثبت شد."
+      bool(_notif70) and _txt70.startswith(f"🧾 رسید جدید برای سفارش #{_o70_id} ثبت شد.")
+      and "محصول رسید تست" in _txt70 and _common.rial(5000) in _txt70
       and "مراجعه کنید" not in _txt70
       and ("🧾 مشاهده رسیدها", "adm_receipts") in _btns70)
 _upd, _q = _fake_cb("adm_receipts", tg=111)
@@ -6242,8 +6250,10 @@ def _ensure117(_sid, _pname, _vol, _val="30d"):
     return f"prof117-{_pname}"
 _orig_renew117 = um.renew_user
 _orig_ensure117 = um.ensure_profile_and_limitation
+_orig_getpw117 = um.get_user_password
 um.renew_user = _renew117  # type: ignore
 um.ensure_profile_and_limitation = _ensure117  # type: ignore
+um.get_user_password = lambda _sid, _u: "Pw117srv"  # type: ignore
 try:
     _o117 = orders.create_order(_u117_id, _p117.id, "wallet", server_id=server_id,
                                 account_id=_acc117_id, idempotency_key="v117-switch-renew")
@@ -6252,6 +6262,7 @@ try:
 finally:
     um.renew_user = _orig_renew117  # type: ignore
     um.ensure_profile_and_limitation = _orig_ensure117  # type: ignore
+    um.get_user_password = _orig_getpw117  # type: ignore
 with SessionLocal() as _db117b:
     _acc117_after = _db117b.get(UserAccount, _acc117_id)
 check("تمدید با محصول دیگر: پروفایل محصول جدید روی سرور فعال و مصرف کامل صفر شد",
@@ -6266,7 +6277,8 @@ check("تمدید با محصول دیگر: پروفایل محصول جدید �
       and _acc117_after.status == "active"
       and ((_acc117_after.expires_at.replace(tzinfo=_dt117.timezone.utc)
           if _acc117_after.expires_at.tzinfo is None else _acc117_after.expires_at)
-         > _exp117_old + _dt117.timedelta(days=40)))
+         > _exp117_old + _dt117.timedelta(days=40))
+      and decrypt(_acc117_after.password_encrypted) == "Pw117srv")
 _upd117, _q117 = _fake_cb("renewacc:117", tg=8881171)
 _ctx117 = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_usr_h._show_renew_products(_upd117, _ctx117, _acc117_id, 8881171))
@@ -6292,8 +6304,10 @@ def _renew118(_sid, _uname, _prof, concurrent_connections=None, password=None):
     _renew118_calls.append((_sid, _uname, _prof, concurrent_connections, password))
 _orig_renew118 = um.renew_user
 _orig_getexp118 = um.get_user_expiry
+_orig_getpw118 = um.get_user_password
 um.renew_user = _renew118  # type: ignore
 um.get_user_expiry = lambda _sid, _u: _future118  # type: ignore
+um.get_user_password = lambda *a: None  # type: ignore
 try:
     _res118_bot = provisioning.renew_mikrotik_user_for_admin(
         server_id, "recreate118acc", "prof118", actor_id=111)
@@ -6302,12 +6316,13 @@ try:
 finally:
     um.renew_user = _orig_renew118  # type: ignore
     um.get_user_expiry = _orig_getexp118  # type: ignore
-check("تمدید مدیر: اکانت ربات با همان رمز بازسازی می‌شود؛ فقط-میکروتیک رمز تازه می‌گیرد و به مدیر برمی‌گردد",
+    um.get_user_password = _orig_getpw118  # type: ignore
+check("تمدید مدیر: اکانت ربات با همان رمز بازسازی می‌شود؛ کاربر بدون رمز شناخته‌شده رمز تازه نمی‌گیرد (دست نمی‌خورد)",
       _renew118_calls[0] == (server_id, "recreate118acc", "prof118", 3, "Secret118pw")
-      and _res118_bot.get("new_password") is None
-      and _renew118_calls[1][0] == server_id and _renew118_calls[1][1] == "onlymk118user"
-      and _renew118_calls[1][2] == "prof118" and _renew118_calls[1][3] is None
-      and bool(_renew118_calls[1][4]) and _res118_only.get("new_password") == _renew118_calls[1][4])
+      and _res118_bot.get("new_password") is None and _res118_bot.get("usage_zeroed")
+      and _renew118_calls[1] == (server_id, "onlymk118user", "prof118", None, None)
+      and _res118_only.get("new_password") is None
+      and _res118_only.get("usage_zeroed") is False)
 
 
 print("== بهینه‌سازی 1.3.119: تثبیت انتساب پشتیبان فروش در لیست کاربران ==")
@@ -6500,6 +6515,7 @@ _orig_fetch122b = _prov_exp.um.fetch_existing_users
 _orig_prof122 = _prov_exp.um.list_um_profiles
 _orig_renew122 = _prov_exp.um.renew_user
 _orig_getexp122 = _prov_exp.um.get_user_expiry
+_orig_getpw122 = _prov_exp.um.get_user_password
 _prov_exp.um.fetch_existing_users = lambda _sid: (
     [{"source": "user-manager", "username": "tog122off", "disabled": True,
       "shared_users": 1}], [])
@@ -6508,6 +6524,7 @@ def _renew122(_sid, _uname, _prof, concurrent_connections=None, password=None):
     _renew122_calls.append((_sid, _uname, _prof, password))
 _prov_exp.um.renew_user = _renew122
 _prov_exp.um.get_user_expiry = lambda _sid, _u: _future122
+_prov_exp.um.get_user_password = lambda _sid, _u: "Srv122Pw"  # رمز فعلی از سرور (عوض نمی‌شود)
 try:
     _upd122p, _q122p = _fake_cb(f"adm:accen:{_a122off_id}:d", tg=111)
     _asyncio.run(_adm_h.handle_callback(
@@ -6526,6 +6543,7 @@ finally:
     _prov_exp.um.list_um_profiles = _orig_prof122
     _prov_exp.um.renew_user = _orig_renew122
     _prov_exp.um.get_user_expiry = _orig_getexp122
+    _prov_exp.um.get_user_password = _orig_getpw122
 check("فعال‌سازی/تمدید از جزئیات اکانت: انتخاب پروفایل و تأیید کار می‌کند و مصرف صفر می‌شود",
       f"adm:accprof:{_a122off_id}:d:1" in _cbp122 and "Prof122B" in _txt122c
       and _renew122_calls[0][:3] == (server_id, "tog122off", "Prof122B")
@@ -6572,8 +6590,10 @@ def _renew123(_sid, _uname, _prof, concurrent_connections=None, password=None):
     _renew123_calls.append((_sid, _uname, _prof, password))
 _orig_renew123 = um.renew_user
 _orig_getexp123 = um.get_user_expiry
+_orig_getpw123 = um.get_user_password
 um.renew_user = _renew123  # type: ignore
 um.get_user_expiry = lambda _sid, _u: _future123  # type: ignore
+um.get_user_password = lambda *a: None  # type: ignore
 try:
     _r123a = provisioning.renew_mikrotik_user_for_admin(
         server_id, "zero123acc", "prof123", actor_id=111)
@@ -6582,6 +6602,7 @@ try:
 finally:
     um.renew_user = _orig_renew123  # type: ignore
     um.get_user_expiry = _orig_getexp123  # type: ignore
+    um.get_user_password = _orig_getpw123  # type: ignore
 with SessionLocal() as _db123b:
     _qa123 = _db123b.query(UserAccount).filter_by(username="zero123acc").one()
     _qb123 = _db123b.query(UserAccount).filter_by(username="zero123nopw").one()
@@ -6594,12 +6615,12 @@ check("تمدید مدیر با رمز ذخیره‌شده: بازسازی با 
       _renew123_calls[0] == (server_id, "zero123acc", "prof123", "Pw12345")
       and _r123a.get("new_password") is None
       and _vals123[0] == (0, 0, 0, "active"))
-check("تمدید مدیر بدون رمز ذخیره‌شده: رمز تازه ساخته و به مدیر برمی‌گردد، مصرف دیتابیس صفر و رمز تازه ذخیره می‌شود",
-      _renew123_calls[1][0] == server_id and _renew123_calls[1][1] == "zero123nopw"
-      and bool(_renew123_calls[1][3])
-      and _r123b.get("new_password") == _renew123_calls[1][3]
-      and _vals123[1][:4] == (0, 0, 0, "active")
-      and _vals123[1][4] == _renew123_calls[1][3])
+check("تمدید مدیر بدون رمز شناخته‌شده: رمز تازه ساخته نمی‌شود، بازسازی نمی‌شود و مصرف دیتابیس هم صفر نمی‌شود",
+      _renew123_calls[1] == (server_id, "zero123nopw", "prof123", None)
+      and _r123b.get("new_password") is None
+      and _r123b.get("usage_zeroed") is False
+      and _vals123[1][:4] == (700, 400, 300, "active")
+      and _vals123[1][4] is None)
 
 
 print("== جستجو در فهرست‌های کاربران میکروتیک (نسخه 1.3.124) ==")
@@ -6798,11 +6819,13 @@ _orig_renew126 = um.renew_user
 _orig_ensure126 = um.ensure_profile_and_limitation
 _orig_listprof126 = um.list_um_profiles
 _orig_getexp126 = um.get_user_expiry
+_orig_getpw126 = um.get_user_password
 _orig_lmfa126 = _adm_h.list_mikrotik_users_for_admin
 um.renew_user = _renew126  # type: ignore
 um.ensure_profile_and_limitation = _ensure126  # type: ignore
 um.list_um_profiles = lambda _sid: ["Prof126A", "Prof126B"]  # type: ignore
 um.get_user_expiry = lambda _sid, _u: _future126  # type: ignore
+um.get_user_password = lambda _sid, _u: "ServerPw126" if _u == "all126acc" else None  # type: ignore
 _adm_h.list_mikrotik_users_for_admin = lambda _sid: {  # type: ignore
     "items": [dict(x) for x in _live126["items"]] if _sid == server_id else [],
     "errors": [], "server_name": "Srv126"}
@@ -6917,13 +6940,12 @@ try:
     _txt126f = str(_q126f.edit_message_text.call_args.args[0])
     with SessionLocal() as _db126f:
         _acc126c_after = _db126f.get(UserAccount, _acc126c_id)
-    _gen126 = _renew126_calls[-1][4] if _renew126_calls else None
-    check("تمدید مدیر از نمای همه سرورها: مصرف صفر و اکانت فعال شد؛ رمز تازه ساخته، در DB ذخیره و به مدیر نشان داده شد",
-          _renew126_calls[-1][:4] == (server_id, "all126acc", "Prof126A", 1)
-          and bool(_gen126)
-          and _gen126 in _txt126f
-          and "رمز جدید کاربر" in _txt126f
-          and decrypt(_acc126c_after.password_encrypted) == _gen126
+    check("تمدید مدیر از نمای همه سرورها: رمز فعلی از سرور خوانده و ذخیره شد (عوض نشد) و مصرف صفر شد",
+          _renew126_calls[-1] == (server_id, "all126acc", "Prof126A", 1, "ServerPw126")
+          and decrypt(_acc126c_after.password_encrypted) == "ServerPw126"
+          and "رمز جدید کاربر" not in _txt126f
+          and "مصرف کاربر صفر شد" in _txt126f
+          and "عوض نشد" in _txt126f
           and _acc126c_after.volume_used_bytes == 0
           and _acc126c_after.download_used_bytes == 0
           and _acc126c_after.upload_used_bytes == 0
@@ -6960,6 +6982,185 @@ finally:
     um.ensure_profile_and_limitation = _orig_ensure126  # type: ignore
     um.list_um_profiles = _orig_listprof126  # type: ignore
     um.get_user_expiry = _orig_getexp126  # type: ignore
+    um.get_user_password = _orig_getpw126  # type: ignore
     _adm_h.list_mikrotik_users_for_admin = _orig_lmfa126  # type: ignore
+
+
+
+print("== رمز کاربر هرگز عوض نمی‌شود + نمایش محصول/مبلغ رسید (نسخه 1.3.127) ==")
+# --- الف) مدیر: اکانت بدون رمز شناخته‌شده و غیرقابل خواندن از سرور → رمز دست نمی‌خورد ---
+_renew127_calls = []
+def _renew127(_sid, _uname, _prof, _conc=None, concurrent_connections=None, password=None):
+    _renew127_calls.append((_sid, _uname, _prof,
+                            _conc if _conc is not None else concurrent_connections,
+                            password))
+_live127 = {"items": []}
+_orig_renew127 = um.renew_user
+_orig_listprof127 = um.list_um_profiles
+_orig_getexp127 = um.get_user_expiry
+_orig_getpw127 = um.get_user_password
+_orig_setpw127 = um.set_user_password
+_orig_lmfa127 = _adm_h.list_mikrotik_users_for_admin
+_setpw127_calls = []
+um.renew_user = _renew127  # type: ignore
+um.list_um_profiles = lambda _sid: ["Prof127A"]  # type: ignore
+um.get_user_expiry = lambda _sid, _u: _future126  # type: ignore
+um.set_user_password = lambda *a, **k: _setpw127_calls.append(a)  # type: ignore
+_adm_h.list_mikrotik_users_for_admin = lambda _sid: {  # type: ignore
+    "items": [dict(x) for x in _live127["items"]] if _sid == server_id else [],
+    "errors": [], "server_name": "Srv127"}
+try:
+    with SessionLocal() as _db127:
+        _u127 = User(telegram_id=8881271, first_name="NoPw127", status="active")
+        _db127.add(_u127); _db127.flush()
+        _acc127 = UserAccount(
+            user_id=_u127.id, username="nopw127acc", password_encrypted="",
+            server_id=server_id, product_id=product_id, status="disabled",
+            expires_at=_past126, volume_limit_bytes=1024 ** 3,
+            volume_used_bytes=555000, download_used_bytes=400000,
+            upload_used_bytes=155000, concurrent_limit=2)
+        _db127.add(_acc127); _db127.commit()
+        _u127_id, _acc127_id = _u127.id, _acc127.id
+    _live127["items"].append(
+        {"username": "nopw127acc", "in_bot": True, "bot_account_id": _acc127_id,
+         "disabled": True, "shared_users": 2, "sources": ["user-manager"],
+         "expiry_category": "expired", "um_states": [], "um_profiles": [],
+         "owner_telegram_id": 8881271})
+    um.get_user_password = lambda _sid, _u: None  # type: ignore
+    _d127 = f"adm:accprofok:{_acc127_id}:0:u{_u127_id}"
+    _upd127, _q127 = _fake_cb(_d127, tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd127, _NS(user_data={}, bot=_AMock()), _d127, 111))
+    _txt127 = str(_q127.edit_message_text.call_args.args[0])
+    with SessionLocal() as _db127b:
+        _acc127_after = _db127b.get(UserAccount, _acc127_id)
+    check("تمدید مدیر با رمز ناشناخته: رمز تازه ساخته نمی‌شود، روی سرور بازسازی نمی‌شود و مصرف صفر نمی‌شود",
+          _renew127_calls[-1] == (server_id, "nopw127acc", "Prof127A", 2, None)
+          and _setpw127_calls == []
+          and _acc127_after.volume_used_bytes == 555000
+          and _acc127_after.download_used_bytes == 400000
+          and _acc127_after.upload_used_bytes == 155000
+          and not _acc127_after.password_encrypted
+          and _acc127_after.status == "active")
+    check("پیام نتیجه تمدید مدیر: صریح می‌گوید رمز عوض نشد و مصرف سرور صفر نشد (ادعای دروغ صفرشدن نیست)",
+          "مصرف روی سرور صفر نشد" in _txt127 and "رمز کاربر عوض نشود" in _txt127
+          and "مصرف کاربر صفر شد" not in _txt127)
+
+    # --- ب) کاربر: اکانت ایمپورت‌شده با رمز خوانده‌شده از سرور → بازسازی با همان رمز + ذخیره ---
+    um.get_user_password = lambda _sid, _u: "Claim127Pw"  # type: ignore
+    um.ensure_profile_and_limitation = lambda *a, **k: "prof127"  # type: ignore
+    with SessionLocal() as _db127c:
+        _u127b = User(telegram_id=8881272, first_name="Claim127", status="active")
+        _db127c.add(_u127b); _db127c.flush()
+        _acc127b = UserAccount(
+            user_id=_u127b.id, username="claim127acc", password_encrypted="",
+            server_id=server_id, product_id=product_id, status="active",
+            is_imported=True, expires_at=_future126,
+            volume_limit_bytes=1024 ** 3, volume_used_bytes=444000,
+            download_used_bytes=300000, upload_used_bytes=144000)
+        _db127c.add(_acc127b); _db127c.commit()
+        _u127b_id, _acc127b_id = _u127b.id, _acc127b.id
+    _o127 = orders.create_order(_u127b_id, product_id, "wallet", server_id=server_id,
+                                account_id=_acc127b_id, idempotency_key="v127-claim-renew")
+    orders.mark_paid(_o127.id)
+    _r127 = provisioning.provision_order(_o127.id)
+    with SessionLocal() as _db127d:
+        _acc127b_after = _db127d.get(UserAccount, _acc127b_id)
+    check("تمدید کاربرِ اکانت ایمپورت‌شده: رمز فعلی از سرور خوانده شد، با همان رمز بازسازی و ذخیره شد (رمز عوض نشد)",
+          _renew127_calls[-1] == (server_id, "claim127acc", "prof127", 3, "Claim127Pw")
+          and decrypt(_acc127b_after.password_encrypted) == "Claim127Pw"
+          and _acc127b_after.volume_used_bytes == 0
+          and _r127.get("usage_zeroed") and _setpw127_calls == [])
+
+    # --- ج) کاربر: اکانت ایمپورت‌شده با رمز غیرقابل خواندن → دو تمدید هم رمز تازه ساخته نمی‌شود و قفل می‌ماند ---
+    um.get_user_password = lambda _sid, _u: None  # type: ignore
+    with SessionLocal() as _db127e:
+        _u127c = User(telegram_id=8881273, first_name="Claim127b", status="active")
+        _db127e.add(_u127c); _db127e.flush()
+        _acc127c = UserAccount(
+            user_id=_u127c.id, username="claim127bacc", password_encrypted="",
+            server_id=server_id, product_id=product_id, status="active",
+            is_imported=True, expires_at=_future126,
+            volume_limit_bytes=1024 ** 3, volume_used_bytes=333000,
+            download_used_bytes=200000, upload_used_bytes=133000)
+        _db127e.add(_acc127c); _db127e.commit()
+        _u127c_id, _acc127c_id = _u127c.id, _acc127c.id
+    _o127b1 = orders.create_order(_u127c_id, product_id, "wallet", server_id=server_id,
+                                  account_id=_acc127c_id, idempotency_key="v127-claimb-renew1")
+    orders.mark_paid(_o127b1.id)
+    _r127b1 = provisioning.provision_order(_o127b1.id)
+    _o127b2 = orders.create_order(_u127c_id, product_id, "wallet", server_id=server_id,
+                                  account_id=_acc127c_id, idempotency_key="v127-claimb-renew2")
+    orders.mark_paid(_o127b2.id)
+    _r127b2 = provisioning.provision_order(_o127b2.id)
+    with SessionLocal() as _db127f:
+        _acc127c_after = _db127f.get(UserAccount, _acc127c_id)
+    check("تمدید کاربر با رمز غیرقابل خواندن: بعد از دو تمدید هم رمز تازه ساخته نمی‌شود، مصرف صفر نمی‌شود و قفل تحویل می‌ماند",
+          _renew127_calls[-1] == (server_id, "claim127bacc", "prof127", 3, None)
+          and _r127b1["renewals_count"] == 1 and _r127b2["renewals_count"] == 2
+          and _common.credentials_locked(_r127b2)
+          and not _acc127c_after.password_encrypted
+          and _acc127c_after.volume_used_bytes == 333000
+          and _setpw127_calls == [])
+finally:
+    um.renew_user = _orig_renew127  # type: ignore
+    um.list_um_profiles = _orig_listprof127  # type: ignore
+    um.get_user_expiry = _orig_getexp127  # type: ignore
+    um.get_user_password = _orig_getpw127  # type: ignore
+    um.set_user_password = _orig_setpw127  # type: ignore
+    _adm_h.list_mikrotik_users_for_admin = _orig_lmfa127  # type: ignore
+
+# --- د) رسید: نام محصول و مبلغ در لیست رسیدهای مدیر و در اعلان رسید ---
+from app.models import PaymentReceipt as _PR127
+_pr127 = admin_service.create_product({
+    "name": "Receipt127Prod", "price": 314000, "duration_days": 30,
+    "volume_bytes": 1024 ** 3})
+with SessionLocal() as _db127g:
+    _u127d = User(telegram_id=8881274, first_name="Buyer127", status="active")
+    _db127g.add(_u127d); _db127g.flush(); _u127d_id = _u127d.id; _db127g.commit()
+wallet.credit(_u127d_id, 500_000, "gift", note="تست رسید 127")
+_o127d = orders.create_order(_u127d_id, _pr127.id, "card", server_id=server_id,
+                             idempotency_key="v127-receipt-list")
+orders.apply_wallet_deduction(_o127d.id, 100_000)
+with SessionLocal() as _db127h:
+    _db127h.add(_PR127(order_id=_o127d.id, user_id=_u127d_id,
+                       photo_file_id="FID127", status="pending"))
+    _od127 = _db127h.get(Order, _o127d.id)
+    _od127.status = "reviewing"
+    _db127h.commit()
+_upd127r, _q127r = _fake_cb("adm_receipts", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd127r, _NS(user_data={}, bot=_AMock()), "adm_receipts", 111))
+_txt127r = str(_q127r.edit_message_text.call_args.args[0])
+check("لیست رسیدهای در انتظار مدیر: نام محصول، مبلغ سفارش و مبلغ قابل پرداخت با کارت نشان داده می‌شود",
+      "Receipt127Prod" in _txt127r
+      and _common.rial(314000) in _txt127r
+      and _common.rial(214000) in _txt127r)
+
+# اعلان رسید هنگام ثبت توسط کاربر (receipt_handler)
+_pr127b = admin_service.create_product({
+    "name": "Receipt127ProdB", "price": 222000, "duration_days": 30,
+    "volume_bytes": 1024 ** 3})
+with SessionLocal() as _db127i:
+    _u127e = User(telegram_id=8881275, first_name="Buyer127b", username="buyer127b", status="active")
+    _db127i.add(_u127e); _db127i.flush(); _u127e_id = _u127e.id; _db127i.commit()
+wallet.credit(_u127e_id, 500_000, "gift", note="تست رسید 127")
+_o127e = orders.create_order(_u127e_id, _pr127b.id, "card", server_id=server_id,
+                             idempotency_key="v127-receipt-notif")
+orders.apply_wallet_deduction(_o127e.id, 22_000)
+_bot127 = _AMock()
+_upd127n = _NS(
+    message=_NS(photo=[_NS(file_id="FID127B")], from_user=_NS(id=8881275),
+                reply_text=_AMock()),
+    effective_user=_NS(id=8881275))
+_ctx127n = _NS(user_data={}, bot=_bot127)
+_asyncio.run(_bot_main.receipt_handler(_upd127n, _ctx127n))
+_sent_texts127 = [c.kwargs.get("text", "") for c in _bot127.send_message.await_args_list]
+with SessionLocal() as _db127j:
+    _rc127 = _db127j.query(_PR127).filter_by(order_id=_o127e.id).one()
+check("اعلان رسید به مدیر: نام محصول، مبلغ سفارش، کسر کیف پول و مبلغ قابل پرداخت با کارت در پیام اعلان است",
+      _rc127.status == "pending"
+      and any("Receipt127ProdB" in t and _common.rial(222000) in t
+              and _common.rial(200000) in t for t in _sent_texts127))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

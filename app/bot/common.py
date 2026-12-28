@@ -645,7 +645,15 @@ def credentials_locked(acc: dict) -> bool:
     if acc.get("identity_verified"):
         return False
     _found_by_search = bool(acc.get("is_imported") or acc.get("search_claimed"))
-    return _found_by_search and int(acc.get("renewals_count") or 0) < 2
+    if not _found_by_search:
+        return False
+    if int(acc.get("renewals_count") or 0) < 2:
+        return True
+    # از دو تمدید گذشته؛ اگر رمز شناخته‌شده‌ای در ربات نباشد (از سرور هم خوانده نشد)
+    # تحویل کانفیگ ممکن نیست و رمز کاربر هم هرگز عوض نمی‌شود (نسخه 1.3.127).
+    if "password" in acc:
+        return not str(acc.get("password") or "").strip()
+    return not str(acc.get("password_encrypted") or "").strip()
 
 
 async def deliver_account(bot, tg_id: int, result: dict, *, back: str = "main",

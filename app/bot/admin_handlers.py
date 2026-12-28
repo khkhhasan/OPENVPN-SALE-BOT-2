@@ -13,7 +13,7 @@ from telegram.ext import ContextTypes
 
 from app.config import settings
 from app.database import SessionLocal, engine
-from app.models import (Admin, BotButton, Order, PaymentReceipt, User,
+from app.models import (Admin, BotButton, Order, PaymentReceipt, Product, User,
                         UserAccount, WalletTransaction)
 from app.version import APP_VERSION
 from app.services import admin_service, updater, wallet as wallet_svc
@@ -297,8 +297,15 @@ async def _show_pending_receipts(update: Update, tg_id: int, notice: str | None 
                 _sa = db.get(Admin, u.support_admin_id)
                 if _sa:
                     _sup = f" — پشتیبان: {_sa.full_name or _sa.telegram_id}"
-            lines.append(f"رسید #{r.id} — سفارش #{r.order_id} — "
-                         f"{rial(o.amount if o else 0)} — "
+            _prod_name = "شارژ کیف پول"
+            _amt = int(o.amount or 0) if o else 0
+            _wu = int((o.commission_snapshot or {}).get("wallet_used_amount") or 0) if o else 0
+            if o and o.product_id:
+                _pr = db.get(Product, o.product_id)
+                _prod_name = _pr.name if _pr else "محصول"
+            _card_part = f" — 💳 قابل پرداخت با کارت: {rial(_amt - _wu)}" if _wu else ""
+            lines.append(f"رسید #{r.id} — سفارش #{r.order_id} — 📦 {_prod_name} — "
+                         f"💰 {rial(_amt)}{_card_part} — "
                          f"{(u.username if u else '') or (u.first_name if u else '') or ''}{_sup}")
             rows.append([(f"✅ تأیید #{r.id}", f"receipt:{r.id}:a"),
                          (f"❌ رد #{r.id}", f"receipt:{r.id}:r")])
@@ -1601,15 +1608,17 @@ async def _acc_profile_execute_admin(update: Update, tg_id: int, acc_id: int,
         await safe_edit(q, f"⚠️ تمدید انجام نشد: {e}",
                         reply_markup=back_only(_back))
         return
-    if _res.get("new_password"):
+    if _res.get("usage_zeroed"):
+        _pw_note = ("\n🔑 رمز فعلی کاربر از سرور خوانده و در ربات ذخیره شد؛ رمز کاربر عوض نشد و کانفیگ فعلی‌اش معتبر است."
+                    if _res.get("password_source") == "server"
+                    else "\n🔑 رمز کاربر عوض نشد (با همان رمز ذخیره‌شده بازسازی شد).")
         await safe_edit(q, "✅ تمدید انجام شد و مصرف کاربر صفر شد.\n"
-                        f"👤 {_su[1]}\n"
-                        f"🔑 رمز جدید کاربر: {_res['new_password']}\n"
-                        "این رمز تازه ساخته شده است؛ آن را به کاربر بدهید (رمز قبلی روی سرور دیگر اعتبار ندارد).",
+                        f"👤 {_su[1]} — 📦 {_profiles[pidx]}" + _pw_note,
                         reply_markup=menu([[("👤 مشاهده اکانت", f"adm:acc:{acc_id}")]], _back))
         return
-    await safe_edit(q, "✅ تمدید انجام شد و مصرف کاربر صفر شد.\n"
-                    f"👤 {_su[1]} — 📦 {_profiles[pidx]}",
+    await safe_edit(q, "✅ تمدید/فعال‌سازی با پروفایل انجام شد؛ اما مصرف روی سرور صفر نشد.\n"
+                    f"👤 {_su[1]} — 📦 {_profiles[pidx]}\n"
+                    "⚠️ رمز فعلی کاربر نه در ربات ذخیره شده و نه از سرور خوانده شد؛ برای اینکه رمز کاربر عوض نشود، کاربر روی سرور بازسازی نشد. از صفحه اکانت می‌توانید «🔑 خواندن رمز از سرور» را بزنید تا رمز فعلی ذخیره شود و تمدید بعدی مصرف را هم صفر کند.",
                     reply_markup=menu([[("👤 مشاهده اکانت", f"adm:acc:{acc_id}")]], _back))
 
 
@@ -1875,11 +1884,16 @@ async def _mkt_profile_ok_admin(update: Update, tg_id: int, sid: int,
         await safe_edit(q, f"⚠️ تمدید انجام نشد: {e}",
                         reply_markup=back_only(_back))
         return
-    if _res.get("new_password"):
+    if not _res.get("usage_zeroed"):
+        await safe_edit(q, "✅ تمدید/فعال‌سازی با پروفایل انجام شد؛ اما مصرف روی سرور صفر نشد.\n"
+                        f"👤 {_item['username']} — 📦 {_profiles[pidx]}\n"
+                        "⚠️ رمز فعلی کاربر نه در ربات ذخیره شده و نه از سرور خوانده شد؛ برای اینکه رمز کاربر عوض نشود، کاربر روی سرور بازسازی نشد. با «🔑 خواندن رمز از سرور» در صفحه اکانت، رمز فعلی را ذخیره کنید تا تمدید بعدی مصرف را هم صفر کند.",
+                        reply_markup=menu([[("📋 بازگشت به لیست", _back)]], _back))
+        return
+    if _res.get("password_source") == "server":
         await safe_edit(q, "✅ تمدید انجام شد و مصرف کاربر صفر شد.\n"
-                        f"👤 {_item['username']}\n"
-                        f"🔑 رمز جدید کاربر: {_res['new_password']}\n"
-                        "این رمز تازه ساخته شده است؛ آن را به کاربر بدهید (رمز قبلی روی سرور دیگر اعتبار ندارد).",
+                        f"👤 {_item['username']} — 📦 {_profiles[pidx]}\n"
+                        "🔑 رمز فعلی کاربر از سرور خوانده و در ربات ذخیره شد؛ رمز کاربر عوض نشد و کانفیگ فعلی‌اش معتبر است.",
                         reply_markup=menu([[("📋 بازگشت به لیست", _back)]], _back))
         return
     await _show_mikrotik_users_admin(update, tg_id, sid, page, flt)
@@ -1922,11 +1936,17 @@ async def _allmkt_profile_ok_admin(update: Update, tg_id: int, flt: str,
         await safe_edit(q, f"⚠️ تمدید انجام نشد: {e}",
                         reply_markup=back_only("adm:allusersmkt"))
         return
-    if _res.get("new_password"):
+    if not _res.get("usage_zeroed"):
+        await safe_edit(q, "✅ تمدید/فعال‌سازی با پروفایل انجام شد؛ اما مصرف روی سرور صفر نشد.\n"
+                        f"👤 {_item['username']} — 📦 {_profiles[pidx]}\n"
+                        "⚠️ رمز فعلی کاربر نه در ربات ذخیره شده و نه از سرور خوانده شد؛ برای اینکه رمز کاربر عوض نشود، کاربر روی سرور بازسازی نشد. با «🔑 خواندن رمز از سرور» در صفحه اکانت، رمز فعلی را ذخیره کنید تا تمدید بعدی مصرف را هم صفر کند.",
+                        reply_markup=menu([[("📋 بازگشت به لیست", "adm:allusersmkt")]],
+                                          "adm:allusersmkt"))
+        return
+    if _res.get("password_source") == "server":
         await safe_edit(q, "✅ تمدید انجام شد و مصرف کاربر صفر شد.\n"
-                        f"👤 {_item['username']}\n"
-                        f"🔑 رمز جدید کاربر: {_res['new_password']}\n"
-                        "این رمز تازه ساخته شده است؛ آن را به کاربر بدهید (رمز قبلی روی سرور دیگر اعتبار ندارد).",
+                        f"👤 {_item['username']} — 📦 {_profiles[pidx]}\n"
+                        "🔑 رمز فعلی کاربر از سرور خوانده و در ربات ذخیره شد؛ رمز کاربر عوض نشد و کانفیگ فعلی‌اش معتبر است.",
                         reply_markup=menu([[("📋 بازگشت به لیست", "adm:allusersmkt")]],
                                           "adm:allusersmkt"))
         return

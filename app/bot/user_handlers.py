@@ -324,15 +324,22 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     _credit_note = (f"\n🎁 تخفیف معرف ({rial(_ref_credit)}) به کیف پول شما واریز شد و در "
                     "خرید بعدی قابل کسر است." if _ref_credit > 0 else "")
-    _renew_note = ("\n📊 مصرف شما صفر شد و با حجم و مدت محصول جدید از نو شروع می‌شود."
-                   if mode == "renew" else "")
+    if mode != "renew":
+        _renew_note = ""
+    elif result.get("usage_zeroed"):
+        _renew_note = "\n📊 مصرف شما صفر شد و با حجم و مدت محصول جدید از نو شروع می‌شود."
+    else:
+        _renew_note = ("\n🔑 رمز شما تغییر نکرد؛ چون رمز فعلی در ربات ثبت نبود و از سرور هم خوانده نشد، "
+                       "مصرف روی سرور در این تمدید صفر نشد (کانفیگ فعلی‌تان همچنان معتبر است).")
     expiry = fmt_dt(result["expires_at"])
     if common.credentials_locked(result):
         # تمدید اکانت ایمپورت‌شده (قبل از تمدید دوم): کانفیگ/رمز تحویل نمی‌شود، فقط تمدید انجام شده است.
+        _lock_note = ("📊 مصرف شما صفر شد و رمزتان تغییر نکرد؛ کانفیگ و رمز عبور پس از تمدید دوم تحویل داده می‌شود و فعلاً فقط امکان تمدید فعال است."
+                      if result.get("usage_zeroed") else
+                      "رمز شما تغییر نکرده و کانفیگ فعلی‌تان همچنان معتبر است (فقط کافی است یک‌بار وصل مجدد کنید)؛ چون رمز فعلی در ربات ثبت نشده بود، مصرف روی سرور در این تمدید صفر نشد. کانفیگ و رمز عبور پس از تمدید دوم یا ثبت رمز فعلی تحویل داده می‌شود و فعلاً فقط امکان تمدید فعال است.")
         await safe_edit(q, f"✅ تمدید انجام شد!\n👤 {result['username']}\n"
                            f"سرور: {result['server_name']}\nانقضا: {expiry}\n"
-                           "🔒 کانفیگ و رمز عبور پس از تمدید دوم تحویل داده می‌شود؛ "
-                           "فعلاً فقط امکان تمدید فعال است. 📊 مصرف شما صفر شد." + _credit_note,
+                           "🔒 " + _lock_note + _credit_note,
                         reply_markup=back_only("main"))
         await common.deliver_account(context.bot, tg_id, result, with_credentials=False)
         return
@@ -856,8 +863,10 @@ async def _show_seller_receipts(update: Update, tg_id: int, notice: str | None =
                 _pr = db.get(Product, o.product_id)
                 _prod_name = _pr.name if _pr else "محصول"
             _buyer = (u.username if u else "") or (u.first_name if u else "") or ""
+            _wu = int((o.commission_snapshot or {}).get("wallet_used_amount") or 0) if o else 0
+            _card_part = f" — 💳 با کارت: {rial(int(o.amount or 0) - _wu)}" if _wu else ""
             lines.append(f"رسید #{r.id} — سفارش #{r.order_id} — {_prod_name} — "
-                         f"{rial(o.amount if o else 0)} — {_buyer}")
+                         f"{rial(o.amount if o else 0)}{_card_part} — {_buyer}")
             rows.append([(f"✅ تأیید #{r.id}", f"sellerrec:{r.id}:a"),
                          (f"❌ رد #{r.id}", f"sellerrec:{r.id}:r")])
             if len(rows) >= 20:

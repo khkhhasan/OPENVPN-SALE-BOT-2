@@ -25,7 +25,7 @@ from app.version import APP_VERSION
 
 logger = logging.getLogger(__name__)
 from app.database import SessionLocal
-from app.models import Admin, Order, PaymentReceipt, Seller, User
+from app.models import Admin, Order, PaymentReceipt, Product, Seller, User
 from app.bot import admin_handlers, common, user_handlers
 from app.bot.common import build_ovpn_config, get_or_create_user  # re-export (تست‌ها/سازگاری)
 from app.bot.i18n import PAYMENT_RECEIPT_SENT
@@ -161,6 +161,14 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # نماینده فروشنده این سفارش هم اعلان رسید می‌گیرد تا خودش تأیید کند (نسخه 1.3.103)
         _seller_row = db.get(Seller, order.seller_id) if order.seller_id else None
         seller_tg = _seller_row.telegram_id if _seller_row else None
+        # نام محصول و مبلغ سفارش برای اعلان رسید به مدیر تا با رسید تطبیق دهد (نسخه 1.3.127)
+        _prod_name = "شارژ کیف پول"
+        if order.product_id:
+            _pr = db.get(Product, order.product_id)
+            _prod_name = _pr.name if _pr else "محصول"
+        _amt = int(order.amount or 0)
+        _wu = int((order.commission_snapshot or {}).get("wallet_used_amount") or 0)
+        _buyer = f"@{user.username}" if user.username else (user.first_name or "")
         db.commit()
         order_id, user_id = order.id, user.id
     # اعلان بر اساس صاحب کارت پرداخت (نسخه 1.3.94): اگر پشتیبان فروش کارت
@@ -187,7 +195,12 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             common.track_sent_message(aid, await context.bot.send_message(
                 chat_id=aid,
-                text=f"🧾 رسید جدید برای سفارش #{order_id} ثبت شد.",
+                text=f"🧾 رسید جدید برای سفارش #{order_id} ثبت شد.\n"
+                     f"📦 محصول: {_prod_name}\n"
+                     f"💰 مبلغ سفارش: {common.rial(_amt)}\n"
+                     + (f"💳 از کیف پول کسر شده: {common.rial(_wu)} — مبلغ قابل پرداخت با کارت: {common.rial(_amt - _wu)}\n" if _wu else "")
+                     + f"👤 خریدار: {_buyer}\n"
+                     f"🧾 رسید را با محصول و مبلغ بالا تطبیق دهید و از پنل مدیریت بررسی کنید.",
                 reply_markup=common.result_nav(
                     "admin", is_admin=True,
                     extra_rows=[[("🧾 مشاهده رسیدها", "adm_receipts")]])))
