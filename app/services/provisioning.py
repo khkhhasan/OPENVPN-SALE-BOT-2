@@ -7,6 +7,7 @@
 from __future__ import annotations
 import math
 import random
+import re
 import secrets
 import string
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,40 @@ from app.security.crypto import encrypt, decrypt
 def _gen_username() -> str:
     # محدودیت نام کاربری OpenVPN در میکروتیک: حداکثر ۲۷ کاراکتر
     return "vpn" + "".join(random.choices(string.ascii_lowercase + string.digits, k=10))
+
+
+def _account_username_base(user) -> str:
+    """پایه یوزرنیم کانفیگ از یوزرنیم تلگرام کاربر (نسخه 1.3.98).
+
+    یوزرنیم تلگرام یکتاست؛ همان به‌عنوان پایه استفاده می‌شود. اگر کاربر
+    یوزرنیم تلگرام نداشته باشد، شناسه تلگرام او پایه قرار می‌گیرد تا
+    یوزرنیم کانفیگ همچنان یکتا و قابل انتساب باشد.
+    """
+    raw = ((getattr(user, "username", None) or "") if user else "").strip().lstrip("@")
+    base = re.sub(r"[^a-zA-Z0-9_]", "", raw).lower()
+    if len(base) > 20:  # جای آندرلاین + عدد (۷ کاراکتر) تا سقف ۲۷ کاراکتر نگه داشته شود
+        base = base[:20].rstrip("_")
+    if not base:
+        tg = getattr(user, "telegram_id", None)
+        base = f"u{tg}" if tg else "vpnuser"
+    return base
+
+
+def gen_account_username(db, user, server_id: int) -> str:
+    """یوزرنیم کانفیگ: یوزرنیم تلگرام کاربر + آندرلاین + عدد شش‌رقمی (نسخه 1.3.98).
+
+    روی همان سرور با رکوردهای قبلی برخورد نمی‌کند (تا ۲۰ بار عدد تازه امتحان
+    می‌شود). هم برای خرید/اکانت اضافی و هم اکانت تست رایگان استفاده می‌شود.
+    """
+    base = _account_username_base(user)
+    for _ in range(20):
+        candidate = f"{base}_{random.randint(0, 999999):06d}"
+        exists = db.scalar(select(UserAccount.id).where(
+            UserAccount.server_id == server_id,
+            UserAccount.username == candidate))
+        if not exists:
+            return candidate
+    return f"{base}_{random.randint(0, 999999999):09d}"
 
 
 def _gen_password() -> str:
@@ -140,7 +175,7 @@ def provision_order(order_id: int) -> dict:
         if not server:
             raise MikroTikClientError("سرور انتخاب‌شده یافت نشد")
 
-        username = _gen_username()
+        username = gen_account_username(db, db.get(User, order.user_id), server.id)
         password = _gen_password()
         bound = _bound_profile(product)
         try:
@@ -563,7 +598,8 @@ def add_extra_account(parent_id: int, user_id: int) -> dict:
         server = db.get(MikroTikServer, parent.server_id)
         if not product:
             raise MikroTikClientError("محصول این اکانت یافت نشد")
-        username, password = _gen_username(), _gen_password()
+        username = gen_account_username(db, db.get(User, user_id), server.id)
+        password = _gen_password()
         profile = um.ensure_profile_and_limitation(
             server.id, product.name, parent.volume_limit_bytes, _remaining_validity(parent))
         um.create_user(server.id, username, password, profile,

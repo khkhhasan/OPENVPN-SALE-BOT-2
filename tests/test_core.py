@@ -105,7 +105,9 @@ def _fake_create(server_id, username, password, profile, concurrent=3, customer=
 um.create_user = _fake_create  # type: ignore
 
 r1 = provisioning.provision_order(o1.id)
-check("اکانت ساخته شد", r1["username"].startswith("vpn") and len(r1["username"]) <= 27)
+check("اکانت ساخته شد (یوزرنیم کاربر بدون یوزرنیم تلگرام: پایه شناسه + _ + عدد)",
+      r1["username"].rsplit("_", 1)[-1].isdigit() and len(r1["username"].rsplit("_", 1)[-1]) == 6
+      and len(r1["username"]) <= 27)
 r2 = provisioning.provision_order(o1.id)
 check("پروویژنینگ تکراری = همان اکانت (بدون فروش مضاعف)",
       r2["username"] == r1["username"] and calls["create"] == 1)
@@ -289,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.97")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.98")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.97" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.98" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.97" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.98" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -614,7 +616,7 @@ _r_bound = provisioning.provision_order(_o_bound.id)
 _add_calls = [kw for pth, kw in _bound_state["calls"] if pth == "/user-manager/user-profile/add"]
 _prod_paths = [pth for pth, _ in _bound_state["calls"]]
 check("خرید محصول پروفایل‌دار: یوزر با همان پروفایل ساخته شد (بدون ساخت پروفایل خودکار)",
-      _r_bound["username"].startswith("vpn")
+      _r_bound["username"].rsplit("_", 1)[-1].isdigit()
       and any(kw.get("profile") == "VIP30" for kw in _add_calls)
       and "/user-manager/profile/add" not in _prod_paths)
 check("با پروفایل متصل هم shared-users روی یوزر UM ست می‌شود (پیش‌فرض ۳)",
@@ -5368,6 +5370,66 @@ with SessionLocal() as db:
 check("خرید اول بدون مدیر میانی: کل پاداش به معرف می‌رسد",
       _comms97b.get("referrer") == 30000 and "support_reward" not in _comms97b
       and wallet.get_balance(_ref97_id) == _bal_ref97 + 15000 + 30000)
+
+
+print("== یوزرنیم کانفیگ از یوزرنیم تلگرام کاربر + عدد (نسخه 1.3.98) ==")
+from app.mikrotik import user_manager as _um98
+from app.models import TestAccountConfig as _TestCfg98
+_created98 = {}
+
+def _fake_create98(server_id, username, password, profile, shared=None, **kw):
+    _created98["username"] = username
+    return {"name": username}
+
+def _fake_ensure98(server_id, name, vol, dur):
+    return name
+
+_um98.create_user = _fake_create98
+_um98.ensure_profile_and_limitation = _fake_ensure98
+from app.services.provisioning import gen_account_username as _gen_acc_un98
+
+with SessionLocal() as db:
+    _u98a = User(telegram_id=98101, first_name="Shop", username="ShopUser_98")
+    _u98b = User(telegram_id=98102, first_name="TestFan", username="TestFan")
+    _u98c = User(telegram_id=98103, first_name="NoUsername")
+    _u98d = User(telegram_id=98104, first_name="Long", username="a" * 32)
+    db.add_all([_u98a, _u98b, _u98c, _u98d]); db.commit()
+    _u98a_id, _u98b_id, _u98c_id, _u98d_id = _u98a.id, _u98b.id, _u98c.id, _u98d.id
+    _long98 = db.get(User, _u98d_id)
+with SessionLocal() as db:
+    _cand_long98 = _gen_acc_un98(db, _long98, server_id)
+check("یوزرنیم بلند تلگرام برای سقف ۲۷ کاراکتری کانفیگ کوتاه می‌شود",
+      len(_cand_long98) <= 27 and _cand_long98.rsplit("_", 1)[-1].isdigit())
+
+_o98 = orders.create_order(_u98a_id, product_id, "wallet", server_id=server_id,
+                           idempotency_key="v198-buy-username")
+_r98 = provisioning.provision_order(_o98.id)
+check("خرید پولی: یوزرنیم کانفیگ از یوزرنیم تلگرام کاربر + آندرلاین + عدد ساخته می‌شود",
+      _r98["username"].startswith("shopuser_98_")
+      and len(_r98["username"].rsplit("_", 1)[-1]) == 6
+      and _r98["username"].rsplit("_", 1)[-1].isdigit()
+      and len(_r98["username"]) <= 27
+      and _created98.get("username") == _r98["username"])
+
+with SessionLocal() as db:
+    _cfg98 = db.query(_TestCfg98).order_by(_TestCfg98.id).first()
+    _cfg98.server_id = server_id
+    _cfg98.is_active = True
+    _cfg98.um_profile_name = None
+    _cfg98.max_per_user = 10
+    db.commit()
+_r98t = _usr_h._create_test_account_sync(_u98b_id, 98102)
+check("اکانت تست رایگان: یوزرنیم کانفیگ هم از یوزرنیم تلگرام کاربر + عدد ساخته می‌شود",
+      _r98t["username"].startswith("testfan_")
+      and len(_r98t["username"].rsplit("_", 1)[-1]) == 6
+      and _r98t["username"].rsplit("_", 1)[-1].isdigit())
+
+_o98n = orders.create_order(_u98c_id, product_id, "wallet", server_id=server_id,
+                            idempotency_key="v198-buy-nousername")
+_r98n = provisioning.provision_order(_o98n.id)
+check("کاربر بدون یوزرنیم تلگرام: پایه یوزرنیم کانفیگ شناسه تلگرام اوست",
+      _r98n["username"].startswith("u98103_")
+      and len(_r98n["username"].rsplit("_", 1)[-1]) == 6)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

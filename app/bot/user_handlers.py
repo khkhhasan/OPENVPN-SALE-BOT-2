@@ -20,8 +20,8 @@ from app.services.orders import (
 )
 from app.services.provisioning import (
     account_config_result, add_extra_account, create_identity_request,
-    delete_extra_account, get_pending_identity_request, provision_order,
-    claim_account, claim_unclaimed_account,
+    delete_extra_account, gen_account_username, get_pending_identity_request,
+    provision_order, claim_account, claim_unclaimed_account,
 )
 from app.mikrotik import user_manager as um
 from app.mikrotik.client import MikroTikClientError
@@ -29,7 +29,7 @@ from app.security.crypto import encrypt
 from app.bot import common
 from app.bot.common import (
     card_payment_lines, clear_state, config_text, ovpn_document_bytes, fmt_bytes, fmt_dt, gen_password,
-    gen_username, get_seller_row, get_setting_value, is_admin, is_maintenance,
+    get_seller_row, get_setting_value, is_admin, is_maintenance,
     maintenance_text, result_keyboard, rial, safe_edit, set_state, stmt_user,
     status_fa, user_id_by_tg,
 )
@@ -505,7 +505,8 @@ def _create_test_account_sync(user_id: int, tg_id: int | None = None) -> dict:
         server = db.get(MikroTikServer, cfg.server_id) if cfg.server_id else None
         if not server:
             raise ValueError("سرور تست تنظیم نشده است.")
-        username, password = gen_username(), gen_password()
+        username = gen_account_username(db, db.get(User, user_id), server.id)
+        password = gen_password()
         _bound = (getattr(cfg, "um_profile_name", None) or "").strip() or None
         if _bound:
             # تست به پروفایل مشخص مدیر روی MikroTik وصل است (مثل محصولات پروفایل‌دار)
