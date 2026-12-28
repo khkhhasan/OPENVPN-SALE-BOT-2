@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.108")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.109")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.108" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.109" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.108" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.109" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5406,8 +5406,8 @@ _o98 = orders.create_order(_u98a_id, product_id, "wallet", server_id=server_id,
                            idempotency_key="v198-buy-username")
 _r98 = provisioning.provision_order(_o98.id)
 check("خرید پولی: یوزرنیم کانفیگ از یوزرنیم تلگرام کاربر + آندرلاین + عدد ساخته می‌شود",
-      _r98["username"].startswith("shopuser_98_admin111_")
-      and "_admin111_" in _r98["username"] and len(_r98["username"].rsplit("_", 1)[-1]) == 6 and _r98["username"].rsplit("_", 1)[-1].isalnum() and any(c.isalpha() for c in _r98["username"].rsplit("_", 1)[-1]) and any(c.isdigit() for c in _r98["username"].rsplit("_", 1)[-1])
+      _r98["username"].startswith("shopuser_98_admin")
+      and "_admin" in _r98["username"] and len(_r98["username"].rsplit("_", 1)[-1]) == 6 and _r98["username"].rsplit("_", 1)[-1].isalnum() and any(c.isalpha() for c in _r98["username"].rsplit("_", 1)[-1]) and any(c.isdigit() for c in _r98["username"].rsplit("_", 1)[-1])
       and len(_r98["username"]) <= 27
       and _created98.get("username") == _r98["username"])
 
@@ -5420,15 +5420,15 @@ with SessionLocal() as db:
     db.commit()
 _r98t = _usr_h._create_test_account_sync(_u98b_id, 98102)
 check("اکانت تست رایگان: یوزرنیم کانفیگ هم از یوزرنیم تلگرام کاربر + عدد ساخته می‌شود",
-      _r98t["username"].startswith("testfan_admin111_")
-      and "_admin111_" in _r98t["username"] and len(_r98t["username"].rsplit("_", 1)[-1]) == 6 and _r98t["username"].rsplit("_", 1)[-1].isalnum() and any(c.isalpha() for c in _r98t["username"].rsplit("_", 1)[-1]) and any(c.isdigit() for c in _r98t["username"].rsplit("_", 1)[-1]))
+      _r98t["username"].startswith("testfan_admin")
+      and "_admin" in _r98t["username"] and len(_r98t["username"].rsplit("_", 1)[-1]) == 6 and _r98t["username"].rsplit("_", 1)[-1].isalnum() and any(c.isalpha() for c in _r98t["username"].rsplit("_", 1)[-1]) and any(c.isdigit() for c in _r98t["username"].rsplit("_", 1)[-1]))
 
 _o98n = orders.create_order(_u98c_id, product_id, "wallet", server_id=server_id,
                             idempotency_key="v198-buy-nousername")
 _r98n = provisioning.provision_order(_o98n.id)
 check("کاربر بدون یوزرنیم تلگرام: پایه یوزرنیم کانفیگ «id» + آیدی تلگرام اوست + پسوند حرف‌عدددار",
-      _r98n["username"].startswith("id98103_admin111_")
-      and "_admin111_" in _r98n["username"] and len(_r98n["username"].rsplit("_", 1)[-1]) == 6 and _r98n["username"].rsplit("_", 1)[-1].isalnum() and any(c.isalpha() for c in _r98n["username"].rsplit("_", 1)[-1]) and any(c.isdigit() for c in _r98n["username"].rsplit("_", 1)[-1]))
+      _r98n["username"].startswith("id98103_admin")
+      and "_admin" in _r98n["username"] and len(_r98n["username"].rsplit("_", 1)[-1]) == 6 and _r98n["username"].rsplit("_", 1)[-1].isalnum() and any(c.isalpha() for c in _r98n["username"].rsplit("_", 1)[-1]) and any(c.isdigit() for c in _r98n["username"].rsplit("_", 1)[-1]))
 
 
 print("== پاک‌شدن سابقه چت مدیران: ردیابی فایل/ویدئو + حذف ورودی فلو + /start مدیر میانی (نسخه 1.3.100) ==")
@@ -5532,8 +5532,8 @@ _o103a = orders.create_order(_u98a_id, product_id, "wallet", server_id=server_id
                              idempotency_key="v1103-second-account")
 _r103a = provisioning.provision_order(_o103a.id)
 check("یوزرنیم کانفیگ پایه + _admin{آیدی مسئول فروش} + _شش‌حرف‌عدد است و اکانت دوم پسوند تصادفی متفاوت دارد (نسخه 1.3.108)",
-      _r98["username"].startswith("shopuser_98_admin111_")
-      and _r103a["username"].startswith("shopuser_98_admin111_")
+      _r98["username"].startswith("shopuser_98_admin")
+      and _r103a["username"].startswith("shopuser_98_admin")
       and _r103a["username"] != _r98["username"]
       and len(_r103a["username"].rsplit("_", 1)[-1]) == 6
       and _r103a["username"].rsplit("_", 1)[-1].isalnum()
@@ -5738,7 +5738,7 @@ check("check_expiry_job اکانت منقضی را روی سرور غیرفعا�
 
 print("== فرمت یوزرنیم کانفیگ: آیدی تلگرام مسئول فروش پس از admin (نسخه 1.3.108) ==")
 check("اکانت فروشنده‌فروخته‌شده آیدی تلگرام نماینده را در یوزرنیم کانفیگ دارد",
-      _acc103 is not None and _acc103.username.startswith("id5101_admin1001_")
+      _acc103 is not None and _acc103.username.startswith(f"id5101_admin{_seller103_id}_")
       and len(_acc103.username) <= 27
       and len(_acc103.username.rsplit("_", 1)[-1]) == 6)
 with SessionLocal() as _db108:
@@ -5748,12 +5748,28 @@ _o108 = orders.create_order(_u108_id, product_id, "wallet", server_id=server_id,
                             idempotency_key="v1108-support-admin")
 _r108 = provisioning.provision_order(_o108.id)
 check("یوزرنیم کانفیگ مشتری مدیر میانی آیدی تلگرام مدیر میانی را پس از admin دارد",
-      _r108["username"].startswith("id888108_admin2001_")
+      _r108["username"].startswith(f"id888108_admin{_akbar_id}_")
       and len(_r108["username"]) <= 27
       and len(_r108["username"].rsplit("_", 1)[-1]) == 6
       and _r108["username"].rsplit("_", 1)[-1].isalnum()
       and any(c.isalpha() for c in _r108["username"].rsplit("_", 1)[-1])
       and any(c.isdigit() for c in _r108["username"].rsplit("_", 1)[-1]))
+
+
+print("== شماره مسئول فروش در ربات به‌جای آیدی تلگرام در یوزرنیم (نسخه 1.3.109) ==")
+with SessionLocal() as _db109:
+    _main109_id = _db109.query(Admin).filter_by(telegram_id=111).first().id
+    _plain109 = User(telegram_id=888109, first_name="Plain109")
+    _db109.add(_plain109); _db109.commit(); _plain109_id = _plain109.id
+    _g109a = provisioning.gen_account_username(
+        _db109, _db109.get(User, _plain109_id), server_id)
+    _g109b = provisioning.gen_account_username(
+        _db109, _db109.get(User, _plain109_id), server_id)
+check("بدون نماینده/مدیر میانی، شماره مدیر اصلی در ربات پس از admin می‌آید و پسوند تصادفی هر بار فرق دارد",
+      _g109a.startswith(f"id888109_admin{_main109_id}_")
+      and _g109b.startswith(f"id888109_admin{_main109_id}_")
+      and _g109a != _g109b
+      and len(_g109a) <= 27)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

@@ -46,35 +46,42 @@ def _account_username_base(user, max_len: int = 17) -> str:
         base = base[:max_len].rstrip("_") or base[:max_len]
     return base
 
-def _responsible_admin_tg(db, user, seller_id=None):
-    """آیدی تلگرام مسئول فروش برای بخش admin یوزرنیم کانفیگ (نسخه 1.3.108).
+def _responsible_admin_num(db, user, seller_id=None):
+    """شماره مسئول فروش در ربات (id رکورد نماینده/مدیر) برای بخش admin یوزرنیم (نسخه 1.3.109).
 
     اولویت: نماینده فروش سفارش ← نماینده فروشِ معرف کاربر ← مدیر میانیِ معرف
-    کاربر ← مدیر میانی پشتیبان فروش کاربر ← مدیر اصلی.
+    کاربر ← مدیر میانی پشتیبان فروش کاربر ← مدیر اصلی. خروجی، شماره رکورد در
+    دیتابیس است (مثلاً admin2 یعنی نماینده شماره ۲ سیستم) نه آیدی تلگرام.
     """
     if seller_id:
         _s = db.get(Seller, seller_id)
-        if _s and _s.telegram_id:
-            return int(_s.telegram_id)
+        if _s:
+            return int(_s.id)
     if user is not None:
         if getattr(user, "referrer_id", None):
             _ref = db.get(User, user.referrer_id)
             if _ref and _ref.telegram_id:
-                if db.scalar(select(Seller.id).where(
-                        Seller.telegram_id == _ref.telegram_id)):
-                    return int(_ref.telegram_id)
-                if db.scalar(select(Admin.id).where(
-                        Admin.telegram_id == _ref.telegram_id)):
-                    return int(_ref.telegram_id)
+                _srow = db.scalar(select(Seller).where(
+                    Seller.telegram_id == _ref.telegram_id))
+                if _srow:
+                    return int(_srow.id)
+                _arow = db.scalar(select(Admin).where(
+                    Admin.telegram_id == _ref.telegram_id))
+                if _arow:
+                    return int(_arow.id)
         if getattr(user, "support_admin_id", None):
             _a = db.get(Admin, user.support_admin_id)
-            if _a and _a.telegram_id:
-                return int(_a.telegram_id)
-    if settings.super_admin_ids:
-        return int(settings.super_admin_ids[0])
-    _a = db.scalars(select(Admin).where(Admin.is_super.is_(True))).first()
-    return int(_a.telegram_id) if _a and _a.telegram_id else None
-
+            if _a:
+                return int(_a.id)
+    _supers = db.scalars(select(Admin).where(
+        Admin.is_super.is_(True)).order_by(Admin.id)).all()
+    if _supers:
+        _super_tgs = {int(x) for x in (settings.super_admin_ids or [])}
+        for _a in _supers:
+            if _a.telegram_id in _super_tgs:
+                return int(_a.id)
+        return int(_supers[0].id)
+    return None
 
 def _random_username_suffix() -> str:
     """شش کاراکتر تصادفی حرف+عدد (همیشه حداقل یک حرف و یک عدد)."""
@@ -86,18 +93,19 @@ def _random_username_suffix() -> str:
 
 
 def gen_account_username(db, user, server_id: int, seller_id=None) -> str:
-    """یوزرنیم کانفیگ: پایه + _admin{آیدی تلگرام مسئول فروش} + _ + شش حرف و عدد (نسخه 1.3.108).
+    """یوزرنیم کانفیگ: پایه + _admin{شماره مسئول فروش در ربات} + _ + شش حرف و عدد (نسخه 1.3.109).
 
-    مثال: khkhhasan_admin512345678_a3f9k2 — پایه یوزرنیم تلگرام کاربر است و اگر
-    نباشد «id» + آیدی عددی تلگرام او (مثلاً id98103_admin111_a3f9k2). بخش admin
-    آیدی تلگرام مسئول فروش است (نماینده ← مدیر میانی ← مدیر اصلی) تا از روی نام،
-    فروشنده/مدیر هر اکانت مشخص باشد. سقف طول ۲۷ کاراکتر نگه داشته می‌شود و پایه
-    به‌اندازه جا برای بخش admin و پسوند تصادفی کوتاه می‌گردد. هم برای خرید و
-    اکانت اضافی و هم اکانت تست رایگان استفاده می‌شود؛ تمدید همان یوزرنیم قبلی
-    را حفظ می‌کند (روی اکانت موجود نام جدید ساخته نمی‌شود).
+    مثال: khkhhasan_admin2_a3f9k2 — پایه یوزرنیم تلگرام کاربر است و اگر نباشد
+    «id» + آیدی عددی تلگرام او (مثلاً id98103_admin1_a3f9k2). بخش admin شماره
+    رکورد مسئول فروش در بات است (نماینده شماره ۲، مدیر میانی شماره X، مدیر اصلی
+    شماره ۱...) تا از روی نام، فروشنده/مدیر هر اکانت مشخص باشد. سقف طول ۲۷
+    کاراکتر نگه داشته می‌شود و پایه به‌اندازه جا برای بخش admin و پسوند تصادفی
+    کوتاه می‌گردد. هم برای خرید و اکانت اضافی و هم اکانت تست رایگان استفاده
+    می‌شود؛ تمدید همان یوزرنیم قبلی را حفظ می‌کند (روی اکانت موجود نام جدید
+    ساخته نمی‌شود).
     """
-    _resp_tg = _responsible_admin_tg(db, user, seller_id)
-    _admin_part = f"_admin{_resp_tg}" if _resp_tg else "_admin"
+    _resp_num = _responsible_admin_num(db, user, seller_id)
+    _admin_part = f"_admin{_resp_num}" if _resp_num else "_admin"
     _base = _account_username_base(user, max_len=max(1, 27 - len(_admin_part) - 7))
     _candidate = f"{_base}{_admin_part}_{_random_username_suffix()}"
     for _ in range(100):
