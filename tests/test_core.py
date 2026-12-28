@@ -293,7 +293,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.99")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.100")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -424,7 +424,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.99" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.100" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -517,7 +517,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.99" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.100" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3686,15 +3686,16 @@ check("حذف سفارش فقط مدیر اصلی با تأیید؛ وابسته
       and _gone64b and f"#{_o64b_id} —" not in _after64b_txt
       and _prod64_del is True and admin_service.get_product(_prod64.id) is None)
 
-print("== پاک‌شدن سابقه چت فقط برای مدیر اصلی در هر مرحله‌ای (نسخه 1.3.65) ==")
+print("== پاک‌شدن سابقه چت برای همه مدیران در هر مرحله‌ای (نسخه‌های 1.3.65 و 1.3.100) ==")
+admin_service.set_setting("admin_msg_ids:2001", "[]")
 _common._TRACKED_MSG_IDS[2001] = [8101, 8102]
 _upd, _q = _fake_cb("main", tg=2001)
 _q.message.message_id = 8102
 _ctx65 = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_bot_main.button(_upd, _ctx65))
-check("پشتیبان با «شروع مجدد» پنل را می‌گیرد ولی سابقه چتش پاک نمی‌شود (فقط مدیر اصلی)",
-      _ctx65.bot.delete_message.await_count == 0
-      and _common.tracked_message_ids(2001) == [8101, 8102]
+check("پشتیبان هم با «شروع مجدد» اول سابقه چتش پاک می‌شود (جز پیام جاری) بعد پنل را می‌گیرد",
+      _ctx65.bot.delete_message.await_count == 1
+      and _common.tracked_message_ids(2001) == [8102]
       and "پنل مدیریت" in str(_q.edit_message_text.call_args.args[0]))
 _common._TRACKED_MSG_IDS.pop(2001, None)
 def _text_upd65(_txt, _mid, _tg):
@@ -5436,6 +5437,53 @@ check("کاربر بدون یوزرنیم تلگرام: پایه یوزرنیم 
       and len(_r98n["username"].rsplit("_", 1)[-1]) == 6 and _r98n["username"].rsplit("_", 1)[-1].isalnum()
       and any(c.isalpha() for c in _r98n["username"].rsplit("_", 1)[-1])
       and any(c.isdigit() for c in _r98n["username"].rsplit("_", 1)[-1]))
+
+
+print("== پاک‌شدن سابقه چت مدیران: ردیابی فایل/ویدئو + حذف ورودی فلو + /start مدیر میانی (نسخه 1.3.100) ==")
+from telegram.ext import ExtBot as _ExtBot100
+_bot100 = object.__new__(_bot_main._TrackingExtBot)
+_common._TRACKED_MSG_IDS.pop(111, None)
+admin_service.set_setting("admin_msg_ids:111", "[]")
+_bot100._track((111,), {"chat_id": 111}, _NS(message_id=9101))
+_bot100._track((111,), {"chat_id": 111}, [_NS(message_id=9102), _NS(message_id=9103)])
+check("پیام‌های فایل/ویدئوی ارسالی ربات هم در چت مدیر ردیابی می‌شوند",
+      _common.tracked_message_ids(111) == [9101, 9102, 9103]
+      and _bot_main._TrackingExtBot.send_document is not _ExtBot100.send_document
+      and _bot_main._TrackingExtBot.send_video is not _ExtBot100.send_video
+      and _bot_main._TrackingExtBot.send_photo is not _ExtBot100.send_photo)
+_common._TRACKED_MSG_IDS.pop(111, None)
+
+# ویدیوی ورودی مدیر در فلو ساخت آموزش بعد از پردازش از سابقه چت حذف می‌شود
+_ctx100 = _NS(user_data={"state": {"kind": "adm_tut_new", "os": "android",
+                                   "step": 1, "buf": {}}}, bot=_AMock())
+_upd100 = _NS(callback_query=None, effective_user=_NS(id=111),
+              effective_chat=_NS(id=111),
+              message=_NS(video=_NS(file_id="vid100"), animation=None, document=None,
+                          message_id=9201, reply_text=_AMock()))
+_asyncio.run(_bot_main.media_router(_upd100, _ctx100))
+check("ویدیوی آموزشِ ارسالی مدیر بعد از ثبت، از سابقه چت پاک می‌شود و مرحله به توضیح می‌رود",
+      [c.kwargs.get("message_id") for c in _ctx100.bot.delete_message.call_args_list] == [9201]
+      and _ctx100.user_data["state"].get("step") == 2
+      and _ctx100.user_data["state"].get("buf", {}).get("file_id") == "vid100")
+
+# /start مدیر میانی (نه فقط مدیر اصلی) سابقه چتش را پاک می‌کند و پنل می‌بیند
+admin_service.set_setting("admin_msg_ids:2001", "[]")
+_common._TRACKED_MSG_IDS[2001] = [9302, 9303]
+_ctx100b = _NS(user_data={"state": {"kind": "adm_tut_new", "step": 2}}, bot=_AMock())
+_upd100b = _NS(effective_user=_NS(id=2001, first_name="اکبر", last_name=None,
+                                  username="akbar_vpn"),
+               effective_chat=_NS(id=2001),
+               message=_NS(message_id=9301, text="/start", reply_text=_AMock()))
+_asyncio.run(_bot_main.start(_upd100b, _ctx100b))
+_deleted100 = sorted(c.kwargs.get("message_id")
+                       for c in _ctx100b.bot.delete_message.call_args_list)
+check("مدیر میانی با /start: پیام استارت و سابقه قبلی پاک و پنل مدیریت ارسال می‌شود",
+      _deleted100 == [9301, 9302, 9303]
+      and 9302 not in _common.tracked_message_ids(2001)
+      and 9303 not in _common.tracked_message_ids(2001)
+      and _ctx100b.bot.send_message.await_count >= 1
+      and _ctx100b.user_data == {})
+_common._TRACKED_MSG_IDS.pop(2001, None)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

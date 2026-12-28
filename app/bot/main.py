@@ -45,13 +45,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                         reply_markup=common.result_keyboard(user.telegram_id, "main"))
         return
     if common.is_admin(user.telegram_id):
-        # مدیر همیشه مستقیم وارد پنل مدیریت می‌شود؛ پاک‌شدن سابقه چت فقط برای
-        # مدیر اصلی است (پیام /start و سابقه ردیابی‌شده او پاک می‌شود).
-        if common.is_main_admin(user.telegram_id):
-            await common.delete_message_quietly(
-                context.bot, user.telegram_id,
-                getattr(update.message, "message_id", None))
-            await common.clear_admin_chat_history(context.bot, user.telegram_id)
+        # مدیر همیشه مستقیم وارد پنل مدیریت می‌شود؛ ورود با /start سابقه چت
+        # مدیر را هم پاک می‌کند (پیام /start و همه پیام‌های ردیابی‌شده قبلی).
+        await common.delete_message_quietly(
+            context.bot, user.telegram_id,
+            getattr(update.message, "message_id", None))
+        await common.clear_admin_chat_history(context.bot, user.telegram_id)
         await admin_handlers.show_admin_home_message(context.bot, user.telegram_id)
         return
     # اولین ورود: اگر معرف ندارد و سؤال «معرف داری؟» هنوز پرسیده نشده، اول آن را نشان بده
@@ -73,8 +72,8 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data in ("main", "admin", "adm:home", "usermain"):
         # بازگشت به خانه = شروع تازه (پاک‌شدن هر مرحله ورودی متنی باقی‌مانده)
         context.user_data.clear()
-        if common.is_main_admin(tg_id):
-            # مدیر اصلی: اول سابقه چت پاک می‌شود، بعد دستور اجرا می‌شود
+        if common.is_admin(tg_id):
+            # مدیر: اول سابقه چت پاک می‌شود، بعد دستور اجرا می‌شود
             # (پیام جاری پنل می‌ماند تا روی همان ویرایش شود)
             _keep = getattr(getattr(q, "message", None), "message_id", None)
             await common.clear_admin_chat_history(context.bot, tg_id, keep_message_id=_keep)
@@ -92,13 +91,13 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def _main_admin_home_shortcut(update: Update,
                                     context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """«شروع مجدد»/«پنل مدیریت» به‌صورت متن در هر مرحله‌ای (فقط مدیر اصلی):
+    """«شروع مجدد»/«پنل مدیریت» به‌صورت متن در هر مرحله‌ای (فقط مدیران):
     اول سابقه چت و مرحله جاری پاک می‌شود، بعد پنل مدیریت اجرا می‌گردد."""
     try:
         tg_id = int(getattr(getattr(update, "effective_user", None), "id", None))
     except Exception:  # noqa: BLE001
         return False
-    if not common.is_main_admin(tg_id):
+    if not common.is_admin(tg_id):
         return False
     _msg = getattr(update, "message", None)
     _text = (getattr(_msg, "text", "") or "").strip()
@@ -196,14 +195,21 @@ async def media_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     state = common.get_state(context)
     kind = (state or {}).get("kind") or ""
-    if kind == "adm_backup_channel":
-        await admin_handlers.handle_backup_channel_forward(update, context, state)
-        return
-    if kind in ("adm_srv_ovpn", "adm_default_ovpn"):
-        await admin_handlers.handle_document(update, context, state)
-        return
-    if kind == "adm_tut_new":
-        await admin_handlers.handle_media(update, context, state)
+    if kind in ("adm_backup_channel", "adm_srv_ovpn", "adm_default_ovpn", "adm_tut_new"):
+        try:
+            if kind == "adm_backup_channel":
+                await admin_handlers.handle_backup_channel_forward(update, context, state)
+            elif kind == "adm_tut_new":
+                await admin_handlers.handle_media(update, context, state)
+            else:
+                await admin_handlers.handle_document(update, context, state)
+        finally:
+            # پیام ورودی مدیر در فلوهای پنل (ویدئوی آموزش، فایل کانفیگ و...) هم
+            # مثل پیام‌های متنی حذف شود تا سابقه چت مدیر بالا نماند.
+            await common.delete_message_quietly(
+                context.bot,
+                update.effective_chat.id if update.effective_chat else None,
+                getattr(update.message, "message_id", None))
         return
     # فایل .ovpn بدون اینکه مدیر اول دکمه آپلود را زده باشد: به‌جای سکوت، راهنمایی کن
     if update.message.document and update.effective_user and common.is_admin(update.effective_user.id):
@@ -243,22 +249,80 @@ async def _reminder_callback(context: ContextTypes.DEFAULT_TYPE):
 class _TrackingExtBot(ExtBot):
     """بات PTB که همه پیام‌های ارسالی را در چت مدیران برای پاک‌سازی سابقه ردیابی می‌کند.
 
-    با این کار حتی پیام‌های مراحل متنی هم که با reply_text فرستاده می‌شوند شناخته
-    می‌شوند تا «شروع مجدد»/«پنل مدیریت» مدیر اصلی واقعاً کل سابقه چتش را پاک کند.
+    با این کار حتی پیام‌های مراحل متنی هم که با reply_text فرستاده می‌شوند و
+    پیام‌های فایل/عکس/ویدئو شناخته می‌شوند تا «شروع مجدد»/«پنل مدیریت»/
+    «/start» مدیر واقعاً کل سابقه چتش را پاک کند.
     """
+
+    def _track(self, args, kwargs, result) -> None:
+        try:
+            _cid = kwargs.get("chat_id")
+            if _cid is None and args:
+                _cid = args[0]
+            if _cid is None:
+                return
+            if isinstance(result, (list, tuple)):
+                for _m in result:
+                    common.track_sent_message(_cid, _m)
+            else:
+                common.track_sent_message(_cid, result)
+        except Exception:  # noqa: BLE001 — ردیابی هرگز ارسال پیام را خراب نمی‌کند
+            pass
 
     async def send_message(self, *args, **kwargs):
         _result = await super().send_message(
             *args, **kwargs,  # reply_markup فراخواننده دست‌نخورده پاس می‌شود
         )
-        try:
-            _cid = kwargs.get("chat_id")
-            if _cid is None and args:
-                _cid = args[0]
-            if _cid is not None:
-                common.track_sent_message(_cid, _result)
-        except Exception:  # noqa: BLE001 — ردیابی هرگز ارسال پیام را خراب نمی‌کند
-            pass
+        self._track(args, kwargs, _result)
+        return _result
+
+    async def send_document(self, *args, **kwargs):
+        _result = await super().send_document(
+            *args, **kwargs,  # reply_markup فراخواننده دست‌نخورده پاس می‌شود
+        )
+        self._track(args, kwargs, _result)
+        return _result
+
+    async def send_photo(self, *args, **kwargs):
+        _result = await super().send_photo(
+            *args, **kwargs,  # reply_markup فراخواننده دست‌نخورده پاس می‌شود
+        )
+        self._track(args, kwargs, _result)
+        return _result
+
+    async def send_video(self, *args, **kwargs):
+        _result = await super().send_video(
+            *args, **kwargs,  # reply_markup فراخواننده دست‌نخورده پاس می‌شود
+        )
+        self._track(args, kwargs, _result)
+        return _result
+
+    async def send_animation(self, *args, **kwargs):
+        _result = await super().send_animation(
+            *args, **kwargs,  # reply_markup فراخواننده دست‌نخورده پاس می‌شود
+        )
+        self._track(args, kwargs, _result)
+        return _result
+
+    async def send_audio(self, *args, **kwargs):
+        _result = await super().send_audio(
+            *args, **kwargs,  # reply_markup فراخواننده دست‌نخورده پاس می‌شود
+        )
+        self._track(args, kwargs, _result)
+        return _result
+
+    async def send_voice(self, *args, **kwargs):
+        _result = await super().send_voice(
+            *args, **kwargs,  # reply_markup فراخواننده دست‌نخورده پاس می‌شود
+        )
+        self._track(args, kwargs, _result)
+        return _result
+
+    async def send_media_group(self, *args, **kwargs):
+        _result = await super().send_media_group(
+            *args, **kwargs,  # reply_markup فراخواننده دست‌نخورده پاس می‌شود
+        )
+        self._track(args, kwargs, _result)
         return _result
 
 
