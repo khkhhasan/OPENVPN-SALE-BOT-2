@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.109")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.110")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.109" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.110" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.109" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.110" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5770,6 +5770,66 @@ check("بدون نماینده/مدیر میانی، شماره مدیر اصل�
       and _g109b.startswith(f"id888109_admin{_main109_id}_")
       and _g109a != _g109b
       and len(_g109a) <= 27)
+
+
+print("== حذف نماینده/کوپن/هزینه از پنل مدیریت (نسخه 1.3.110) ==")
+_s110 = admin_service.create_seller({"telegram_id": 6101, "full_name": "حذف شونده",
+                                     "commission_rate": 5})
+_ok110, _msg110 = admin_service.delete_seller(_s110.id)
+check("نماینده بدون سابقه فروش کاملاً حذف می‌شود",
+      _ok110 and admin_service.get_seller(_s110.id) is None)
+_ok110b, _msg110b = admin_service.delete_seller(_seller103_id)
+_s110b = admin_service.get_seller(_seller103_id)
+check("نماینده دارای سابقه فروش به‌جای حذف کامل مسدود می‌شود تا گزارش‌ها بماند",
+      _ok110b and "مسدود" in _msg110b and _s110b is not None
+      and _s110b.status != "active")
+_s110c = admin_service.create_seller({"telegram_id": 1001, "full_name": "فروشنده تست",
+                                      "commission_rate": 10})
+check("ثبت دوباره نماینده مسدودشده، او را فعال می‌کند",
+      _s110c.status == "active" and _s110c.id == _seller103_id)
+_upd110, _q110 = _fake_cb(f"adm:seller:{_seller103_id}", tg=111)
+_ctx110 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h._show_seller_detail(_upd110, 111, _seller103_id))
+_cbs110 = [b.callback_data for _row in
+           _q110.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard
+           for b in _row if b.callback_data]
+_s110d = admin_service.create_seller({"telegram_id": 6104, "full_name": "حذف با دکمه",
+                                      "commission_rate": 5})
+_upd110b, _q110b = _fake_cb(f"adm:sellerdelok:{_s110d.id}", tg=111)
+_ctx110b = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd110b, _ctx110b, f"adm:sellerdelok:{_s110d.id}", 111))
+check("صفحه نماینده دکمه حذف دارد و تأیید حذف (sellerdelok) نماینده را حذف می‌کند",
+      f"adm:sellerdel:{_seller103_id}" in _cbs110
+      and admin_service.get_seller(_s110d.id) is None
+      and "حذف شد" in str(_q110b.edit_message_text.call_args.args[0]))
+_c110 = admin_service.create_coupon("DEL110", 10)
+_ok110c, _msg110c = admin_service.delete_coupon(_c110.id)
+_c110b = admin_service.create_coupon("USED110", 10)
+with SessionLocal() as _db110:
+    _crow110 = _db110.query(Coupon).filter_by(code="USED110").first()
+    _crow110.used = 1; _db110.commit()
+_ok110d, _msg110d = admin_service.delete_coupon(_c110b.id)
+_upd110c, _q110c = _fake_cb("adm:coupons", tg=111)
+_ctx110c = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd110c, _ctx110c, "adm:coupons", 111))
+_cbs110c = [b.callback_data for _row in
+            _q110c.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard
+            for b in _row if b.callback_data]
+check("کوپن مصرف‌نشده حذف و کوپن مصرف‌شده از حذف محافظت می‌شود و لیست کوپن دکمه حذف دارد",
+      _ok110c and all(c.code != "DEL110" for c in admin_service.list_coupons())
+      and not _ok110d and admin_service.get_coupon(_c110b.id) is not None
+      and f"adm:coupondel:{_c110b.id}" in _cbs110c)
+_e110 = admin_service.add_expense("حذف آزمایشی", 12345, "تست")
+_upd110d, _q110d = _fake_cb("adm:expenses", tg=111)
+_ctx110d = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd110d, _ctx110d, "adm:expenses", 111))
+_cbs110d = [b.callback_data for _row in
+            _q110d.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard
+            for b in _row if b.callback_data]
+_ok110e, _msg110e = admin_service.delete_expense(_e110.id)
+check("لیست هزینه‌ها دکمه حذف دارد و رکورد هزینه حذف می‌شود",
+      f"adm:expdel:{_e110.id}" in _cbs110d
+      and _ok110e and all(x["id"] != _e110.id for x in admin_service.list_expenses(100)))
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

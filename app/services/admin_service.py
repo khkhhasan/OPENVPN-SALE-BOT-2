@@ -1318,15 +1318,22 @@ def create_seller(data: dict) -> Seller:
     with SessionLocal() as db:
         existing = db.scalar(select(Seller).where(
             Seller.telegram_id == int(data["telegram_id"])))
-        if existing:
+        if existing and existing.status == "active":
             raise ValueError("این فروشنده قبلاً ثبت شده است")
-        s = Seller(
-            telegram_id=int(data["telegram_id"]),
-            full_name=str(data.get("full_name") or ""),
-            commission_rate=float(data.get("commission_rate") or 0.0),
-            status="active")
-        db.add(s)
-        db.flush()
+        if existing:
+            # نماینده قبلاً حذف/مسدود شده بود؛ با ثبت دوباره فعال می‌شود (نسخه 1.3.110)
+            existing.status = "active"
+            existing.full_name = str(data.get("full_name") or existing.full_name or "")
+            existing.commission_rate = float(data.get("commission_rate") or 0.0)
+            s = existing
+        else:
+            s = Seller(
+                telegram_id=int(data["telegram_id"]),
+                full_name=str(data.get("full_name") or ""),
+                commission_rate=float(data.get("commission_rate") or 0.0),
+                status="active")
+            db.add(s)
+            db.flush()
         # رکورد کاربر نماینده هم ساخته می‌شود تا لینک دعوت او (ref=telegram_id)
         # از همان ابتدا مشتریانش را درست به او منتسب کند (نسخه 1.3.104)
         if not db.scalar(select(User.id).where(
@@ -1361,6 +1368,31 @@ def toggle_seller(seller_id: int) -> str:
         s.status = "blocked" if s.status == "active" else "active"
         db.commit()
         return s.status
+
+
+def delete_seller(seller_id: int) -> tuple[bool, str]:
+    """حذف نماینده از پنل مدیریت (نسخه 1.3.110).
+
+    اگر نماینده سابقه فروش (سفارش)، رسید تأییدشده یا موجودی/فروش ثبت‌شده داشته
+    باشد، رکورد برای حفظ گزارش‌ها نگه داشته می‌شود و فقط مسدود می‌گردد؛ در غیر
+    این صورت رکورد کاملاً حذف می‌شود.
+    """
+    with SessionLocal() as db:
+        s = db.get(Seller, seller_id)
+        if not s:
+            return False, "نماینده یافت نشد."
+        _has_hist = (db.scalar(select(Order.id).where(Order.seller_id == s.id))
+                     or db.scalar(select(PaymentReceipt.id).where(
+                         PaymentReceipt.reviewed_by_seller_id == s.id))
+                     or (s.wallet_balance or 0) > 0 or (s.total_sales or 0) > 0)
+        if _has_hist:
+            s.status = "blocked"
+            db.commit()
+            return True, ("این نماینده سابقه فروش دارد؛ برای حفظ گزارش‌ها حذف کامل نشد "
+                          "و فقط مسدود شد.")
+        db.delete(s)
+        db.commit()
+        return True, "نماینده حذف شد."
 
 
 def seller_payout(seller_id: int, actor_id: Optional[int] = None) -> int:
@@ -1436,6 +1468,33 @@ def toggle_coupon(coupon_id: int) -> bool:
         c.active = not c.active
         db.commit()
         return bool(c.active)
+
+
+def get_coupon(coupon_id: int) -> Optional[Coupon]:
+    with SessionLocal() as db:
+        c = db.get(Coupon, coupon_id)
+        if c:
+            db.expunge(c)
+        return c
+
+
+def delete_coupon(coupon_id: int) -> tuple[bool, str]:
+    """حذف کامل کوپن (نسخه 1.3.110).
+
+    کوپنی که مصرف شده یا در سفارشی ثبت شده حذف نمی‌شود تا سابقه مالی بماند؛
+    برای توقف فروش آن، غیرفعال‌کردن (⏯) کافی است.
+    """
+    with SessionLocal() as db:
+        c = db.get(Coupon, coupon_id)
+        if not c:
+            return False, "کوپن یافت نشد."
+        if (c.used or 0) > 0 or db.scalar(
+                select(Order.id).where(Order.coupon_id == c.id)):
+            return False, ("این کوپن قبلاً مصرف شده و قابل حذف نیست؛ "
+                           "برای توقف فروش آن را غیرفعال کنید.")
+        db.delete(c)
+        db.commit()
+        return True, "کوپن حذف شد."
 
 
 # ---------------------------------------------------------------------------
@@ -1730,6 +1789,17 @@ def list_expenses(limit: int = 15) -> list[dict]:
         return [{"id": e.id, "category": e.category, "amount": e.amount,
                  "note": e.note or "", "created_at": _aware(e.created_at)}
                 for e in rows]
+
+
+def delete_expense(expense_id: int) -> tuple[bool, str]:
+    """حذف یک رکورد هزینه عملیاتی (نسخه 1.3.110)."""
+    with SessionLocal() as db:
+        e = db.get(Expense, expense_id)
+        if not e:
+            return False, "هزینه یافت نشد."
+        db.delete(e)
+        db.commit()
+        return True, "هزینه حذف شد."
 
 
 # ---------------------------------------------------------------------------

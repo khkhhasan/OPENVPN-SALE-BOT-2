@@ -1238,6 +1238,7 @@ async def _show_seller_detail(update: Update, tg_id: int, sid: int):
         [("✏️ نرخ پورسانت", f"adm:selleredit:{sid}")],
         [("💸 تسویه موجودی پورسانت", f"adm:sellerpay:{sid}")],
         [("⏯ فعال/مسدود", f"adm:sellertoggle:{sid}")],
+        [("🗑 حذف نماینده", f"adm:sellerdel:{sid}")],
     ]
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "adm:sellers"))
 
@@ -1252,7 +1253,8 @@ async def _show_coupons_admin(update: Update, tg_id: int):
         lines.append(f"{'✅' if c.active else '⏸'} {c.code} — {c.percent or ''}٪"
                      + (f" یا {rial(c.fixed)}" if c.fixed else "")
                      + f" — مصرف: {c.used}/{c.max_uses or '∞'}")
-        rows.append([(f"⏯ {c.code}", f"adm:coupontoggle:{c.id}")])
+        rows.append([(f"⏯ {c.code}", f"adm:coupontoggle:{c.id}"),
+                     ("🗑", f"adm:coupondel:{c.id}")])
     rows.append([("➕ کد تخفیف جدید", "adm:couponnew")])
     await safe_edit(update.callback_query, "\n".join(lines), reply_markup=menu(rows, "admin"))
 
@@ -1484,8 +1486,11 @@ async def _show_expenses_admin(update: Update, tg_id: int):
     lines = ["🧾 هزینه‌های عملیاتی اخیر:\n"] + [
         f"• {e['category']} — {rial(e['amount'])} — {fmt_dt(e['created_at'], False)}"
         + (f" — {e['note']}" if e["note"] else "") for e in rows]
+    _btns = [[(f"🗑 حذف: {e['category'][:24]} — {rial(e['amount'])}",
+               f"adm:expdel:{e['id']}")] for e in rows]
+    _btns.append([("➕ هزینه جدید", "adm:expnew")])
     await safe_edit(update.callback_query, "\n".join(lines),
-                    reply_markup=menu([[("➕ هزینه جدید", "adm:expnew")]], "adm:reports"))
+                    reply_markup=menu(_btns, "adm:reports"))
 
 
 async def _show_monitor_admin(update: Update, tg_id: int):
@@ -2551,6 +2556,29 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if not await _deny(update, tg_id, "sellers"):
             admin_service.toggle_seller(sid)
             await _show_seller_detail(update, tg_id, sid)
+    elif route.startswith("sellerdelok:"):
+        sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "sellers"):
+            return True
+        _ok, _msg = admin_service.delete_seller(sid)
+        await safe_edit(q, ("✅ " if _ok else "⚠️ ") + _msg,
+                        reply_markup=back_only("adm:sellers"))
+    elif route.startswith("sellerdel:"):
+        sid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "sellers"):
+            return True
+        s = admin_service.get_seller(sid)
+        if not s:
+            await safe_edit(q, "⚠️ نماینده یافت نشد.",
+                            reply_markup=back_only("adm:sellers"))
+            return True
+        kb = menu([
+            [("✅ بله، حذف کن", f"adm:sellerdelok:{sid}"),
+             ("❌ انصراف", f"adm:seller:{sid}")],
+        ])
+        await safe_edit(q, f"🗑 مطمئن هستید نماینده «{s.full_name or s.telegram_id}» حذف شود؟\n"
+                        "اگر سابقه فروش داشته باشد فقط مسدود می‌شود تا گزارش‌ها حفظ شود.",
+                        reply_markup=kb)
     elif route == "sellernew":
         if await _deny(update, tg_id, "sellers"):
             return True
@@ -2564,6 +2592,30 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if not await _deny(update, tg_id, "coupons"):
             admin_service.toggle_coupon(cid)
             await _show_coupons_admin(update, tg_id)
+    elif route.startswith("coupondelok:"):
+        cid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "coupons"):
+            return True
+        _ok, _msg = admin_service.delete_coupon(cid)
+        if _ok:
+            await _show_coupons_admin(update, tg_id)
+        else:
+            await safe_edit(q, "⚠️ " + _msg, reply_markup=back_only("adm:coupons"))
+    elif route.startswith("coupondel:"):
+        cid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "coupons"):
+            return True
+        _c = admin_service.get_coupon(cid)
+        if not _c:
+            await safe_edit(q, "⚠️ کوپن یافت نشد.", reply_markup=back_only("adm:coupons"))
+            return True
+        kb = menu([
+            [("✅ بله، حذف کن", f"adm:coupondelok:{cid}"),
+             ("❌ انصراف", "adm:coupons")],
+        ])
+        await safe_edit(q, f"🗑 مطمئن هستید کد تخفیف «{_c.code}» حذف شود؟\n"
+                        "کوپنی که مصرف شده حذف نخواهد شد و باید غیرفعال شود.",
+                        reply_markup=kb)
     elif route == "couponnew":
         if await _deny(update, tg_id, "coupons"):
             return True
@@ -2697,6 +2749,29 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         set_state(context, "adm_expense_new", step=0, buf={})
         await safe_edit(q, "🧾 دسته هزینه را ارسال کنید (مثلاً سرور/لایسنس):",
                         reply_markup=back_only("adm:reports"))
+    elif route.startswith("expdelok:"):
+        _eid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "reports"):
+            return True
+        _ok, _msg = admin_service.delete_expense(_eid)
+        if _ok:
+            await _show_expenses_admin(update, tg_id)
+        else:
+            await safe_edit(q, "⚠️ " + _msg, reply_markup=back_only("adm:expenses"))
+    elif route.startswith("expdel:"):
+        _eid = int(route.split(":")[1])
+        if await _deny(update, tg_id, "reports"):
+            return True
+        _e = next((x for x in admin_service.list_expenses(100) if x["id"] == _eid), None)
+        if not _e:
+            await safe_edit(q, "⚠️ هزینه یافت نشد.", reply_markup=back_only("adm:expenses"))
+            return True
+        kb = menu([
+            [("✅ بله، حذف کن", f"adm:expdelok:{_eid}"),
+             ("❌ انصراف", "adm:expenses")],
+        ])
+        await safe_edit(q, f"🗑 مطمئن هستید هزینه «{_e['category']} — {rial(_e['amount'])}» حذف شود؟",
+                        reply_markup=kb)
     elif route == "monitor":
         await _show_monitor_admin(update, tg_id)
     elif route == "setsearch":
