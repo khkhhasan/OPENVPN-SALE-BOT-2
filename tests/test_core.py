@@ -117,7 +117,7 @@ with SessionLocal() as db:
     acc_id, expiry1 = acc.id, acc.expires_at
 
 print("== تمدید (Mock) ==")
-def _fake_renew(server_id, username, profile_name, concurrent=3):
+def _fake_renew(server_id, username, profile_name, concurrent=3, password=None):
     calls["renew"] += 1
 um.renew_user = _fake_renew  # type: ignore
 o3 = orders.create_order(u2_id, product_id, "wallet", server_id=server_id,
@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.117")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.118")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.117" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.118" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.117" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.118" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -598,6 +598,10 @@ class _BoundApi:
             _bound_state["assigned"].append(
                 {"user": kw.get("user"), "profile": kw.get("profile"), ".id": "*5"})
             yield {}
+        elif path == "/user-manager/user/remove":
+            _bound_state["users"] = [_u for _u in _bound_state["users"]
+                                     if _u.get(".id") != kw.get(".id")]
+            yield {}
         elif path == "/user-manager/user-profile/remove":
             yield {}
         else:
@@ -645,8 +649,8 @@ _o_renew_bound = orders.create_order(_u4_id, _bound_prod.id, "wallet", server_id
                                      idempotency_key="v12-bound-renew")
 provisioning.provision_order(_o_renew_bound.id)
 _ren_paths = [p for p, _ in _bound_state["calls"]]
-check("تمدید پروفایل‌دار: انتساب قبلی حذف و VIP30 دوباره فعال شد",
-      "/user-manager/user-profile/remove" in _ren_paths
+check("تمدید پروفایل‌دار: کاربر بازسازی (حذف و ساخت مجدد) و VIP30 دوباره فعال شد",
+      "/user-manager/user/remove" in _ren_paths
       and any(kw.get("profile") == "VIP30" for pth, kw in _bound_state["calls"]
               if pth == "/user-manager/user-profile/add")
       and any(kw.get("shared-users") == 3 for pth, kw in _bound_state["calls"]
@@ -6110,7 +6114,7 @@ def _setdis116(_sid, _uname, _dis):
 _orig_fetch116 = _prov_exp.um.fetch_existing_users
 _orig_set116 = _prov_exp.um.set_user_disabled
 _renew_calls116 = []
-def _renew116(_sid, _uname, _prof, concurrent_connections=None):
+def _renew116(_sid, _uname, _prof, concurrent_connections=None, password=None):
     _renew_calls116.append((_sid, _uname, _prof, concurrent_connections))
     for _it in _mkt116_users:
         if _it["username"] == _uname:
@@ -6228,7 +6232,7 @@ _p117 = admin_service.create_product({
     "volume_bytes": 5 * 1024 ** 3})
 _renew117_calls = []
 _ensure117_calls = []
-def _renew117(_sid, _uname, _prof, _conc=3):
+def _renew117(_sid, _uname, _prof, _conc=3, password=None):
     _renew117_calls.append((_sid, _uname, _prof, _conc))
 def _ensure117(_sid, _pname, _vol, _val="30d"):
     _ensure117_calls.append((_sid, _pname, _vol, _val))
@@ -6266,6 +6270,41 @@ _asyncio.run(_usr_h._show_renew_products(_upd117, _ctx117, _acc117_id, 8881171))
 _txt117 = str(_q117.edit_message_text.call_args.args[0])
 check("صفحه انتخاب محصول تمدید به کاربر می‌گوید محصول دیگری هم می‌تواند بخرد و مصرفش صفر می‌شود",
       "محصول دیگری هم انتخاب کنید" in _txt117 and "مصرف اکانت شما صفر می‌شود" in _txt117)
+
+
+print("== بازسازی کاربر UM برای صفرشدن واقعی مصرف (نسخه 1.3.118) ==")
+from app.security.crypto import encrypt as _enc118
+import datetime as _dt118
+_future118 = _dt118.datetime.now(_dt118.timezone.utc) + _dt118.timedelta(days=20)
+with SessionLocal() as _db118:
+    _u118 = User(telegram_id=8881181, first_name="Recreate118", status="active")
+    _db118.add(_u118); _db118.flush()
+    _db118.add(UserAccount(user_id=_u118.id, username="recreate118acc",
+                           password_encrypted=_enc118("Secret118pw"),
+                           server_id=server_id, status="active",
+                           expires_at=_future118))
+    _db118.commit()
+_renew118_calls = []
+def _renew118(_sid, _uname, _prof, concurrent_connections=None, password=None):
+    _renew118_calls.append((_sid, _uname, _prof, concurrent_connections, password))
+_orig_renew118 = um.renew_user
+_orig_getexp118 = um.get_user_expiry
+um.renew_user = _renew118  # type: ignore
+um.get_user_expiry = lambda _sid, _u: _future118  # type: ignore
+try:
+    _res118_bot = provisioning.renew_mikrotik_user_for_admin(
+        server_id, "recreate118acc", "prof118", actor_id=111)
+    _res118_only = provisioning.renew_mikrotik_user_for_admin(
+        server_id, "onlymk118user", "prof118", actor_id=111)
+finally:
+    um.renew_user = _orig_renew118  # type: ignore
+    um.get_user_expiry = _orig_getexp118  # type: ignore
+check("تمدید مدیر: اکانت ربات با همان رمز بازسازی می‌شود؛ فقط-میکروتیک رمز تازه می‌گیرد و به مدیر برمی‌گردد",
+      _renew118_calls[0] == (server_id, "recreate118acc", "prof118", 3, "Secret118pw")
+      and _res118_bot.get("new_password") is None
+      and _renew118_calls[1][0] == server_id and _renew118_calls[1][1] == "onlymk118user"
+      and _renew118_calls[1][2] == "prof118" and _renew118_calls[1][3] is None
+      and bool(_renew118_calls[1][4]) and _res118_only.get("new_password") == _renew118_calls[1][4])
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

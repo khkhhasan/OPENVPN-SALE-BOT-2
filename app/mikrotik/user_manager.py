@@ -289,28 +289,76 @@ def renew_user(
     username: str,
     profile_name: str,
     concurrent_connections: Optional[int] = 3,
+    password: Optional[str] = None,
 ) -> None:
-    """تمدید کاربر موجود: انتساب‌های پروفایل قبلی حذف و پروفایل جدید فعال می‌شود.
+    """تمدید کاربر موجود با پروفایل جدید و صفرشدن واقعی مصرف (نسخه 1.3.118).
 
-    با فعال‌سازی پروفایل جدید، اعتبار (validity) و شمارنده‌های مصرف دوره جدید
-    از نو محاسبه می‌شوند. کاربر از حالت disabled خارج می‌شود.
-    توجه: اگر سشن فعال باشد، کاربر باید یک‌بار قطع/وصل شود تا پروفایل جدید اعمال شود
-    (با RADIUS incoming accept=yes معمولاً خودکار اعمال می‌شود).
+    شمارنده مصرف در UM روی خودِ کاربر و سشن‌هایش است، نه روی انتساب پروفایل؛
+    پس صرفِ عوض‌کردن پروفایل مصرف را صفر نمی‌کند (تجربه مدیر). اگر رمز کاربر
+    معلوم باشد (اکانت‌های ربات)، کاربر UM حذف و با همان رمز از نو ساخته و
+    پروفایل انتخابی به آن فعال می‌شود تا مصرف کامل صفر شود — همان روال دستی
+    «کپی یوزر/پسورد، حذف کاربر، ساخت مجدد و اختصاص پروفایل». اگر رمز معلوم
+    نباشد (ایمپورت‌شده‌های بدون رمز ذخیره‌شده)، رمز فعلی دست نمی‌خورد: همه
+    انتساب‌های پروفایل و سشن‌های کاربر حذف و پروفایل جدید فعال می‌شود.
+    در هر دو حالت کاربر از حالت disabled خارج می‌شود.
+    توجه: اگر سشن فعال باشد، کاربر باید یک‌بار قطع/وصل شود تا اعمال شود.
     """
     with get_api(server_id) as api:
         users = _find_um_user(api, username)
         if not users:
             raise MikroTikClientError("کاربر یافت نشد")
-        uid = users[0][".id"]
-        # حذف انتساب‌های پروفایل فعلی
-        for up in _rows_where(api, "/user-manager/user-profile/print", "user", username):
-            _exec(api, "/user-manager/user-profile/remove", **{".id": up[".id"]})
+        _old_row = users[0]
+        uid = _old_row[".id"]
+        try:
+            _sv = _old_row.get("shared-users")
+            _old_shared = (int(_sv) if _sv is not None
+                           and str(_sv).strip().lower() != "unlimited" else None)
+        except (TypeError, ValueError):
+            _old_shared = None
+        _eff_conc = (concurrent_connections if concurrent_connections is not None
+                     else _old_shared)
+        if password:
+            # حذف کاربر UM: سشن‌ها، انتساب‌ها و شمارنده مصرفش هم پاک می‌شود
+            _exec(api, "/user-manager/user/remove", **{".id": uid})
+            _recreate = True
+        else:
+            _recreate = False
+            # حذف همه انتساب‌های پروفایل فعلی (با هر نام فیلد ممکن برای کاربر)
+            for _up in list(api("/user-manager/user-profile/print")):
+                if _profile_row_user(_up) == username and _up.get(".id"):
+                    _exec(api, "/user-manager/user-profile/remove",
+                          **{".id": _up[".id"]})
+            # حذف سشن‌های کاربر تا شمارنده مصرف تجمیعی هم صفر شود (بهترین تلاش)
+            try:
+                for _s in list(api("/user-manager/session/print")):
+                    _su = next((str(_s.get(_k)) for _k in
+                                ("user", "username", "user-name")
+                                if _s.get(_k) is not None), None)
+                    if _su == username and _s.get(".id"):
+                        _exec(api, "/user-manager/session/remove",
+                              **{".id": _s[".id"]})
+            except Exception:  # noqa: BLE001 — نبودن مسیر سشن در این نسخه خطای تمدید نیست
+                pass
+    if _recreate:
+        # ساخت مجدد کاربر با همان رمز + پروفایل جدید (create_user shared و انتساب را هم انجام می‌دهد)
+        create_user(server_id, username, password, profile_name, _eff_conc)
+        with get_api(server_id) as api:
+            _users = _find_um_user(api, username)
+            if _users:
+                _args = {".id": _users[0][".id"], "disabled": "no"}
+                if _eff_conc is not None:
+                    _args["shared-users"] = int(_eff_conc)
+                _exec(api, "/user-manager/user/set", **_args)
+        return
+    with get_api(server_id) as api:
         # فعال‌سازی پروفایل جدید و تنظیم اتصال همزمان
         _activate_profile(api, username, profile_name)
-        _set_args = {".id": uid, "disabled": "no"}
-        if concurrent_connections is not None:
-            _set_args["shared-users"] = int(concurrent_connections)
-        _exec(api, "/user-manager/user/set", **_set_args)
+        _users = _find_um_user(api, username)
+        if _users:
+            _set_args = {".id": _users[0][".id"], "disabled": "no"}
+            if concurrent_connections is not None:
+                _set_args["shared-users"] = int(concurrent_connections)
+            _exec(api, "/user-manager/user/set", **_set_args)
 
 
 def delete_user(server_id: int, username: str) -> None:

@@ -284,16 +284,24 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
     # تمدید با پلن پولی است: shared-users همیشه ۳ می‌شود؛ حتی اکانت تست پس از
     # تمدید پولی دیگر تست نیست و روی ۱ نمی‌ماند (پایین is_test=False می‌شود).
     _shared = _BOT_CREATED_SHARED_USERS
+    # رمز بازسازی کاربر روی سرور برای صفرشدن واقعی مصرف (نسخه 1.3.118): اگر رمز
+    # اکانت در DB هست همان؛ تمدید دوم ایمپورت‌شده رمز تازه می‌گیرد (همان موقع
+    # با بازسازی ست و پایین در DB ذخیره می‌شود)؛ وگرنه رمز فعلی دست نمی‌خورد.
+    _renewals_new = int(getattr(acc, "renewals_count", 0) or 0) + 1
+    _unlock_pw = bool(getattr(acc, "is_imported", False)
+                      and _renewals_new >= 2 and not acc.password_encrypted)
+    _pw = (decrypt(acc.password_encrypted) if acc.password_encrypted
+           else (_gen_password() if _unlock_pw else None))
     try:
         if bound:
             # تمدید با پروفایل متصل: انتساب قبلی حذف و همان پروفایل دوباره فعال می‌شود
             # (validity پروفایل از همین لحظه شروع می‌شود)؛ پس انقضای دیتابیس هم از امروز است.
             _assert_bound_profile_exists(server.id, bound)
-            um.renew_user(server.id, acc.username, bound, _shared)
+            um.renew_user(server.id, acc.username, bound, _shared, password=_pw)
         else:
             profile = um.ensure_profile_and_limitation(
                 server.id, product.name, product.volume_bytes, f"{product.duration_days}d")
-            um.renew_user(server.id, acc.username, profile, _shared)
+            um.renew_user(server.id, acc.username, profile, _shared, password=_pw)
     except MikroTikClientError:
         raise
     except Exception as e:  # noqa: BLE001
@@ -309,23 +317,23 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
     acc.status = "active"
     acc.volume_limit_bytes = product.volume_bytes
     # تمدید با هر محصولی (همان روال تمدید مدیر): مصرف دوره قبل صفر می‌شود —
-    # در دیتابیس ربات همین‌جا و روی MikroTik با حذف انتساب قبلی و فعال‌سازی
-    # پروفایل محصول جدید (um.renew_user بالا) که شمارنده مصرف را از نو می‌شمارد.
+    # در دیتابیس ربات همین‌جا و روی MikroTik با بازسازی کاربر UM و فعال‌سازی
+    # پروفایل محصول جدید (um.renew_user بالا با password) تا شمارنده مصرف UM هم صفر شود.
     acc.volume_used_bytes = 0
     acc.download_used_bytes = 0
     acc.upload_used_bytes = 0
-    acc.renewals_count = int(getattr(acc, "renewals_count", 0) or 0) + 1
-    if getattr(acc, "is_imported", False) and acc.renewals_count >= 2 and not acc.password_encrypted:
+    acc.renewals_count = _renewals_new
+    if _unlock_pw:
         # تمدید دوم اکانت ایمپورت‌شده: از اینجا کاربر کانفیگ و یوزر/پسورد هم می‌گیرد؛
-        # رمز تازه روی MikroTik تنظیم و در DB ذخیره می‌شود (تا قبلش رمز قدیمی دست نخورده می‌ماند).
-        _new_pw = _gen_password()
+        # رمز تازه هنگام بازسازی کاربر روی سرور ست شد و اینجا در DB ذخیره می‌شود
+        # (یک بار هم صریحاً روی UM ست می‌شود تا تحویل رمز قطعی باشد).
         try:
-            um.set_user_password(server.id, acc.username, _new_pw)
+            um.set_user_password(server.id, acc.username, _pw)
         except MikroTikClientError:
             raise
         except Exception as e:  # noqa: BLE001
             raise MikroTikClientError(f"تنظیم رمز جدید روی MikroTik ناموفق بود: {e}") from e
-        acc.password_encrypted = encrypt(_new_pw)
+        acc.password_encrypted = encrypt(_pw)
     acc.concurrent_limit = _shared
     acc.is_test = False  # تمدید پولی: اکانت از حالت تست خارج و عادی می‌شود
     if order.seller_id:
@@ -525,8 +533,21 @@ def renew_mikrotik_user_for_admin(server_id: int, username: str,
             UserAccount.server_id == server_id,
             UserAccount.username == username))
         _conc = acc.concurrent_limit if acc else None
+        _stored_pw = (decrypt(acc.password_encrypted)
+                      if acc and acc.password_encrypted else None)
+    # رمز بازسازی برای صفرشدن مصرف (نسخه 1.3.118): اکانت ربات با همان رمز ذخیره‌شده؛
+    # فقط-میکروتیک (بدون رکورد ربات) رمز تازه می‌گیرد و به مدیر نشان داده می‌شود؛
+    # اکانت رباتِ بدون رمز ذخیره‌شده (ایمپورت) رمز فعلی‌اش روی سرور دست نمی‌خورد.
+    _gen_pw = None
+    if _stored_pw:
+        _pw_admin = _stored_pw
+    elif acc is None:
+        _gen_pw = _gen_password()
+        _pw_admin = _gen_pw
+    else:
+        _pw_admin = None
     um.renew_user(server_id, username, profile_name,
-                  concurrent_connections=_conc)
+                  concurrent_connections=_conc, password=_pw_admin)
     try:
         _new_exp = um.get_user_expiry(server_id, username)
     except Exception:  # noqa: BLE001 — خواندن انقضای تازه از سرور نشد؛ قبلی می‌ماند
@@ -545,10 +566,11 @@ def renew_mikrotik_user_for_admin(server_id: int, username: str,
             action="mikrotik_user_renewed", entity="user_account",
             entity_id=acc.id if acc else None,
             detail={"username": username, "server_id": server_id,
-                    "profile": profile_name}))
+                    "profile": profile_name, "recreated": bool(_pw_admin)}))
         db.commit()
     return {"username": username, "profile_name": profile_name,
-            "expires_at": _new_exp, "in_bot": _in_bot}
+            "expires_at": _new_exp, "in_bot": _in_bot,
+            "new_password": _gen_pw}
 
 
 def set_mikrotik_user_disabled_for_admin(server_id: int, username: str,

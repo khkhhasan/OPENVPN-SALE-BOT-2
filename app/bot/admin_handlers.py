@@ -1580,11 +1580,18 @@ async def _mkt_profile_ok_admin(update: Update, tg_id: int, sid: int,
     await safe_edit(q, "🔄 در حال تمدید کاربر روی سرور و صفرکردن مصرف… لطفاً صبر کنید.",
                     reply_markup=back_only(_back))
     try:
-        await asyncio.to_thread(renew_mikrotik_user_for_admin,
-                                sid, _item["username"], _profiles[pidx], tg_id)
+        _res = await asyncio.to_thread(renew_mikrotik_user_for_admin,
+                                       sid, _item["username"], _profiles[pidx], tg_id)
     except (ValueError, MikroTikClientError) as e:
         await safe_edit(q, f"⚠️ تمدید انجام نشد: {e}",
                         reply_markup=back_only(_back))
+        return
+    if _res.get("new_password"):
+        await safe_edit(q, "✅ تمدید انجام شد و مصرف کاربر صفر شد.\n"
+                        f"👤 {_item['username']}\n"
+                        f"🔑 رمز جدید کاربر: {_res['new_password']}\n"
+                        "این رمز تازه ساخته شده است؛ آن را به کاربر بدهید (رمز قبلی روی سرور دیگر اعتبار ندارد).",
+                        reply_markup=menu([[("📋 بازگشت به لیست", _back)]], _back))
         return
     await _show_mikrotik_users_admin(update, tg_id, sid, page, flt)
 
@@ -1619,12 +1626,20 @@ async def _allmkt_profile_ok_admin(update: Update, tg_id: int, flt: str,
     await safe_edit(q, "🔄 در حال تمدید کاربر روی سرور و صفرکردن مصرف… لطفاً صبر کنید.",
                     reply_markup=back_only("adm:allusersmkt"))
     try:
-        await asyncio.to_thread(renew_mikrotik_user_for_admin,
-                                _item["server_id"], _item["username"],
-                                _profiles[pidx], tg_id)
+        _res = await asyncio.to_thread(renew_mikrotik_user_for_admin,
+                                       _item["server_id"], _item["username"],
+                                       _profiles[pidx], tg_id)
     except (ValueError, MikroTikClientError) as e:
         await safe_edit(q, f"⚠️ تمدید انجام نشد: {e}",
                         reply_markup=back_only("adm:allusersmkt"))
+        return
+    if _res.get("new_password"):
+        await safe_edit(q, "✅ تمدید انجام شد و مصرف کاربر صفر شد.\n"
+                        f"👤 {_item['username']}\n"
+                        f"🔑 رمز جدید کاربر: {_res['new_password']}\n"
+                        "این رمز تازه ساخته شده است؛ آن را به کاربر بدهید (رمز قبلی روی سرور دیگر اعتبار ندارد).",
+                        reply_markup=menu([[("📋 بازگشت به لیست", "adm:allusersmkt")]],
+                                          "adm:allusersmkt"))
         return
     await _show_all_mikrotik_users_admin(update, tg_id, flt, page)
 
