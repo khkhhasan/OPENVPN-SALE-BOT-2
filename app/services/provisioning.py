@@ -518,8 +518,8 @@ def renew_mikrotik_user_for_admin(server_id: int, username: str,
     انتساب‌های پروفایل قبلی حذف و پروفایل انتخابی فعال می‌شود؛ با این کار
     اعتبار پروفایل از نو شروع و شمارنده‌های مصرف کاربر (تب Users در UM)
     برای دوره جدید صفر می‌شود و کاربر از حالت disabled خارج می‌گردد.
-    اگر اکانت رباتِ هم‌نامی روی همین سرور باشد: وضعیتش active و تاریخ
-    انقضایش از روی سرور خوانده و ثبت می‌شود.
+    اگر اکانت رباتِ هم‌نامی روی همین سرور باشد: وضعیتش active، تاریخ
+    انقضایش از روی سرور خوانده و ثبت و مصرف ذخیره‌شده‌اش در دیتابیس هم صفر می‌شود.
     """
     server_id = int(server_id)
     username = str(username or "").strip()
@@ -533,21 +533,18 @@ def renew_mikrotik_user_for_admin(server_id: int, username: str,
             UserAccount.server_id == server_id,
             UserAccount.username == username))
         _conc = acc.concurrent_limit if acc else None
-        _acc_owner_id = acc.user_id if acc else None
         _stored_pw = (decrypt(acc.password_encrypted)
                       if acc and acc.password_encrypted else None)
-    # رمز بازسازی برای صفرشدن مصرف (نسخه 1.3.118 + 1.3.122): اکانت ربات با همان رمز
-    # ذخیره‌شده؛ اکانت بدون مالک/رکورد (ایمپورت‌شده یا فقط‌میکروتیک) رمز تازه می‌گیرد
-    # و به مدیر نشان داده می‌شود؛ اکانتِ دارای مالک ولی بدون رمز ذخیره‌شده رمز
-    # فعلی‌اش روی سرور دست نمی‌خورد (کانفیگ کاربر معتبر می‌ماند).
+    # رمز بازسازی برای صفرشدن مصرف (نسخه 1.3.118 + 1.3.122 + 1.3.123): اکانت ربات با
+    # همان رمز ذخیره‌شده بازسازی می‌شود؛ اگر رمز ذخیره‌شده‌ای نباشد (ایمپورت‌شده/
+    # بدون مالک/فقط‌میکروتیک) رمز تازه ساخته و به مدیر نشان داده می‌شود تا کاربر UM
+    # حتماً حذف و از نو ساخته شود و مصرف در تب Users میکروتیک واقعاً صفر شود.
     _gen_pw = None
     if _stored_pw:
         _pw_admin = _stored_pw
-    elif acc is None or not _acc_owner_id:
+    else:
         _gen_pw = _gen_password()
         _pw_admin = _gen_pw
-    else:
-        _pw_admin = None
     um.renew_user(server_id, username, profile_name,
                   concurrent_connections=_conc, password=_pw_admin)
     try:
@@ -563,6 +560,13 @@ def renew_mikrotik_user_for_admin(server_id: int, username: str,
         if acc is not None:
             acc.status = "active"
             acc.expires_at = _aware(_new_exp) if _new_exp is not None else None
+            # مصرف دیتابیس ربات هم همین‌جا صفر می‌شود (نسخه 1.3.123) تا بلافاصله در پنل
+            # صفر دیده شود و منتظر سینک دوره‌ای نماند؛ رمز تازه هم در DB ذخیره می‌شود.
+            acc.volume_used_bytes = 0
+            acc.download_used_bytes = 0
+            acc.upload_used_bytes = 0
+            if _gen_pw:
+                acc.password_encrypted = encrypt(_gen_pw)
         db.add(AuditLog(
             actor_type="admin" if actor_id else "system", actor_id=actor_id,
             action="mikrotik_user_renewed", entity="user_account",

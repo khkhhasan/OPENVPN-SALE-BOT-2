@@ -339,6 +339,13 @@ def renew_user(
                               **{".id": _s[".id"]})
             except Exception:  # noqa: BLE001 — نبودن مسیر سشن در این نسخه خطای تمدید نیست
                 pass
+        # قطع سشن فعال PPP هم‌نام (بهترین تلاش) تا آمار سشن هم از صفر شروع شود
+        try:
+            for _pa in list(api("/ppp/active/print")):
+                if str(_pa.get("name") or "") == username and _pa.get(".id"):
+                    _exec(api, "/ppp/active/remove", **{".id": _pa[".id"]})
+        except Exception:  # noqa: BLE001 — نبودن PPP در این سرور خطای تمدید نیست
+            pass
     if _recreate:
         # ساخت مجدد کاربر با همان رمز + پروفایل جدید (create_user shared و انتساب را هم انجام می‌دهد)
         create_user(server_id, username, password, profile_name, _eff_conc)

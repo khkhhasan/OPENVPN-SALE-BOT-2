@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.122")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.123")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.122" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.123" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.122" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.123" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -6528,7 +6528,8 @@ finally:
     _prov_exp.um.get_user_expiry = _orig_getexp122
 check("فعال‌سازی/تمدید از جزئیات اکانت: انتخاب پروفایل و تأیید کار می‌کند و مصرف صفر می‌شود",
       f"adm:accprof:{_a122off_id}:d:1" in _cbp122 and "Prof122B" in _txt122c
-      and _renew122_calls == [(server_id, "tog122off", "Prof122B", None)]
+      and _renew122_calls[0][:3] == (server_id, "tog122off", "Prof122B")
+      and bool(_renew122_calls[0][3])
       and "تمدید انجام شد" in _txt122o)
 with SessionLocal() as _db122d:
     _st122off = _db122d.query(UserAccount.status).filter_by(id=_a122off_id).scalar()
@@ -6545,6 +6546,60 @@ _asyncio.run(_adm_h.handle_callback(
 check("فهرست اکانت‌های محصول هم کنار هر اکانت دکمه غیرفعال‌سازی دارد",
       f"adm:accdis:{_ap122_id}:p{_p122.id}:1" in _markup_cbs(
           _q122pr.edit_message_text.call_args.kwargs["reply_markup"]))
+
+
+print("== صفرشدن مصرف دیتابیس در تمدید مدیر (نسخه 1.3.123) ==")
+from app.security.crypto import encrypt as _enc123, decrypt as _dec123
+import datetime as _dt123
+_future123 = _dt123.datetime.now(_dt123.timezone.utc) + _dt123.timedelta(days=20)
+_past123 = _dt123.datetime.now(_dt123.timezone.utc) - _dt123.timedelta(days=2)
+with SessionLocal() as _db123:
+    _u123 = User(telegram_id=8881231, first_name="Zero123", status="active")
+    _db123.add(_u123); _db123.flush()
+    _db123.add(UserAccount(user_id=_u123.id, username="zero123acc",
+                           password_encrypted=_enc123("Pw12345"),
+                           server_id=server_id, status="expired",
+                           expires_at=_past123, volume_used_bytes=500,
+                           download_used_bytes=300, upload_used_bytes=200))
+    _db123.add(UserAccount(user_id=_u123.id, username="zero123nopw",
+                           password_encrypted="",
+                           server_id=server_id, status="expired",
+                           expires_at=_past123, volume_used_bytes=700,
+                           download_used_bytes=400, upload_used_bytes=300))
+    _db123.commit()
+_renew123_calls = []
+def _renew123(_sid, _uname, _prof, concurrent_connections=None, password=None):
+    _renew123_calls.append((_sid, _uname, _prof, password))
+_orig_renew123 = um.renew_user
+_orig_getexp123 = um.get_user_expiry
+um.renew_user = _renew123  # type: ignore
+um.get_user_expiry = lambda _sid, _u: _future123  # type: ignore
+try:
+    _r123a = provisioning.renew_mikrotik_user_for_admin(
+        server_id, "zero123acc", "prof123", actor_id=111)
+    _r123b = provisioning.renew_mikrotik_user_for_admin(
+        server_id, "zero123nopw", "prof123", actor_id=111)
+finally:
+    um.renew_user = _orig_renew123  # type: ignore
+    um.get_user_expiry = _orig_getexp123  # type: ignore
+with SessionLocal() as _db123b:
+    _qa123 = _db123b.query(UserAccount).filter_by(username="zero123acc").one()
+    _qb123 = _db123b.query(UserAccount).filter_by(username="zero123nopw").one()
+    _vals123 = ((_qa123.volume_used_bytes, _qa123.download_used_bytes,
+                 _qa123.upload_used_bytes, _qa123.status),
+                (_qb123.volume_used_bytes, _qb123.download_used_bytes,
+                 _qb123.upload_used_bytes, _qb123.status,
+                 _dec123(_qb123.password_encrypted) if _qb123.password_encrypted else None))
+check("تمدید مدیر با رمز ذخیره‌شده: بازسازی با همان رمز و صفرشدن مصرف دیتابیس ربات",
+      _renew123_calls[0] == (server_id, "zero123acc", "prof123", "Pw12345")
+      and _r123a.get("new_password") is None
+      and _vals123[0] == (0, 0, 0, "active"))
+check("تمدید مدیر بدون رمز ذخیره‌شده: رمز تازه ساخته و به مدیر برمی‌گردد، مصرف دیتابیس صفر و رمز تازه ذخیره می‌شود",
+      _renew123_calls[1][0] == server_id and _renew123_calls[1][1] == "zero123nopw"
+      and bool(_renew123_calls[1][3])
+      and _r123b.get("new_password") == _renew123_calls[1][3]
+      and _vals123[1][:4] == (0, 0, 0, "active")
+      and _vals123[1][4] == _renew123_calls[1][3])
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
