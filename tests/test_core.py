@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.114")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.115")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.114" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.115" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.114" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.115" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -6008,6 +6008,72 @@ check("نمای دسته منقضی: کاربر منقضی با برچسب من�
       "ExpStale114" in _txt114 and "ExpValid114" not in _txt114
       and "⏰ منقضی" in _txt114 and "غیرمنقضی:" in _txt114
       and "دسته‌بندی:" in _txt114)
+
+
+print("== کاربران میکروتیک در بخش همه کاربران یکجا (نسخه 1.3.115) ==")
+import datetime as _dt115
+_future115 = _dt115.datetime.now(_dt115.timezone.utc) + _dt115.timedelta(days=30)
+with SessionLocal() as _db115:
+    _u115 = User(telegram_id=8881151, first_name="MktView115", status="active")
+    _db115.add(_u115); _db115.flush()
+    _db115.add(UserAccount(user_id=_u115.id, username="exp115botacc",
+                           password_encrypted="", server_id=server_id,
+                           status="active", expires_at=_future115))
+    _u115e = User(telegram_id=8881152, first_name="MktExp115", status="active")
+    _db115.add(_u115e); _db115.flush()
+    _db115.add(UserAccount(user_id=_u115e.id, username="exp115expacc",
+                           password_encrypted="", server_id=server_id,
+                           status="expired", expires_at=_future115))
+    _db115.commit()
+_mkt115_users = [
+    {"source": "user-manager", "username": "exp115botacc", "disabled": False, "shared_users": 1},
+    {"source": "user-manager", "username": "exp115expacc", "disabled": True, "shared_users": 1},
+    {"source": "user-manager", "username": "mktonly115valid", "disabled": False, "shared_users": 1},
+    {"source": "user-manager", "username": "mktonly115expired", "disabled": True, "shared_users": 1},
+]
+_orig_fetch115 = _prov_exp.um.fetch_existing_users
+_prov_exp.um.fetch_existing_users = lambda _sid: (list(_mkt115_users), [])
+try:
+    _data115 = _prov_exp.list_mikrotik_users_for_admin(server_id)
+    _by115 = {i["username"]: i for i in _data115["items"]}
+    check("سرویس میکروتیک: دسته انقضا برای کاربر ربات از روی اکانت و برای فقط-میکروتیک از روی سرور",
+          _by115.get("exp115botacc", {}).get("expiry_category") == "valid"
+          and _by115.get("exp115botacc", {}).get("in_bot") is True
+          and _by115.get("exp115expacc", {}).get("expiry_category") == "expired"
+          and _by115.get("mktonly115valid", {}).get("expiry_category") == "valid"
+          and _by115.get("mktonly115valid", {}).get("in_bot") is False
+          and _by115.get("mktonly115expired", {}).get("expiry_category") == "expired")
+    _upd115, _q115 = _fake_cb("adm:allusers", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd115, _NS(user_data={}, bot=_AMock()), "adm:allusers", 111))
+    _cbs115_main = _markup_cbs(_q115.edit_message_text.call_args.kwargs["reply_markup"])
+    _upd115m, _q115m = _fake_cb("adm:allusersmkt", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd115m, _NS(user_data={}, bot=_AMock()), "adm:allusersmkt", 111))
+    _txt115 = str(_q115m.edit_message_text.call_args.args[0])
+    _cbs115 = _markup_cbs(_q115m.edit_message_text.call_args.kwargs["reply_markup"])
+    check("بخش یکجا: دکمه میکروتیک در فهرست ربات هست و نمای زنده همه سرورها هر دو گروه را نشان می‌دهد",
+          "adm:allusersmkt" in _cbs115_main
+          and "همه سرورها" in _txt115 and "غیرمنقضی:" in _txt115
+          and "exp115botacc" in _txt115 and "در ربات" in _txt115
+          and "mktonly115valid" in _txt115 and "فقط میکروتیک" in _txt115
+          and "adm:allmktflt:exp_valid" in _cbs115
+          and "adm:allmktflt:exp_expired" in _cbs115
+          and "adm:allmktflt:onlymk" in _cbs115)
+    _upd115e, _q115e = _fake_cb("adm:allmktflt:exp_expired", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd115e, _NS(user_data={}, bot=_AMock()), "adm:allmktflt:exp_expired", 111))
+    _txt115e = str(_q115e.edit_message_text.call_args.args[0])
+    _upd115s, _q115s = _fake_cb("adm:allusersmkt", tg=2001)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd115s, _NS(user_data={}, bot=_AMock()), "adm:allusersmkt", 2001))
+    _txt115s = str(_q115s.edit_message_text.call_args.args[0])
+    check("فیلتر منقضیِ میکروتیک فقط منقضی‌ها را می‌آورد و نمای میکروتیک فقط برای مدیر اصلی است",
+          "exp115expacc" in _txt115e and "mktonly115expired" in _txt115e
+          and "exp115botacc" not in _txt115e and "mktonly115valid" not in _txt115e
+          and "فقط برای مدیر اصلی" in _txt115s and "exp115botacc" not in _txt115s)
+finally:
+    _prov_exp.um.fetch_existing_users = _orig_fetch115
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

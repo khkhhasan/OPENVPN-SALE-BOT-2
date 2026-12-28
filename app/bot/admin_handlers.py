@@ -1127,6 +1127,8 @@ async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
          "adm:allusersflt:exp_noaccount"),
     ])
     rows.append([("🔍 جستجوی کاربر", "adm:usersearch")])
+    if _is_super_admin(tg_id):
+        rows.append([("🛰 کاربران میکروتیک (زنده، همه سرورها)", "adm:allusersmkt")])
     nav = []
     if data["page"] > 1:
         nav.append(("⏮ صفحه قبل", f"adm:alluserspage:{data['page'] - 1}:{_flt}"))
@@ -1136,6 +1138,129 @@ async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
         rows.append(nav)
     await safe_edit(update.callback_query, "\n".join(lines),
                     reply_markup=menu(rows, "adm:userssplit"))
+
+
+async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
+                                       flt: str = "all", page: int = 1):
+    """نمای «کاربران میکروتیک (زنده، همه سرورها)» در بخش همه کاربران یکجا
+    (نسخه 1.3.115، فقط مدیر اصلی): کاربران زنده User Manager/PPP همه سرورها
+    یکجا با دسته انقضا — برای کاربر در ربات از روی اکانت ربات، برای
+    فقط-میکروتیک از روی فعال/غیرفعال بودن روی سرور."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ لیست کاربران میکروتیک فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:allusers"))
+        return
+    _flt = str(flt or "all")
+    if _flt not in ("all", "exp_valid", "exp_expired", "onlymk"):
+        _flt = "all"
+    servers = admin_service.list_servers()
+    if not servers:
+        await safe_edit(q, "⚠️ سروری ثبت نشده است.",
+                        reply_markup=back_only("adm:allusers"))
+        return
+    await safe_edit(q, "🛰 در حال خواندن کاربران همه سرورها از MikroTik… لطفاً صبر کنید.",
+                    reply_markup=back_only("adm:allusers"))
+    all_items = []
+    _errors = []
+    for _srv in servers:
+        try:
+            _data = await asyncio.to_thread(list_mikrotik_users_for_admin, _srv.id)
+        except Exception as e:  # noqa: BLE001 — خطای یک سرور کل نما را نمی‌خواباند
+            _errors.append(f"{_srv.name}: {e}")
+            continue
+        for _it in _data.get("items") or []:
+            all_items.append({**_it, "server_id": _srv.id,
+                              "server_name": _data.get("server_name") or _srv.name})
+        for _e in _data.get("errors") or []:
+            _errors.append(f"{_srv.name}: {_e}")
+    _only_mk = [i for i in all_items if not i.get("in_bot")]
+    _valid_mk = [i for i in all_items if i.get("expiry_category") == "valid"]
+    _expired_mk = [i for i in all_items if i.get("expiry_category") != "valid"]
+    if _flt == "exp_valid":
+        items = _valid_mk
+    elif _flt == "exp_expired":
+        items = _expired_mk
+    elif _flt == "onlymk":
+        items = _only_mk
+    else:
+        items = all_items
+    _flt_fa = {"all": "همه کاربران روی سرورها", "exp_valid": "🟢 غیرمنقضی",
+               "exp_expired": "⏰ منقضی", "onlymk": "⚠️ فقط میکروتیک (نیستند در ربات)"}[_flt]
+    _per_page = 50
+    _pages = max(1, (len(items) + _per_page - 1) // _per_page)
+    page = min(max(1, int(page or 1)), _pages)
+    _start = (page - 1) * _per_page
+    _page_items = items[_start:_start + _per_page]
+    lines = [
+        f"🛰 کاربران میکروتیک — همه سرورها (زنده، {len(servers)} سرور)",
+        f"روی سرورها: {len(all_items)} کاربر | 🤖 در ربات: {len(all_items) - len(_only_mk)} | ⚠️ فقط میکروتیک: {len(_only_mk)}",
+        f"🟢 غیرمنقضی: {len(_valid_mk)} | ⏰ منقضی: {len(_expired_mk)}",
+        "",
+        f"نمایش: {_flt_fa} — {len(items)} کاربر"
+        + (f" — صفحه {page} از {_pages}" if _pages > 1 else " — همه در همین صفحه"),
+        "برای کاربر فقط-میکروتیک، «منقضی» یعنی روی سرور غیرفعال است (ممکن است منقضی یا تعلیق شده باشد)؛ انقضای دقیقش در ربات ثبت نشده است.",
+        "",
+    ]
+    rows = []
+    _text_len = sum(len(_x) + 1 for _x in lines)
+    _shown = 0
+    for it in _page_items:
+        _valid = it.get("expiry_category") == "valid"
+        if _valid:
+            _cat_word = "🟢 غیرمنقضی"
+        elif it.get("in_bot"):
+            _cat_word = "⏰ منقضی"
+        else:
+            _cat_word = "⏰ منقضی/غیرفعال روی سرور"
+        if it.get("in_bot"):
+            _badge = (f"🤖 در ربات — مالک تلگرام: {it['owner_telegram_id']}"
+                      if it.get("owner_telegram_id")
+                      else "🤖 در ربات — بدون مالک (ایمپورت‌شده)")
+        else:
+            _badge = "⚠️ فقط میکروتیک — در ربات نیست"
+        _sh = (f" | 🔗 اتصال همزمان: {it['shared_users']}"
+               if it.get("shared_users") else "")
+        _line = (f"{'🟢' if _valid else '⏰'} {it['username']} — {it['server_name']}"
+                 f" — {_cat_word}{_sh} | {_badge}")
+        if _text_len + len(_line) + 1 <= 3600:
+            lines.append(_line)
+            _text_len += len(_line) + 1
+            _shown += 1
+        if it.get("bot_account_id"):
+            rows.append([(f"👤 {it['username']}", f"adm:acc:{it['bot_account_id']}")])
+    if not _page_items:
+        lines.append("• کاربری برای نمایش نیست.")
+    elif _shown < len(_page_items):
+        lines.append(f"… و {len(_page_items) - _shown} کاربر دیگر هم در دکمه‌های زیر هست.")
+    if _errors:
+        lines.append("\n⚠️ خطا در خواندن بعضی سرورها/منابع: " + " | ".join(str(e) for e in _errors[:3]))
+
+    def _mk_label(label: str, key: str) -> str:
+        return f"✅ {label}" if _flt == key else label
+
+    rows.append([
+        (_mk_label(f"👥 همه ({len(all_items)})", "all"), "adm:allmktflt:all"),
+        (_mk_label(f"🟢 غیرمنقضی ({len(_valid_mk)})", "exp_valid"),
+         "adm:allmktflt:exp_valid"),
+        (_mk_label(f"⏰ منقضی ({len(_expired_mk)})", "exp_expired"),
+         "adm:allmktflt:exp_expired"),
+        (_mk_label(f"⚠️ فقط میکروتیک ({len(_only_mk)})", "onlymk"),
+         "adm:allmktflt:onlymk"),
+    ])
+    rows.append([("📋 فهرست کاربران ربات", "adm:allusers"),
+                 ("🛰 لیست تفصیلی هر سرور", "adm:mktusers")])
+    if _pages > 1:
+        _nav = []
+        if page > 1:
+            _nav.append(("⏮ صفحه قبل", f"adm:allmktpage:{page - 1}:{_flt}"))
+        if page < _pages:
+            _nav.append(("⏭ صفحه بعد", f"adm:allmktpage:{page + 1}:{_flt}"))
+        if _nav:
+            rows.append(_nav)
+    await safe_edit(q, "\n".join(lines), reply_markup=menu(rows, "adm:userssplit"))
 
 
 # ---------------------------------------------------------------------------
@@ -1231,9 +1356,11 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
     only_mk = sum(1 for i in all_items if not i.get("in_bot"))
     _flt_fa = ("فقط کاربران میکروتیک (نیستند در ربات)" if flt == "onlymk"
                else "همه کاربران روی سرور")
+    _n_valid_mk = sum(1 for i in all_items if i.get("expiry_category") == "valid")
     lines = [f"🛰 کاربران میکروتیک — {data.get('server_name') or sid}",
              f"روی سرور: {len(all_items)} کاربر | 🤖 در ربات: {len(all_items) - only_mk} | "
              f"⚠️ فقط میکروتیک: {only_mk}",
+             f"🟢 غیرمنقضی: {_n_valid_mk} | ⏰ منقضی: {len(all_items) - _n_valid_mk}",
              f"نمایش: {_flt_fa} — صفحه {page} از {pages} ({total} کاربر)", ""]
     if not page_items:
         lines.append("• کاربری برای نمایش نیست.")
@@ -1245,6 +1372,8 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
             ("PPP Secret" if src == "ppp-secret" else str(src))
             for src in (it.get("sources") or [])) or "—"
         _st = "⛔ غیرفعال" if it.get("disabled") else "🟢 فعال"
+        _expw = (" | 🟢 غیرمنقضی" if it.get("expiry_category") == "valid"
+                 else " | ⏰ منقضی") if it.get("in_bot") else ""
         _sh = (f" | 🔗 اتصال همزمان: {it['shared_users']}"
                if it.get("shared_users") else "")
         if it.get("in_bot"):
@@ -1254,7 +1383,7 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
             _badge = f"🤖 در ربات — {_own}"
         else:
             _badge = "⚠️ فقط میکروتیک — در ربات نیست"
-        lines.append(f"• {it['username']} — {_st} — منبع: {src_fa}{_sh}\n   {_badge}")
+        lines.append(f"• {it['username']} — {_st}{_expw} — منبع: {src_fa}{_sh}\n   {_badge}")
         _row = []
         if it.get("bot_account_id"):
             _row.append((f"👤 {it['username']}", f"adm:acc:{it['bot_account_id']}"))
@@ -2367,6 +2496,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _au = route.split(":")
         await _show_all_users_admin(update, tg_id, int(_au[1]),
                                     _au[2] if len(_au) > 2 else "all")
+    elif route == "allusersmkt":
+        await _show_all_mikrotik_users_admin(update, tg_id, "all", 1)
+    elif route.startswith("allmktflt:"):
+        await _show_all_mikrotik_users_admin(update, tg_id, route.split(":", 1)[1], 1)
+    elif route.startswith("allmktpage:"):
+        _am = route.split(":")
+        await _show_all_mikrotik_users_admin(
+            update, tg_id, _am[2] if len(_am) > 2 else "all", int(_am[1]))
     elif route == "userssplit":
         await _show_users_split_admin(update, tg_id)
     elif route == "mktusers":

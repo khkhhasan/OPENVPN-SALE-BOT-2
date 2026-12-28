@@ -573,7 +573,8 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
         for a in db.scalars(select(UserAccount).where(
                 UserAccount.server_id == server_id)).all():
             _info = {"account_id": a.id, "user_id": a.user_id,
-                     "owner_telegram_id": None}
+                     "owner_telegram_id": None,
+                     "bot_status": a.status, "bot_expires_at": a.expires_at}
             if a.user_id:
                 _owner = db.get(User, a.user_id)
                 _info["owner_telegram_id"] = _owner.telegram_id if _owner else None
@@ -583,6 +584,15 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
     for name in sorted(merged, key=lambda n: n.lower()):
         m = merged[name]
         _bot = by_name.get(name) or by_lower.get(name.lower())
+        # دسته انقضا (نسخه 1.3.114): در ربات از روی اکانت ربات؛ فقط-میکروتیک
+        # از روی فعال/غیرفعال بودن روی سرور (تاریخ انقضای جداگانه‌ای در UM خوانده نمی‌شود).
+        if _bot:
+            _exp_cat = ("valid" if _bot["bot_status"] == "active"
+                        and (_bot["bot_expires_at"] is None
+                             or _aware(_bot["bot_expires_at"]) > _now())
+                        else "expired")
+        else:
+            _exp_cat = "expired" if m["disabled"] else "valid"
         items.append({
             "username": m["username"], "disabled": m["disabled"],
             "sources": m["sources"], "shared_users": m["shared_users"],
@@ -590,6 +600,8 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
             "bot_account_id": _bot["account_id"] if _bot else None,
             "owner_user_id": _bot["user_id"] if _bot else None,
             "owner_telegram_id": _bot["owner_telegram_id"] if _bot else None,
+            "bot_status": _bot["bot_status"] if _bot else None,
+            "expiry_category": _exp_cat,
         })
     return {"server_id": server_id, "server_name": server_name,
             "items": items, "total": len(items),
