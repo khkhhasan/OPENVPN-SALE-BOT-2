@@ -533,15 +533,17 @@ def renew_mikrotik_user_for_admin(server_id: int, username: str,
             UserAccount.server_id == server_id,
             UserAccount.username == username))
         _conc = acc.concurrent_limit if acc else None
+        _acc_owner_id = acc.user_id if acc else None
         _stored_pw = (decrypt(acc.password_encrypted)
                       if acc and acc.password_encrypted else None)
-    # رمز بازسازی برای صفرشدن مصرف (نسخه 1.3.118): اکانت ربات با همان رمز ذخیره‌شده؛
-    # فقط-میکروتیک (بدون رکورد ربات) رمز تازه می‌گیرد و به مدیر نشان داده می‌شود؛
-    # اکانت رباتِ بدون رمز ذخیره‌شده (ایمپورت) رمز فعلی‌اش روی سرور دست نمی‌خورد.
+    # رمز بازسازی برای صفرشدن مصرف (نسخه 1.3.118 + 1.3.122): اکانت ربات با همان رمز
+    # ذخیره‌شده؛ اکانت بدون مالک/رکورد (ایمپورت‌شده یا فقط‌میکروتیک) رمز تازه می‌گیرد
+    # و به مدیر نشان داده می‌شود؛ اکانتِ دارای مالک ولی بدون رمز ذخیره‌شده رمز
+    # فعلی‌اش روی سرور دست نمی‌خورد (کانفیگ کاربر معتبر می‌ماند).
     _gen_pw = None
     if _stored_pw:
         _pw_admin = _stored_pw
-    elif acc is None:
+    elif acc is None or not _acc_owner_id:
         _gen_pw = _gen_password()
         _pw_admin = _gen_pw
     else:
@@ -652,13 +654,76 @@ def delete_account_for_admin(account_id: int, actor_id: Optional[int] = None) ->
                 "user_id": _user_id}
 
 
+def _auto_import_unmatched(db, server_id: int, merged: dict, names: list,
+                           by_name: dict, by_lower: dict) -> int:
+    """ثبت خودکار کاربران زنده میکروتیکِ بدون اکانت ربات (نسخه 1.3.122).
+
+    هر کاربر زنده‌ای که هنوز در ربات اکانت ندارد، دقیقاً مثل ایمپورت دستی بدون
+    مالک ثبت می‌شود (وضعیت و اتصال همزمان از روی سرور؛ سقف حجم و تاریخ انقضا/
+    شروع هم مثل ایمپورت دستی از UM خوانده می‌شود و خطای خواندنشان ایمپورت را
+    نمی‌خواباند) تا از این به بعد «کاربر میکروتیک» جدا از «کاربر ربات» وجود
+    نداشته باشد — همه کاربران سرور، اکانت ربات هم داشته باشند.
+    """
+    volume_limits: dict[str, int] = {}
+    expiries: dict[str, datetime] = {}
+    starts: dict[str, datetime] = {}
+    if any("user-manager" in (merged[n].get("sources") or []) for n in names):
+        try:
+            volume_limits = um.get_all_volume_limits(server_id) or {}
+        except Exception:  # noqa: BLE001
+            volume_limits = {}
+        try:
+            expiries = um.get_all_expiries(server_id) or {}
+        except Exception:  # noqa: BLE001
+            expiries = {}
+        try:
+            starts = um.get_all_starts(server_id) or {}
+        except Exception:  # noqa: BLE001
+            starts = {}
+    created = 0
+    for name in names:
+        m = merged[name]
+        try:
+            shared = int(m.get("shared_users") or 1)
+        except (TypeError, ValueError):
+            shared = 1
+        _kw = dict(
+            user_id=None, username=name[:64], password_encrypted="",
+            server_id=server_id, product_id=None,
+            status="disabled" if m.get("disabled") else "active",
+            concurrent_limit=max(1, shared),
+            volume_limit_bytes=int(volume_limits.get(name) or 0),
+            expires_at=expiries.get(name),
+            volume_used_bytes=0, is_extra=False, is_imported=True)
+        _start = starts.get(name)
+        if _start is not None:
+            _kw["created_at"] = _start
+        acc = UserAccount(**_kw)
+        db.add(acc)
+        db.flush()
+        _info = {"account_id": acc.id, "user_id": None,
+                 "owner_telegram_id": None, "bot_status": acc.status,
+                 "bot_expires_at": acc.expires_at}
+        by_name[str(acc.username)] = _info
+        by_lower[str(acc.username).lower()] = _info
+        created += 1
+    if created:
+        db.add(AuditLog(
+            actor_type="system", actor_id=None, action="users_imported",
+            entity="mikrotik_server", entity_id=server_id,
+            detail={"auto_imported": created}))
+        db.commit()
+    return created
+
+
 def list_mikrotik_users_for_admin(server_id: int) -> dict:
     """فهرست زنده کاربران روی MikroTik (User Manager + PPP Secret) با وضعیتشان در ربات.
 
     کاربران دو منبع با نام کاربری یکی ادغام می‌شوند (کاربر غیرفعال است اگر در همه
     منابع غیرفعال باشد). برای هر کاربر مشخص می‌شود در دیتابیس ربات هم هست یا نه
-    (با مالک تلگرام یا بدون مالک/ایمپورت‌شده) تا در پنل «به تفکیک میکروتیک و ربات»
-    دیده شود. برمی‌گرداند: {"server_id", "server_name", "items", "total", "errors"}.
+    (با مالک تلگرام یا بدون مالک/ایمپورت‌شده). کاربران زنده‌ای که هنوز اکانت ربات
+    ندارند همین‌جا خودکار به‌صورت اکانت بدون مالک ثبت می‌شوند (نسخه 1.3.122).
+    برمی‌گرداند: {"server_id", "server_name", "items", "total", "errors"}.
     """
     server_id = int(server_id)
     if hasattr(um, "fetch_existing_users"):
@@ -706,6 +771,12 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
                 _info["owner_telegram_id"] = _owner.telegram_id if _owner else None
             by_name[str(a.username)] = _info
             by_lower[str(a.username).lower()] = _info
+        # یکی‌شدن کاربران میکروتیک و ربات (نسخه 1.3.122)
+        _unmatched122 = [_n for _n in merged
+                         if _n not in by_name and _n.lower() not in by_lower]
+        if _unmatched122:
+            _auto_import_unmatched(db, server_id, merged, _unmatched122,
+                                   by_name, by_lower)
     items = []
     for name in sorted(merged, key=lambda n: n.lower()):
         m = merged[name]

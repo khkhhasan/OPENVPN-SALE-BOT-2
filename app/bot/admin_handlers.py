@@ -13,7 +13,8 @@ from telegram.ext import ContextTypes
 
 from app.config import settings
 from app.database import SessionLocal, engine
-from app.models import Admin, Order, PaymentReceipt, User, WalletTransaction
+from app.models import (Admin, Order, PaymentReceipt, User, UserAccount,
+                        WalletTransaction)
 from app.version import APP_VERSION
 from app.services import admin_service, updater, wallet as wallet_svc
 # export (openpyxl) تنبل import می‌شود تا استارت ربات سبک بماند (نسخه 1.3.107)
@@ -707,6 +708,13 @@ async def _show_product_accounts_admin(update: Update, tg_id: int, pid: int, pag
                      f"— انقضا: {fmt_dt(a['expires_at'])}")
         _row = [(f"👤 {a['username']}", f"adm:acc:{a['id']}")]
         if _is_super_admin(tg_id):
+            # کنار هر اکانت دکمه غیرفعال‌سازی/فعال‌سازی/تمدید هم باشد (نسخه 1.3.122)
+            if str(a.get("status") or "") == "active":
+                _row.append(("⏸ غیرفعال‌سازی",
+                             f"adm:accdis:{a['id']}:p{data['product_id']}:{data['page']}"))
+            else:
+                _row.append(("▶️ فعال‌سازی/تمدید",
+                             f"adm:accen:{a['id']}:p{data['product_id']}:{data['page']}"))
             _row.append(("🗑 حذف",
                          f"adm:prodaccdel:{a['id']}:{data['product_id']}:{data['page']}"))
         rows.append(_row)
@@ -870,6 +878,11 @@ async def _show_user_card(update: Update, tg_id: int, user_id: int, notice: str 
     for a in card["accounts"]:
         _row = [(f"👤 اکانت {a['username']}", f"adm:acc:{a['id']}")]
         if _is_super_admin(tg_id):
+            # هرجا اکانت نشان داده می‌شود دکمه غیرفعال‌سازی/فعال‌سازی/تمدید هم باشد (نسخه 1.3.122)
+            if str(a.get("status") or "") == "active":
+                _row.append(("⏸ غیرفعال‌سازی", f"adm:accdis:{a['id']}:u{user_id}"))
+            else:
+                _row.append(("▶️ فعال‌سازی/تمدید", f"adm:accen:{a['id']}:u{user_id}"))
             # حذف اکانت کاربر از همین‌جا هم در دسترس مدیر اصلی است (با صفحه تأیید)
             _row.append(("🗑 حذف", f"adm:accdel:{a['id']}"))
         _acc_rows.append(_row)
@@ -922,6 +935,9 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int, notice: s
         [("🔗 تعداد اتصال همزمان", f"adm:accconc:{acc_id}")],
         [("⏸ تعلیق", f"adm:accsusp:{acc_id}"), ("▶️ فعال‌سازی", f"adm:accres:{acc_id}")],
     ]
+    if _is_super_admin(tg_id) and str(c.get("status") or "") != "active":
+        # فعال‌سازی ساده اکانت منقضی رد می‌شود؛ تمدید با انتخاب پروفایل از همین‌جا (نسخه 1.3.122)
+        rows.append([("▶️ فعال‌سازی/تمدید با انتخاب پروفایل", f"adm:accen:{acc_id}:d")])
     if c.get("user_id") is None:
         rows.append([("🔑 ساخت کد ثبت مالکیت (Claim)", f"adm:accclaim:{acc_id}")])
     if _is_super_admin(tg_id):
@@ -1196,7 +1212,7 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
                         reply_markup=back_only("adm:allusers"))
         return
     _flt = str(flt or "all")
-    if _flt not in ("all", "exp_valid", "exp_expired", "onlymk", "disabled"):
+    if _flt not in ("all", "exp_valid", "exp_expired", "disabled"):
         _flt = "all"
     if preloaded is not None:
         # بعد از تاگل: داده تازه‌خوانده‌شده با تغییر محلی همان آیتم (بهینه‌سازی 1.3.119)
@@ -1210,13 +1226,12 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
         await safe_edit(q, "🛰 در حال خواندن کاربران همه سرورها از MikroTik… لطفاً صبر کنید.",
                         reply_markup=back_only("adm:allusers"))
         _servers2, all_items, _errors = await _fetch_all_mkt_items()
-    _only_mk = [i for i in all_items if not i.get("in_bot")]
     _valid_mk = [i for i in all_items if i.get("expiry_category") == "valid"]
     _expired_mk = [i for i in all_items if i.get("expiry_category") != "valid"]
     _disabled_mk = [i for i in all_items if i.get("disabled")]
     items = _allmkt_filtered(all_items, _flt)
     _flt_fa = {"all": "همه کاربران روی سرورها", "exp_valid": "🟢 غیرمنقضی",
-               "exp_expired": "⏰ منقضی", "onlymk": "⚠️ فقط میکروتیک (نیستند در ربات)",
+               "exp_expired": "⏰ منقضی",
                "disabled": "⛔ غیرفعال‌های روی سرور"}[_flt]
     # اصلاح 1.3.120: تلگرام حداکثر ۱۰۰ دکمه در هر پیام را قبول دارد؛ با ۵۰ کاربر در صفحه
     # (هرکدام تا ۲ دکمه) + فیلترها و ناوبری، مجموع از ۱۰۰ رد می‌شد و ردیف‌های پایانی
@@ -1244,12 +1259,12 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
     _page_items = items[_start:_end]
     lines = [
         f"🛰 کاربران میکروتیک — همه سرورها (زنده، {len(servers)} سرور)",
-        f"روی سرورها: {len(all_items)} کاربر | 🤖 در ربات: {len(all_items) - len(_only_mk)} | ⚠️ فقط میکروتیک: {len(_only_mk)} | ⛔ غیرفعال روی سرور: {len(_disabled_mk)}",
+        f"روی سرورها: {len(all_items)} کاربر | ⛔ غیرفعال روی سرور: {len(_disabled_mk)}",
         f"🟢 غیرمنقضی: {len(_valid_mk)} | ⏰ منقضی: {len(_expired_mk)}",
         "",
         f"نمایش: {_flt_fa} — {len(items)} کاربر"
         + (f" — صفحه {page} از {_pages}" if _pages > 1 else " — همه در همین صفحه"),
-        "برای کاربر فقط-میکروتیک، «منقضی» یعنی روی سرور غیرفعال است (ممکن است منقضی یا تعلیق شده باشد)؛ انقضای دقیقش در ربات ثبت نشده است.",
+        "همه کاربران سرورها خودکار اکانت ربات هم هستند؛ «منقضی» یعنی اکانت رباتش تاریخ‌گذشته یا روی سرور غیرفعال است.",
         "",
     ]
     rows = []
@@ -1263,18 +1278,14 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
             _cat_word = "⏰ منقضی"
         else:
             _cat_word = "⏰ منقضی/غیرفعال روی سرور"
-        if it.get("in_bot"):
-            _badge = (f"🤖 در ربات — مالک تلگرام: {it['owner_telegram_id']}"
-                      if it.get("owner_telegram_id")
-                      else "🤖 در ربات — بدون مالک (ایمپورت‌شده)")
-        else:
-            _badge = "⚠️ فقط میکروتیک — در ربات نیست"
+        _badge = (f"👤 مالک تلگرام: {it['owner_telegram_id']}"
+                  if it.get("owner_telegram_id") else "")
         _sh = (f" | 🔗 اتصال همزمان: {it['shared_users']}"
                if it.get("shared_users") else "")
         _umst_vals = [str(x) for x in (it.get("um_states") or []) if str(x).strip()]
         _umst = f" | state: {','.join(_umst_vals)}" if _umst_vals else ""
         _line = (f"{'🟢' if _valid else '⏰'} {it['username']} — {it['server_name']}"
-                 f" — {_cat_word}{_sh}{_umst} | {_badge}")
+                 f" — {_cat_word}{_sh}{_umst}" + (f" | {_badge}" if _badge else ""))
         if _text_len + len(_line) + 1 <= 3600:
             lines.append(_line)
             _text_len += len(_line) + 1
@@ -1305,8 +1316,6 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
          "adm:allmktflt:exp_valid"),
         (_mk_label(f"⏰ منقضی ({len(_expired_mk)})", "exp_expired"),
          "adm:allmktflt:exp_expired"),
-        (_mk_label(f"⚠️ فقط میکروتیک ({len(_only_mk)})", "onlymk"),
-         "adm:allmktflt:onlymk"),
     ])
     rows.append([(_mk_label(f"⛔ غیرفعال‌های روی سرور ({len(_disabled_mk)})", "disabled"),
                   "adm:allmktflt:disabled")])
@@ -1365,6 +1374,199 @@ def _mkt_pick_item(server_id: int, flt: str, fidx: int) -> tuple[dict, dict | No
     if 0 <= fidx < len(items):
         return data, items[fidx]
     return data, None
+
+
+def _acc_return_cb(acc_id: int, src: str) -> str:
+    """callback بازگشت از فلوهای اکانت‌محور (نسخه 1.3.122).
+
+    src: d=جزئیات اکانت، u<user_id>=کارت کاربر، p<pid>:<page>=اکانت‌های محصول.
+    """
+    if src.startswith("u") and src[1:].isdigit():
+        return f"adm:user:{src[1:]}"
+    if src.startswith("p") and ":" in src[1:]:
+        _pid, _pg = src[1:].split(":", 1)
+        return f"adm:prodaccs:{_pid}:{_pg}"
+    return f"adm:acc:{acc_id}"
+
+
+async def _render_acc_return(update: Update, tg_id: int, src: str, acc_id: int):
+    if src.startswith("u") and src[1:].isdigit():
+        await _show_user_card(update, tg_id, int(src[1:]))
+    elif src.startswith("p") and ":" in src[1:]:
+        _pid, _pg = src[1:].split(":", 1)
+        await _show_product_accounts_admin(update, tg_id, int(_pid), int(_pg))
+    else:
+        await _show_account_admin(update, tg_id, acc_id)
+
+
+def _acc_server_username(acc_id: int):
+    with SessionLocal() as db:
+        acc = db.get(UserAccount, int(acc_id))
+        if not acc:
+            return None
+        return acc.server_id, acc.username
+
+
+async def _acc_live_item(sid: int, username: str):
+    _data = await asyncio.to_thread(list_mikrotik_users_for_admin, sid)
+    for _it in _data.get("items") or []:
+        if str(_it.get("username") or "").lower() == str(username).lower():
+            return _it
+    return None
+
+
+async def _acc_disable_admin(update: Update, tg_id: int, acc_id: int, src: str):
+    """غیرفعال‌سازی اکانت از کارت کاربر/لیست محصول/جزئیات (نسخه 1.3.122، فقط مدیر اصلی)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    _back = _acc_return_cb(acc_id, src)
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ غیرفعال‌سازی اکانت از این صفحه فقط برای مدیر اصلی است.",
+                        reply_markup=back_only(_back))
+        return
+    _su = _acc_server_username(acc_id)
+    if not _su:
+        await safe_edit(q, "⚠️ اکانت یافت نشد.", reply_markup=back_only(_back))
+        return
+    try:
+        await asyncio.to_thread(set_mikrotik_user_disabled_for_admin,
+                                _su[0], _su[1], True, tg_id)
+    except (ValueError, MikroTikClientError) as e:
+        await safe_edit(q, f"⚠️ تغییر وضعیت انجام نشد: {e}",
+                        reply_markup=back_only(_back))
+        return
+    await _render_acc_return(update, tg_id, src, acc_id)
+
+
+async def _acc_activate_picker_admin(update: Update, tg_id: int, acc_id: int, src: str):
+    """بازکردن انتخاب پروفایل فعال‌سازی/تمدید یک اکانت (نسخه 1.3.122)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    _back = _acc_return_cb(acc_id, src)
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ فعال‌سازی/تمدید اکانت فقط برای مدیر اصلی است.",
+                        reply_markup=back_only(_back))
+        return
+    _su = _acc_server_username(acc_id)
+    if not _su:
+        await safe_edit(q, "⚠️ اکانت یافت نشد.", reply_markup=back_only(_back))
+        return
+    try:
+        _item = await _acc_live_item(_su[0], _su[1])
+        _profiles = await asyncio.to_thread(um.list_um_profiles, _su[0])
+    except MikroTikClientError as e:
+        await safe_edit(q, f"⚠️ خطا در خواندن از MikroTik:\n{e}",
+                        reply_markup=back_only(_back))
+        return
+    if not _item:
+        await safe_edit(q, "⚠️ این کاربر روی سرور پیدا نشد.",
+                        reply_markup=back_only(_back))
+        return
+    await _render_mkt_profile_picker(
+        q, _item, _profiles,
+        f"adm:accplain:{acc_id}:{src}", f"adm:accprof:{acc_id}:{src}", _back)
+
+
+async def _acc_plain_enable_admin(update: Update, tg_id: int, acc_id: int, src: str):
+    """فقط فعال‌سازی (بدون تغییر پروفایل و مصرف) اکانت از پیکر پروفایل (نسخه 1.3.122)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    _back = _acc_return_cb(acc_id, src)
+    _picker = f"adm:accen:{acc_id}:{src}"
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ فعال‌سازی اکانت فقط برای مدیر اصلی است.",
+                        reply_markup=back_only(_back))
+        return
+    _su = _acc_server_username(acc_id)
+    if not _su:
+        await safe_edit(q, "⚠️ اکانت یافت نشد.", reply_markup=back_only(_back))
+        return
+    try:
+        await asyncio.to_thread(set_mikrotik_user_disabled_for_admin,
+                                _su[0], _su[1], False, tg_id)
+    except (ValueError, MikroTikClientError) as e:
+        await safe_edit(q, f"⚠️ فعال‌سازی انجام نشد: {e}",
+                        reply_markup=back_only(_picker))
+        return
+    await _render_acc_return(update, tg_id, src, acc_id)
+
+
+async def _acc_profile_confirm_admin(update: Update, tg_id: int, acc_id: int,
+                                       src: str, pidx: int):
+    """صفحه تأیید تمدید اکانت با پروفایل انتخابی (نسخه 1.3.122)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    _back = _acc_return_cb(acc_id, src)
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ فعال‌سازی/تمدید اکانت فقط برای مدیر اصلی است.",
+                        reply_markup=back_only(_back))
+        return
+    _su = _acc_server_username(acc_id)
+    if not _su:
+        await safe_edit(q, "⚠️ اکانت یافت نشد.", reply_markup=back_only(_back))
+        return
+    try:
+        _item = await _acc_live_item(_su[0], _su[1])
+        _profiles = await asyncio.to_thread(um.list_um_profiles, _su[0])
+    except MikroTikClientError as e:
+        await safe_edit(q, f"⚠️ خطا در خواندن از MikroTik:\n{e}",
+                        reply_markup=back_only(_back))
+        return
+    if not _item or not (0 <= pidx < len(_profiles)):
+        await safe_edit(q, "⚠️ پروفایل یافت نشد.", reply_markup=back_only(_back))
+        return
+    await _render_mkt_profile_confirm(
+        q, _item, _profiles[pidx],
+        f"adm:accprofok:{acc_id}:{pidx}:{src}", f"adm:accen:{acc_id}:{src}")
+
+
+async def _acc_profile_execute_admin(update: Update, tg_id: int, acc_id: int,
+                                       src: str, pidx: int):
+    """اجرای تمدید اکانت با پروفایل انتخابی (نسخه 1.3.122)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    _back = _acc_return_cb(acc_id, src)
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ فعال‌سازی/تمدید اکانت فقط برای مدیر اصلی است.",
+                        reply_markup=back_only(_back))
+        return
+    _su = _acc_server_username(acc_id)
+    if not _su:
+        await safe_edit(q, "⚠️ اکانت یافت نشد.", reply_markup=back_only(_back))
+        return
+    try:
+        _profiles = await asyncio.to_thread(um.list_um_profiles, _su[0])
+    except MikroTikClientError as e:
+        await safe_edit(q, f"⚠️ خطا در خواندن از MikroTik:\n{e}",
+                        reply_markup=back_only(_back))
+        return
+    if not (0 <= pidx < len(_profiles)):
+        await safe_edit(q, "⚠️ پروفایل یافت نشد.", reply_markup=back_only(_back))
+        return
+    await safe_edit(q, "🔄 در حال تمدید کاربر روی سرور و صفرکردن مصرف… لطفاً صبر کنید.",
+                    reply_markup=back_only(_back))
+    try:
+        _res = await asyncio.to_thread(renew_mikrotik_user_for_admin,
+                                       _su[0], _su[1], _profiles[pidx], tg_id)
+    except (ValueError, MikroTikClientError) as e:
+        await safe_edit(q, f"⚠️ تمدید انجام نشد: {e}",
+                        reply_markup=back_only(_back))
+        return
+    if _res.get("new_password"):
+        await safe_edit(q, "✅ تمدید انجام شد و مصرف کاربر صفر شد.\n"
+                        f"👤 {_su[1]}\n"
+                        f"🔑 رمز جدید کاربر: {_res['new_password']}\n"
+                        "این رمز تازه ساخته شده است؛ آن را به کاربر بدهید (رمز قبلی روی سرور دیگر اعتبار ندارد).",
+                        reply_markup=menu([[("👤 مشاهده اکانت", f"adm:acc:{acc_id}")]], _back))
+        return
+    await safe_edit(q, "✅ تمدید انجام شد و مصرف کاربر صفر شد.\n"
+                    f"👤 {_su[1]} — 📦 {_profiles[pidx]}",
+                    reply_markup=menu([[("👤 مشاهده اکانت", f"adm:acc:{acc_id}")]], _back))
 
 
 async def _toggle_mikrotik_user_admin(update: Update, tg_id: int, sid: int,
@@ -1724,7 +1926,7 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
                         "⛔ لیست کاربران میکروتیک فقط برای مدیر اصلی است.",
                         reply_markup=back_only("adm:userssplit"))
         return
-    if flt not in ("all", "onlymk", "disabled"):
+    if flt not in ("all", "disabled"):
         flt = "all"
     if preloaded is not None:
         data = preloaded
@@ -1744,14 +1946,12 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
     page = min(max(1, int(page or 1)), pages)
     start = (page - 1) * per_page
     page_items = items[start:start + per_page]
-    only_mk = sum(1 for i in all_items if not i.get("in_bot"))
     _flt_fa = {"all": "همه کاربران روی سرور",
-               "onlymk": "فقط کاربران میکروتیک (نیستند در ربات)",
                "disabled": "⛔ غیرفعال‌های روی سرور"}[flt]
     _n_valid_mk = sum(1 for i in all_items if i.get("expiry_category") == "valid")
     lines = [f"🛰 کاربران میکروتیک — {data.get('server_name') or sid}",
-             f"روی سرور: {len(all_items)} کاربر | 🤖 در ربات: {len(all_items) - only_mk} | "
-             f"⚠️ فقط میکروتیک: {only_mk}",
+             f"روی سرور: {len(all_items)} کاربر | ⛔ غیرفعال روی سرور: "
+             f"{sum(1 for i in all_items if i.get('disabled'))}",
              f"🟢 غیرمنقضی: {_n_valid_mk} | ⏰ منقضی: {len(all_items) - _n_valid_mk}",
              f"نمایش: {_flt_fa} — صفحه {page} از {pages} ({total} کاربر)", ""]
     if not page_items:
@@ -1768,16 +1968,12 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
                  else " | ⏰ منقضی") if it.get("in_bot") else ""
         _sh = (f" | 🔗 اتصال همزمان: {it['shared_users']}"
                if it.get("shared_users") else "")
-        if it.get("in_bot"):
-            _own = (f"مالک تلگرام: {it['owner_telegram_id']}"
-                    if it.get("owner_telegram_id")
-                    else "بدون مالک (ایمپورت‌شده)")
-            _badge = f"🤖 در ربات — {_own}"
-        else:
-            _badge = "⚠️ فقط میکروتیک — در ربات نیست"
+        _badge = (f"👤 مالک تلگرام: {it['owner_telegram_id']}"
+                  if it.get("owner_telegram_id") else "")
         _umst_vals = [str(x) for x in (it.get("um_states") or []) if str(x).strip()]
         _umst = f" | state: {','.join(_umst_vals)}" if _umst_vals else ""
-        lines.append(f"• {it['username']} — {_st}{_expw}{_umst} — منبع: {src_fa}{_sh}\n   {_badge}")
+        lines.append(f"• {it['username']} — {_st}{_expw}{_umst} — منبع: {src_fa}{_sh}"
+                     + (f"\n   {_badge}" if _badge else ""))
         _row = []
         if it.get("bot_account_id"):
             _row.append((f"👤 {it['username']}", f"adm:acc:{it['bot_account_id']}"))
@@ -1793,8 +1989,6 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
                      + " | ".join(str(e) for e in data["errors"]))
     rows.append([("✅ همه کاربران" if flt == "all" else "همه کاربران",
                   f"adm:mktlist:{sid}:1:all"),
-                 ("✅ فقط میکروتیک‌ها" if flt == "onlymk" else "⚠️ فقط میکروتیک‌ها",
-                  f"adm:mktlist:{sid}:1:onlymk"),
                  ("✅ غیرفعال‌های سرور" if flt == "disabled" else "⛔ غیرفعال‌های روی سرور",
                   f"adm:mktlist:{sid}:1:disabled")])
     rows.append([("📥 Import این سرور به ربات", f"adm:srvimport:{sid}")])
@@ -3191,6 +3385,31 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _fetch_account_password_admin(update, context, tg_id, int(route.split(":")[1]))
     elif route.startswith("accfg:"):
         await _send_account_config_to_admin(update, context, int(route.split(":")[1]), tg_id)
+    elif route.startswith("accdis:"):
+        _ap = route.split(":")
+        await _acc_disable_admin(update, tg_id, int(_ap[1]),
+                                 ":".join(_ap[2:]) or "d")
+        return True
+    elif route.startswith("accen:"):
+        _ap = route.split(":")
+        await _acc_activate_picker_admin(update, tg_id, int(_ap[1]),
+                                         ":".join(_ap[2:]) or "d")
+        return True
+    elif route.startswith("accplain:"):
+        _ap = route.split(":")
+        await _acc_plain_enable_admin(update, tg_id, int(_ap[1]),
+                                      ":".join(_ap[2:]) or "d")
+        return True
+    elif route.startswith("accprofok:"):
+        _ap = route.split(":")
+        await _acc_profile_execute_admin(update, tg_id, int(_ap[1]),
+                                         ":".join(_ap[3:]) or "d", int(_ap[2]))
+        return True
+    elif route.startswith("accprof:"):
+        _ap = route.split(":")
+        await _acc_profile_confirm_admin(update, tg_id, int(_ap[1]),
+                                         ":".join(_ap[2:-1]) or "d", int(_ap[-1]))
+        return True
     elif route.startswith("acc:"):
         await _show_account_admin(update, tg_id, int(route.split(":")[1]))
     elif route == "orders":

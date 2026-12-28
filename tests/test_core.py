@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.121")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.122")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.121" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.122" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.121" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.122" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3819,17 +3819,17 @@ try:
                                         f"adm:mktlist:{server_id}:1:onlymk", 111))
     _only66_txt = str(_q.edit_message_text.call_args.args[0])
     _only66_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-    check("لیست زنده میکروتیک تفکیک ربات/میکروتیک را نشان می‌دهد (ایمپورت‌شده بدون مالک هم در ربات است)",
-          "روی سرور: 3 کاربر" in _list66_txt and "فقط میکروتیک: 1" in _list66_txt
+    check("لیست زنده میکروتیک یکدست است: کاربر سابقاً فقط‌میکروتیک هم خودکار اکانت ربات شده و برچسب تفکیک ندارد (نسخه 1.3.122)",
+          "روی سرور: 3 کاربر" in _list66_txt
           and "مالک تلگرام: 889906" in _list66_txt
-          and "بدون مالک (ایمپورت‌شده)" in _list66_txt
-          and "⚠️ فقط میکروتیک — در ربات نیست" in _list66_txt
+          and "بدون مالک (ایمپورت‌شده)" not in _list66_txt
+          and "فقط میکروتیک" not in _list66_txt
           and "منبع: User Manager + PPP Secret" in _list66_txt
           and f"adm:mktdel:{server_id}:1:all:0" in _list66_cbs
           and f"adm:mktdel:{server_id}:1:all:2" in _list66_cbs
           and f"adm:acc:{_acc66a}" in _list66_cbs
-          and "mktonly66c" in _only66_txt and "mktbot66a" not in _only66_txt
-          and f"adm:mktdel:{server_id}:1:onlymk:0" in _only66_cbs)
+          and "mktonly66c" in _only66_txt and "mktbot66a" in _only66_txt
+          and f"adm:mktlist:{server_id}:1:onlymk" not in _list66_cbs)
 
     _upd, _q = _fake_cb(f"adm:mktdel:{server_id}:1:all:0", tg=111)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
@@ -3852,12 +3852,15 @@ try:
           and _gone66a and _ord66_link is None
           and _del_calls66 == [(server_id, "mktbot66a")])
 
-    _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:onlymk:0", tg=111)
+    _upd, _q = _fake_cb(f"adm:mktdel:{server_id}:1:all:1", tg=111)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
-                                        f"adm:mktdelok:{server_id}:1:onlymk:0", 111))
+                                        f"adm:mktdel:{server_id}:1:all:1", 111))
+    _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:all:1", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
+                                        f"adm:mktdelok:{server_id}:1:all:1", 111))
     _after66b_txt = str(_q.edit_message_text.call_args.args[0])
-    check("حذف کاربر فقط-میکروتیک از فیلتر «فقط میکروتیک‌ها» کامل انجام می‌شود و مستقیم به همان فیلتر برمی‌گردد",
-          "mktonly66c" not in _after66b_txt and "mktimp66b" not in _after66b_txt
+    check("حذف کاربر سابقاً فقط‌میکروتیک (حالا اکانت ربات) از همان لیست واحد کامل انجام می‌شود",
+          "mktonly66c" not in _after66b_txt and "mktimp66b" in _after66b_txt
           and _del_calls66 == [(server_id, "mktbot66a"), (server_id, "mktonly66c")])
 
     _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:all:0", tg=2001)
@@ -6045,7 +6048,7 @@ try:
           and _by115.get("exp115botacc", {}).get("in_bot") is True
           and _by115.get("exp115expacc", {}).get("expiry_category") == "expired"
           and _by115.get("mktonly115valid", {}).get("expiry_category") == "valid"
-          and _by115.get("mktonly115valid", {}).get("in_bot") is False
+          and _by115.get("mktonly115valid", {}).get("in_bot") is True
           and _by115.get("mktonly115expired", {}).get("expiry_category") == "expired")
     _upd115, _q115 = _fake_cb("adm:allusers", tg=111)
     _asyncio.run(_adm_h.handle_callback(
@@ -6059,11 +6062,11 @@ try:
     check("بخش یکجا: دکمه میکروتیک در فهرست ربات هست و نمای زنده همه سرورها هر دو گروه را نشان می‌دهد",
           "adm:allusersmkt" in _cbs115_main
           and "همه سرورها" in _txt115 and "غیرمنقضی:" in _txt115
-          and "exp115botacc" in _txt115 and "در ربات" in _txt115
-          and "mktonly115valid" in _txt115 and "فقط میکروتیک" in _txt115
+          and "exp115botacc" in _txt115 and "مالک تلگرام: 8881151" in _txt115
+          and "mktonly115valid" in _txt115 and "فقط میکروتیک" not in _txt115
           and "adm:allmktflt:exp_valid" in _cbs115
           and "adm:allmktflt:exp_expired" in _cbs115
-          and "adm:allmktflt:onlymk" in _cbs115)
+          and "adm:allmktflt:onlymk" not in _cbs115)
     _upd115e, _q115e = _fake_cb("adm:allmktflt:exp_expired", tg=111)
     _asyncio.run(_adm_h.handle_callback(
         _upd115e, _NS(user_data={}, bot=_AMock()), "adm:allmktflt:exp_expired", 111))
@@ -6193,7 +6196,7 @@ try:
     _txt116o = str(_q116o.edit_message_text.call_args.args[0])
     with SessionLocal() as _db116o:
         _st116o = _db116o.query(UserAccount.status).filter_by(
-            username="tog116botexp").scalar()
+            username="tog116botexp", server_id=server_id).scalar()
     check("انتخاب پروفایل: صفحه پروفایل‌ها و تأیید نشان داده می‌شود و تمدید با پروفایل انتخابی مصرف را صفر و اکانت را فعال می‌کند",
           "پروفایل را انتخاب کنید" in _txt116p
           and any("prof116-a" in _l for _l in _labels116p)
@@ -6411,6 +6414,137 @@ _asyncio.run(_adm_h.handle_callback(
 check("تأیید: مبلغ از قیمت محصولات کم می‌شود و نتیجه گزارش می‌شود",
       admin_service.get_product(_pc121.id).price == 50000
       and "به‌روز شدند" in str(_q121c.edit_message_text.call_args.args[0]))
+
+
+print("== یکی‌شدن کاربران میکروتیک و ربات + دکمه فعال/غیرفعال/تمدید همه‌جا (نسخه 1.3.122) ==")
+_orig_fetch122 = _prov_exp.um.fetch_existing_users
+_orig_vol122 = _prov_exp.um.get_all_volume_limits
+_orig_exp122 = _prov_exp.um.get_all_expiries
+_orig_starts122 = _prov_exp.um.get_all_starts
+_mkt122_users = [
+    {"source": "user-manager", "username": "auto122on", "disabled": False, "shared_users": 2},
+    {"source": "user-manager", "username": "auto122off", "disabled": True, "shared_users": 1},
+]
+_prov_exp.um.fetch_existing_users = lambda _sid: (list(_mkt122_users), [])
+_prov_exp.um.get_all_volume_limits = lambda _sid: {}
+_prov_exp.um.get_all_expiries = lambda _sid: {}
+_prov_exp.um.get_all_starts = lambda _sid: {}
+try:
+    _d122a = _prov_exp.list_mikrotik_users_for_admin(server_id)
+    _d122b = _prov_exp.list_mikrotik_users_for_admin(server_id)
+    with SessionLocal() as _db122:
+        _q122 = _db122.query(UserAccount).filter(
+            UserAccount.username.in_(["auto122on", "auto122off"])).all()
+        _info122 = {r.username: (r.user_id, r.status, bool(r.is_imported)) for r in _q122}
+        _n122 = len(_q122)
+    _items122 = {i["username"]: i for i in _d122b["items"]}
+    check("کاربران زنده میکروتیک خودکار اکانت ربات می‌شوند و در بازدید دوم تکراری ساخته نمی‌شوند",
+          _n122 == 2 and _info122.get("auto122on") == (None, "active", True)
+          and _info122.get("auto122off") == (None, "disabled", True)
+          and _items122["auto122on"]["in_bot"] is True
+          and _items122["auto122on"]["expiry_category"] == "valid"
+          and _items122["auto122off"]["expiry_category"] == "expired")
+finally:
+    _prov_exp.um.fetch_existing_users = _orig_fetch122
+    _prov_exp.um.get_all_volume_limits = _orig_vol122
+    _prov_exp.um.get_all_expiries = _orig_exp122
+    _prov_exp.um.get_all_starts = _orig_starts122
+
+import datetime as _dt122
+_future122 = _dt122.datetime.now(_dt122.timezone.utc) + _dt122.timedelta(days=15)
+with SessionLocal() as _db122b:
+    _u122 = User(telegram_id=8881221, first_name="Toggle122", status="active")
+    _db122b.add(_u122); _db122b.flush()
+    _a122 = UserAccount(user_id=_u122.id, username="tog122acc", password_encrypted="",
+                        server_id=server_id, product_id=None, status="active",
+                        expires_at=_future122)
+    _a122off = UserAccount(user_id=_u122.id, username="tog122off", password_encrypted="",
+                           server_id=server_id, product_id=None, status="suspended",
+                           expires_at=_future122)
+    _db122b.add_all([_a122, _a122off]); _db122b.commit()
+    _u122_id, _a122_id, _a122off_id = _u122.id, _a122.id, _a122off.id
+_upd122, _q122 = _fake_cb(f"adm:user:{_u122_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd122, _NS(user_data={}, bot=_AMock()), f"adm:user:{_u122_id}", 111))
+_cbs122 = _markup_cbs(_q122.edit_message_text.call_args.kwargs["reply_markup"])
+check("کارت کاربر: کنار هر اکانت دکمه غیرفعال‌سازی یا فعال‌سازی/تمدید هست",
+      f"adm:accdis:{_a122_id}:u{_u122_id}" in _cbs122
+      and f"adm:accen:{_a122off_id}:u{_u122_id}" in _cbs122)
+_upd122a, _q122a = _fake_cb(f"adm:acc:{_a122off_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd122a, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_a122off_id}", 111))
+check("جزئیات اکانت غیرفعال دکمه فعال‌سازی/تمدید با انتخاب پروفایل دارد",
+      f"adm:accen:{_a122off_id}:d" in _markup_cbs(
+          _q122a.edit_message_text.call_args.kwargs["reply_markup"]))
+_set122_calls = []
+_orig_set122 = _prov_exp.um.set_user_disabled
+def _set122(_sid, _uname, _dis):
+    _set122_calls.append((_sid, _uname, bool(_dis)))
+    return True
+_prov_exp.um.set_user_disabled = _set122
+try:
+    _upd122d, _q122d = _fake_cb(f"adm:accdis:{_a122_id}:u{_u122_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd122d, _NS(user_data={}, bot=_AMock()),
+        f"adm:accdis:{_a122_id}:u{_u122_id}", 111))
+finally:
+    _prov_exp.um.set_user_disabled = _orig_set122
+with SessionLocal() as _db122c:
+    _st122 = _db122c.query(UserAccount.status).filter_by(id=_a122_id).scalar()
+check("دکمه غیرفعال‌سازی کارت کاربر: روی سرور disable، در ربات suspended و بازگشت به کارت کاربر",
+      _set122_calls == [(server_id, "tog122acc", True)] and _st122 == "suspended"
+      and f"adm:accen:{_a122_id}:u{_u122_id}" in _markup_cbs(
+          _q122d.edit_message_text.call_args.kwargs["reply_markup"]))
+_renew122_calls = []
+_orig_fetch122b = _prov_exp.um.fetch_existing_users
+_orig_prof122 = _prov_exp.um.list_um_profiles
+_orig_renew122 = _prov_exp.um.renew_user
+_orig_getexp122 = _prov_exp.um.get_user_expiry
+_prov_exp.um.fetch_existing_users = lambda _sid: (
+    [{"source": "user-manager", "username": "tog122off", "disabled": True,
+      "shared_users": 1}], [])
+_prov_exp.um.list_um_profiles = lambda _sid: ["Prof122A", "Prof122B"]
+def _renew122(_sid, _uname, _prof, concurrent_connections=None, password=None):
+    _renew122_calls.append((_sid, _uname, _prof, password))
+_prov_exp.um.renew_user = _renew122
+_prov_exp.um.get_user_expiry = lambda _sid, _u: _future122
+try:
+    _upd122p, _q122p = _fake_cb(f"adm:accen:{_a122off_id}:d", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd122p, _NS(user_data={}, bot=_AMock()), f"adm:accen:{_a122off_id}:d", 111))
+    _cbp122 = _markup_cbs(_q122p.edit_message_text.call_args.kwargs["reply_markup"])
+    _upd122c, _q122c = _fake_cb(f"adm:accprof:{_a122off_id}:d:1", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd122c, _NS(user_data={}, bot=_AMock()), f"adm:accprof:{_a122off_id}:d:1", 111))
+    _txt122c = str(_q122c.edit_message_text.call_args.args[0])
+    _upd122o, _q122o = _fake_cb(f"adm:accprofok:{_a122off_id}:1:d", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd122o, _NS(user_data={}, bot=_AMock()), f"adm:accprofok:{_a122off_id}:1:d", 111))
+    _txt122o = str(_q122o.edit_message_text.call_args.args[0])
+finally:
+    _prov_exp.um.fetch_existing_users = _orig_fetch122b
+    _prov_exp.um.list_um_profiles = _orig_prof122
+    _prov_exp.um.renew_user = _orig_renew122
+    _prov_exp.um.get_user_expiry = _orig_getexp122
+check("فعال‌سازی/تمدید از جزئیات اکانت: انتخاب پروفایل و تأیید کار می‌کند و مصرف صفر می‌شود",
+      f"adm:accprof:{_a122off_id}:d:1" in _cbp122 and "Prof122B" in _txt122c
+      and _renew122_calls == [(server_id, "tog122off", "Prof122B", None)]
+      and "تمدید انجام شد" in _txt122o)
+with SessionLocal() as _db122d:
+    _st122off = _db122d.query(UserAccount.status).filter_by(id=_a122off_id).scalar()
+check("پس از تمدید از جزئیات اکانت، وضعیت اکانت active می‌شود", _st122off == "active")
+_p122 = admin_service.create_product({"name": "Prod122", "price": 1000})
+with SessionLocal() as _db122e:
+    _ap122 = UserAccount(user_id=_u122_id, username="tog122prod", password_encrypted="",
+                         server_id=server_id, product_id=_p122.id, status="active",
+                         expires_at=_future122)
+    _db122e.add(_ap122); _db122e.commit(); _ap122_id = _ap122.id
+_upd122pr, _q122pr = _fake_cb(f"adm:prodaccs:{_p122.id}:1", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd122pr, _NS(user_data={}, bot=_AMock()), f"adm:prodaccs:{_p122.id}:1", 111))
+check("فهرست اکانت‌های محصول هم کنار هر اکانت دکمه غیرفعال‌سازی دارد",
+      f"adm:accdis:{_ap122_id}:p{_p122.id}:1" in _markup_cbs(
+          _q122pr.edit_message_text.call_args.kwargs["reply_markup"]))
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
