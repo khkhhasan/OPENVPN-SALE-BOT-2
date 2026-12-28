@@ -106,9 +106,7 @@ um.create_user = _fake_create  # type: ignore
 
 r1 = provisioning.provision_order(o1.id)
 check("اکانت ساخته شد (یوزرنیم کاربر بدون یوزرنیم تلگرام: پایه شناسه + _ + عدد)",
-      len(r1["username"].rsplit("_", 1)[-1]) == 6 and r1["username"].rsplit("_", 1)[-1].isalnum()
-      and any(c.isalpha() for c in r1["username"].rsplit("_", 1)[-1])
-      and any(c.isdigit() for c in r1["username"].rsplit("_", 1)[-1])
+      r1["username"].startswith("id1002_admin") and r1["username"].rsplit("_admin", 1)[-1].isdigit()
       and len(r1["username"]) <= 27)
 r2 = provisioning.provision_order(o1.id)
 check("پروویژنینگ تکراری = همان اکانت (بدون فروش مضاعف)",
@@ -293,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.102")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.103")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -424,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.102" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.103" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -517,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.102" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.103" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -618,7 +616,7 @@ _r_bound = provisioning.provision_order(_o_bound.id)
 _add_calls = [kw for pth, kw in _bound_state["calls"] if pth == "/user-manager/user-profile/add"]
 _prod_paths = [pth for pth, _ in _bound_state["calls"]]
 check("خرید محصول پروفایل‌دار: یوزر با همان پروفایل ساخته شد (بدون ساخت پروفایل خودکار)",
-      (_r_bound["username"].rsplit("_", 1)[-1].isalnum() and any(c.isalpha() for c in _r_bound["username"].rsplit("_", 1)[-1]) and any(c.isdigit() for c in _r_bound["username"].rsplit("_", 1)[-1]))
+      ("_admin" in _r_bound["username"] and _r_bound["username"].rsplit("_admin", 1)[-1].isdigit())
       and any(kw.get("profile") == "VIP30" for kw in _add_calls)
       and "/user-manager/profile/add" not in _prod_paths)
 check("با پروفایل متصل هم shared-users روی یوزر UM ست می‌شود (پیش‌فرض ۳)",
@@ -5375,7 +5373,7 @@ check("خرید اول بدون مدیر میانی: کل پاداش به معر
       and wallet.get_balance(_ref97_id) == _bal_ref97 + 15000 + 30000)
 
 
-print("== یوزرنیم کانفیگ از یوزرنیم تلگرام کاربر + پسوند حرف‌عدددار (نسخه‌های 1.3.98 و 1.3.99) ==")
+print("== یوزرنیم کانفیگ از یوزرنیم تلگرام کاربر + پسوند حرف‌عدددار (نسخه‌های 1.3.98 تا 1.3.103) ==")
 from app.mikrotik import user_manager as _um98
 from app.models import TestAccountConfig as _TestCfg98
 _created98 = {}
@@ -5409,9 +5407,7 @@ _o98 = orders.create_order(_u98a_id, product_id, "wallet", server_id=server_id,
 _r98 = provisioning.provision_order(_o98.id)
 check("خرید پولی: یوزرنیم کانفیگ از یوزرنیم تلگرام کاربر + آندرلاین + عدد ساخته می‌شود",
       _r98["username"].startswith("shopuser_98_")
-      and len(_r98["username"].rsplit("_", 1)[-1]) == 6 and _r98["username"].rsplit("_", 1)[-1].isalnum()
-      and any(c.isalpha() for c in _r98["username"].rsplit("_", 1)[-1])
-      and any(c.isdigit() for c in _r98["username"].rsplit("_", 1)[-1])
+      and "_admin" in _r98["username"] and _r98["username"].rsplit("_admin", 1)[-1].isdigit()
       and len(_r98["username"]) <= 27
       and _created98.get("username") == _r98["username"])
 
@@ -5425,18 +5421,14 @@ with SessionLocal() as db:
 _r98t = _usr_h._create_test_account_sync(_u98b_id, 98102)
 check("اکانت تست رایگان: یوزرنیم کانفیگ هم از یوزرنیم تلگرام کاربر + عدد ساخته می‌شود",
       _r98t["username"].startswith("testfan_")
-      and len(_r98t["username"].rsplit("_", 1)[-1]) == 6 and _r98t["username"].rsplit("_", 1)[-1].isalnum()
-      and any(c.isalpha() for c in _r98t["username"].rsplit("_", 1)[-1])
-      and any(c.isdigit() for c in _r98t["username"].rsplit("_", 1)[-1]))
+      and "_admin" in _r98t["username"] and _r98t["username"].rsplit("_admin", 1)[-1].isdigit())
 
 _o98n = orders.create_order(_u98c_id, product_id, "wallet", server_id=server_id,
                             idempotency_key="v198-buy-nousername")
 _r98n = provisioning.provision_order(_o98n.id)
 check("کاربر بدون یوزرنیم تلگرام: پایه یوزرنیم کانفیگ «id» + آیدی تلگرام اوست + پسوند حرف‌عدددار",
       _r98n["username"].startswith("id98103_")
-      and len(_r98n["username"].rsplit("_", 1)[-1]) == 6 and _r98n["username"].rsplit("_", 1)[-1].isalnum()
-      and any(c.isalpha() for c in _r98n["username"].rsplit("_", 1)[-1])
-      and any(c.isdigit() for c in _r98n["username"].rsplit("_", 1)[-1]))
+      and "_admin" in _r98n["username"] and _r98n["username"].rsplit("_admin", 1)[-1].isdigit())
 
 
 print("== پاک‌شدن سابقه چت مدیران: ردیابی فایل/ویدئو + حذف ورودی فلو + /start مدیر میانی (نسخه 1.3.100) ==")
@@ -5532,6 +5524,75 @@ check("با پاک‌سازی سابقه، پیام ورودی ثبت‌شده �
       [c.kwargs.get("message_id") for c in _bot102.delete_message.call_args_list] == [9501]
       and _common.tracked_message_ids(111) == [])
 _common._TRACKED_MSG_IDS.pop(111, None)
+
+
+print("== نماینده فروش رسید مشتری خودش را تأیید می‌کند + یوزرنیم _adminN ترتیبی + گزارش مدیر اصلی (نسخه 1.3.103) ==")
+# ۱) شماره ترتیبی _adminN: اکانت دوم همان کاربر شماره بعدی می‌گیرد
+_o103a = orders.create_order(_u98a_id, product_id, "wallet", server_id=server_id,
+                             idempotency_key="v1103-second-account")
+_r103a = provisioning.provision_order(_o103a.id)
+_n98 = int(_r98["username"].rsplit("_admin", 1)[-1])
+_n103 = int(_r103a["username"].rsplit("_admin", 1)[-1]) if "_admin" in _r103a["username"] else -1
+check("پسوند یوزرنیم کانفیگ «admin» + شماره ترتیبی است (اکانت دوم = شماره بعدی)",
+      _n98 == 1 and _n103 == 2 and _r103a["username"].startswith("shopuser_98_admin"))
+# ۲) نماینده رسید مشتری خودش را تأیید می‌کند (محصول تحویل + ثبت تأییدکننده)
+from app.models import Seller as _Seller103
+with SessionLocal() as _db103:
+    _seller103 = _db103.query(_Seller103).filter_by(telegram_id=1001).first()
+    _seller_user103 = _db103.query(User).filter_by(telegram_id=1001).first()
+    _buyer103 = User(telegram_id=5101, first_name="Buyer103", referrer_id=_seller_user103.id)
+    _db103.add(_buyer103); _db103.commit()
+    _buyer103_id = _seller103_id = None
+    _buyer103_id, _seller103_id = _buyer103.id, _seller103.id
+_o103 = orders.create_order(_buyer103_id, product_id, "card", server_id=server_id,
+                            seller_id=_seller103_id, idempotency_key="v1103-seller-sale")
+with SessionLocal() as _db103:
+    _rec103 = _PaymentReceipt(order_id=_o103.id, user_id=_buyer103_id,
+                              photo_file_id="photo103", status="pending")
+    _db103.add(_rec103); _db103.flush()
+    _orow103 = _db103.get(Order, _o103.id); _orow103.status = "reviewing"; _db103.commit()
+    _rec103_id = _rec103.id
+_upd103, _q103 = _fake_cb(f"sellerrec:{_rec103_id}:a", tg=1001)
+_ctx103 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd103, _ctx103, f"sellerrec:{_rec103_id}:a", 1001))
+with SessionLocal() as _db103:
+    _rec103_after = _db103.get(_PaymentReceipt, _rec103_id)
+    _ord103_after = _db103.get(Order, _o103.id)
+    _acc103 = _db103.query(UserAccount).filter_by(order_id=_o103.id).first()
+check("نماینده فروش رسید مشتری خودش را تأیید کرد و محصول تحویل داده شد",
+      _rec103_after.status == "approved" and _rec103_after.reviewed_by_seller_id == _seller103_id
+      and _ord103_after.status == "paid" and _acc103 is not None)
+# ۳) غیرنماینده نمی‌تواند از مسیر نماینده رسید بررسی کند
+_o103b = orders.create_order(_buyer103_id, product_id, "card", server_id=server_id,
+                             seller_id=_seller103_id, idempotency_key="v1103-seller-sale2")
+with SessionLocal() as _db103:
+    _rec103b = _PaymentReceipt(order_id=_o103b.id, user_id=_buyer103_id,
+                               photo_file_id="photo103b", status="pending")
+    _db103.add(_rec103b); _db103.flush()
+    _orow103b = _db103.get(Order, _o103b.id); _orow103b.status = "reviewing"; _db103.commit()
+    _rec103b_id = _rec103b.id
+_upd103b, _q103b = _fake_cb(f"sellerrec:{_rec103b_id}:r", tg=2001)
+_ctx103b = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd103b, _ctx103b, f"sellerrec:{_rec103b_id}:r", 2001))
+with SessionLocal() as _db103:
+    _rec103b_after = _db103.get(_PaymentReceipt, _rec103b_id)
+check("کاربر غیرنماینده نمی‌تواند رسید را از مسیر نماینده رد کند",
+      "نماینده فروش نیستید" in str(_q103b.edit_message_text.call_args.args[0])
+      and _rec103b_after.status == "pending")
+# ۴) نماینده همان رسید را رد می‌کند (بازگشت کیف پول + ثبت ردکننده)
+_upd103c, _q103c = _fake_cb(f"sellerrec:{_rec103b_id}:r", tg=1001)
+_ctx103c = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd103c, _ctx103c, f"sellerrec:{_rec103b_id}:r", 1001))
+with SessionLocal() as _db103:
+    _rec103b_rej = _db103.get(_PaymentReceipt, _rec103b_id)
+check("نماینده فروش رسید مشتری خودش را رد کرد و ردکننده ثبت شد",
+      _rec103b_rej.status == "rejected" and _rec103b_rej.reviewed_by_seller_id == _seller103_id)
+# ۵) گزارش مدیر اصلی: فروش تأییدشده نماینده در rep_approved هست و جمع کل درست است
+_rep103 = admin_service.reports()
+check("گزارش مدیر اصلی فروش‌های تأییدشده توسط نماینده را با جمع مبالغ نشان می‌دهد",
+      any(e["kind"] == "نماینده" and e["count"] >= 1 and e["total"] > 0
+          for e in _rep103["rep_approved"])
+      and _rep103["rep_approved_total"] == sum(e["total"] for e in _rep103["rep_approved"]))
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

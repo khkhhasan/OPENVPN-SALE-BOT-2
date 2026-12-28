@@ -39,40 +39,33 @@ def _account_username_base(user) -> str:
     """
     raw = ((getattr(user, "username", None) or "") if user else "").strip().lstrip("@")
     base = re.sub(r"[^a-zA-Z0-9_]", "", raw).lower()
-    if len(base) > 20:  # جای آندرلاین + پسوند (۷ کاراکتر) تا سقف ۲۷ کاراکتر نگه داشته شود
-        base = base[:20].rstrip("_")
+    if len(base) > 17:  # جای «_admin» + شماره (تا ۱۰ کاراکتر) تا سقف ۲۷ کاراکتر نگه داشته شود
+        base = base[:17].rstrip("_")
     if not base:
         tg = getattr(user, "telegram_id", None)
         base = f"id{tg}" if tg else "vpnuser"
     return base
 
 
-def _username_suffix(k: int = 6) -> str:
-    """پسوند تصادفی یوزرنیم کانفیگ: ترکیبی از حرف و عدد (نسخه 1.3.99)."""
-    alphabet = string.ascii_lowercase + string.digits
-    while True:
-        s = "".join(random.choices(alphabet, k=k))
-        if any(c.isalpha() for c in s) and any(c.isdigit() for c in s):
-            return s
-
-
 def gen_account_username(db, user, server_id: int) -> str:
-    """یوزرنیم کانفیگ: پایه + آندرلاین + پسوند حرف‌عدددار (نسخه‌های 1.3.98 و 1.3.99).
+    """یوزرنیم کانفیگ: پایه + «_admin» + شماره ترتیبی (نسخه 1.3.103).
 
     پایه، یوزرنیم تلگرام کاربر است؛ اگر کاربر یوزرنیم تلگرام نداشته باشد،
-    «id» + آیدی تلگرام او پایه قرار می‌گیرد. پسوند شش کاراکتری ترکیبی از حرف و عدد
-    است. روی همان سرور با رکوردهای قبلی برخورد نمی‌کند (تا ۲۰ بار پسوند تازه
-    امتحان می‌شود). هم برای خرید/اکانت اضافی و هم اکانت تست رایگان استفاده می‌شود.
+    «id» + آیدی تلگرام او پایه قرار می‌گیرد (مثلاً id98103_admin2). در پایان
+    یوزرنیم کلمه admin و شماره ترتیبیِ آزاد بعدی روی همان سرور می‌آید
+    (admin1، admin2 و...) تا چند اکانت یک کاربر روی یک سرور یکتا بمانند.
+    هم برای خرید/اکانت اضافی و هم اکانت تست رایگان استفاده می‌شود.
     """
     base = _account_username_base(user)
-    for _ in range(20):
-        candidate = f"{base}_{_username_suffix()}"
+    n = 1
+    while True:
+        candidate = f"{base}_admin{n}"
         exists = db.scalar(select(UserAccount.id).where(
             UserAccount.server_id == server_id,
             UserAccount.username == candidate))
         if not exists:
             return candidate
-    return f"{base}_{_username_suffix(9)}"
+        n += 1
 
 
 def _gen_password() -> str:

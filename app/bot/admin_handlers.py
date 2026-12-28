@@ -1462,6 +1462,14 @@ async def _show_reports_admin(update: Update, tg_id: int):
     lines += [f"• {n}: {c} سفارش ({rial(s)})" for n, c, s in r["top_products"]]
     lines.append("🏪 پرفروش‌ترین نمایندگان:")
     lines += [f"• {n}: {c} سفارش ({rial(s)})" for n, c, s in r["top_sellers"]]
+    lines.append("🧾 فروش‌های تأییدشده توسط مدیران میانی/نمایندگان:")
+    if r.get("rep_approved"):
+        for _ra in r["rep_approved"]:
+            lines.append(f"• {_ra['name']} ({_ra['kind']}): {_ra['count']} فروش — {rial(_ra['total'])}")
+            lines += [f"   - {pn}: ×{pc} ({rial(ps)})" for pn, pc, ps in _ra["products"]]
+        lines.append(f"💰 جمع کل این فروش‌ها: {rial(r['rep_approved_total'])}")
+    else:
+        lines.append("• موردی ثبت نشده است.")
     lines.append("🌐 محبوب‌ترین لوکیشن‌ها:")
     lines += [f"• {n}: {c} سفارش" for n, c in r["top_locations"]]
     kb = menu([[("🧾 هزینه جدید", "adm:expnew"),

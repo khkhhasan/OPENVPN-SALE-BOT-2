@@ -25,7 +25,7 @@ from app.version import APP_VERSION
 
 logger = logging.getLogger(__name__)
 from app.database import SessionLocal
-from app.models import Admin, Order, PaymentReceipt, User
+from app.models import Admin, Order, PaymentReceipt, Seller, User
 from app.bot import admin_handlers, common, user_handlers
 from app.bot.common import build_ovpn_config, get_or_create_user  # re-export (تست‌ها/سازگاری)
 from app.bot.i18n import PAYMENT_RECEIPT_SENT
@@ -158,6 +158,9 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             order_id=order.id, user_id=user.id,
             photo_file_id=update.message.photo[-1].file_id, status="pending"))
         order.status = "reviewing"
+        # نماینده فروشنده این سفارش هم اعلان رسید می‌گیرد تا خودش تأیید کند (نسخه 1.3.103)
+        _seller_row = db.get(Seller, order.seller_id) if order.seller_id else None
+        seller_tg = _seller_row.telegram_id if _seller_row else None
         db.commit()
         order_id, user_id = order.id, user.id
     # اعلان بر اساس صاحب کارت پرداخت (نسخه 1.3.94): اگر پشتیبان فروش کارت
@@ -175,6 +178,8 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         with SessionLocal() as db:
             admin_ids = [*_owners, *db.scalars(select(Admin.telegram_id).where(
                 Admin.is_active.is_(True))).all()]
+    if seller_tg:
+        admin_ids = [seller_tg, *admin_ids]
     await update.message.reply_text(
         PAYMENT_RECEIPT_SENT + f"\nشماره سفارش: {order_id}",
         reply_markup=common.result_keyboard(tg_id, "main"))

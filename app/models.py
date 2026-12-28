@@ -283,6 +283,9 @@ class PaymentReceipt(Base):
     photo_file_id: Mapped[Optional[str]] = mapped_column(String(255))
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|approved|rejected
     reviewed_by: Mapped[Optional[int]] = mapped_column(ForeignKey("admins.id"))
+    # نماینده‌ای (Seller) که رسید را تأیید/رد کرده است (نسخه 1.3.103)
+    reviewed_by_seller_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("sellers.id"), index=True)
     note: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 

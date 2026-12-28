@@ -1831,6 +1831,53 @@ def reports() -> dict:
                  .order_by(func.count(Order.id).desc()).limit(5))
         top_locations = db.execute(loc_q).all()
 
+        # فروش‌های تأییدشده توسط مدیران میانی/نمایندگان (نسخه 1.3.103): فقط
+        # رسیدهای تأییدشده‌ای که تأییدکننده‌شان مدیر میانی (مدیر غیر اصلی) یا
+        # نماینده بوده است، به تفکیک تأییدکننده و محصول + جمع مبالغ.
+        _rep_rows = db.execute(
+            select(PaymentReceipt.reviewed_by, PaymentReceipt.reviewed_by_seller_id,
+                   Product.name, Order.amount)
+            .join(Order, PaymentReceipt.order_id == Order.id)
+            .join(Product, Order.product_id == Product.id)
+            .where(PaymentReceipt.status == "approved",
+                   Order.product_id.isnot(None),
+                   Order.status == "paid")).all()
+        _rep_map: dict = {}
+        _rep_names: dict = {}
+        for _adm_id, _sel_id, _pname, _amt in _rep_rows:
+            if _sel_id:
+                _key = ("seller", _sel_id)
+                if _key not in _rep_names:
+                    _srow = db.get(Seller, _sel_id)
+                    _rep_names[_key] = ((_srow.full_name if _srow else "") or "نماینده", "نماینده")
+            elif _adm_id:
+                _key = ("admin", _adm_id)
+                if _key not in _rep_names:
+                    _arow = db.get(Admin, _adm_id)
+                    if not _arow or _is_owner_tg_id(db, _arow.telegram_id):
+                        continue  # تأیید مدیر اصلی در این بخش نمی‌آید
+                    _rep_names[_key] = (
+                        (_arow.full_name or "").strip() or f"مدیر {_arow.telegram_id}",
+                        "مدیر میانی")
+            else:
+                continue
+            _entry = _rep_map.setdefault(_key, {
+                "name": _rep_names[_key][0], "kind": _rep_names[_key][1],
+                "count": 0, "total": 0, "products": {}})
+            _entry["count"] += 1
+            _entry["total"] += int(_amt or 0)
+            _pe = _entry["products"].setdefault(_pname or "—", [0, 0])
+            _pe[0] += 1
+            _pe[1] += int(_amt or 0)
+        rep_approved = []
+        for _e in _rep_map.values():
+            _e["products"] = [(pn, pc, ps) for pn, (pc, ps)
+                              in sorted(_e["products"].items(), key=lambda kv: -kv[1][1])]
+            rep_approved.append(_e)
+        rep_approved.sort(key=lambda x: -x["total"])
+        rep_approved = rep_approved[:20]
+        rep_approved_total = sum(e["total"] for e in rep_approved)
+
         return {
             "users_total": db.scalar(select(func.count(User.id))) or 0,
             "active_accounts": db.scalar(select(func.count(UserAccount.id)).where(
@@ -1847,6 +1894,8 @@ def reports() -> dict:
             "top_products": [(n, int(c), int(s)) for n, c, s in top_products],
             "top_sellers": [(n or str(t), int(c), int(s)) for n, t, c, s in top_sellers],
             "top_locations": [(n, int(c)) for n, c in top_locations],
+            "rep_approved": rep_approved,
+            "rep_approved_total": rep_approved_total,
         }
 
 

@@ -52,6 +52,9 @@ def _ensure_added_columns() -> None:
         "orders": {
             "support_admin_id": "INTEGER",
         },
+        "payment_receipts": {
+            "reviewed_by_seller_id": "INTEGER",
+        },
         "support_tickets": {
             "assigned_admin_id": "INTEGER",
             "escalated_at": "TIMESTAMP",
@@ -86,6 +89,9 @@ def _ensure_added_columns() -> None:
         },
         "orders": {
             "support_admin_id": "INTEGER",
+        },
+        "payment_receipts": {
+            "reviewed_by_seller_id": "INTEGER",
         },
         "support_tickets": {
             "assigned_admin_id": "INTEGER",

@@ -10,13 +10,14 @@ from telegram.ext import ContextTypes
 from app.config import settings
 from app.database import SessionLocal
 from app.models import (
-    Commission, Coupon, MikroTikServer, Order, Product, ServerLocation, TestAccountConfig,
-    User, UserAccount, Admin,
+    Commission, Coupon, MikroTikServer, Order, PaymentReceipt, Product, ServerLocation,
+    TestAccountConfig, User, UserAccount, Admin, WalletTransaction,
 )
 from app.services import wallet as wallet_svc
 from app.services import admin_service
 from app.services.orders import (
     apply_wallet_deduction, create_order, create_wallet_charge_order, mark_paid,
+    refund_wallet_deduction,
 )
 from app.services.provisioning import (
     account_config_result, add_extra_account, create_identity_request,
@@ -35,7 +36,7 @@ from app.bot.common import (
 )
 from app.bot.i18n import (
     ACCOUNT_READY, BUY_TITLE, CURRENCY, INSUFFICIENT_BALANCE, MY_ACCOUNTS_TITLE,
-    PAYMENT_RECEIPT_SENT, REFERRAL_TITLE, WALLET_TITLE,
+    PAYMENT_APPROVED, PAYMENT_RECEIPT_SENT, REFERRAL_TITLE, WALLET_TITLE,
 )
 from app.bot.keyboards import (back_only, list_keyboard, menu, product_list,
                                  referral_prompt_keyboard, two_col)
@@ -768,7 +769,155 @@ async def _show_seller_panel(update: Update, tg_id: int):
              "🧾 آخرین سفارش‌های فروش شما:"]
     for o in st.get("recent_orders", []):
         lines.append(f"• سفارش #{o['id']} — {rial(o['amount'])} — {status_fa(o['status'])}")
-    await safe_edit(update.callback_query, "\n".join(lines), reply_markup=back_only("main"))
+    await safe_edit(update.callback_query, "\n".join(lines),
+                    reply_markup=menu(
+                        [[("🧾 رسیدهای در انتظار مشتریان من", "seller_receipts")]], "main"))
+
+
+async def _show_seller_receipts(update: Update, tg_id: int, notice: str | None = None):
+    """رسیدهای در انتظار خریدارانِ این نماینده (نسخه 1.3.103).
+
+    نماینده می‌تواند رسید مشتریان خودش را از پنل نماینده تأیید/رد کند،
+    درست مثل مدیر میانی در پنل مدیریت.
+    """
+    seller = get_seller_row(tg_id)
+    if not seller:
+        await safe_edit(update.callback_query, "⛔ شما نماینده فروش نیستید.",
+                        reply_markup=back_only("main"))
+        return
+    with SessionLocal() as db:
+        seller_user_id = db.scalar(select(User.id).where(
+            User.telegram_id == seller.telegram_id))
+        receipts = (db.query(PaymentReceipt)
+                    .join(Order, PaymentReceipt.order_id == Order.id)
+                    .join(User, PaymentReceipt.user_id == User.id)
+                    .filter(PaymentReceipt.status == "pending")
+                    .filter((Order.seller_id == seller.id)
+                            | (User.referrer_id == seller_user_id))
+                    .order_by(PaymentReceipt.id.desc()).limit(50).all())
+        rows, lines = [], []
+        for r in receipts:
+            o = db.get(Order, r.order_id)
+            u = db.get(User, r.user_id)
+            _prod_name = "شارژ کیف پول"
+            if o and o.product_id:
+                _pr = db.get(Product, o.product_id)
+                _prod_name = _pr.name if _pr else "محصول"
+            _buyer = (u.username if u else "") or (u.first_name if u else "") or ""
+            lines.append(f"رسید #{r.id} — سفارش #{r.order_id} — {_prod_name} — "
+                         f"{rial(o.amount if o else 0)} — {_buyer}")
+            rows.append([(f"✅ تأیید #{r.id}", f"sellerrec:{r.id}:a"),
+                         (f"❌ رد #{r.id}", f"sellerrec:{r.id}:r")])
+            if len(rows) >= 20:
+                break
+    _prefix = f"{notice}\n\n" if notice else ""
+    if not rows:
+        await safe_edit(update.callback_query,
+                        _prefix + "✅ رسید در انتظار بررسی از مشتریان شما وجود ندارد.",
+                        reply_markup=back_only("seller"))
+        return
+    await safe_edit(update.callback_query,
+                    _prefix + "🧾 رسیدهای در انتظار مشتریان شما:\n\n" + "\n".join(lines),
+                    reply_markup=menu(rows, "seller"))
+
+
+async def _review_seller_receipt(update: Update, context, receipt_id: int,
+                                 act: str, tg_id: int):
+    """تأیید/رد رسید مشتری نماینده از پنل نماینده (نسخه 1.3.103)."""
+    q = update.callback_query
+    seller = get_seller_row(tg_id)
+    if not seller:
+        await safe_edit(q, "⛔ شما نماینده فروش نیستید.", reply_markup=back_only("main"))
+        return
+    with SessionLocal() as db:
+        pr = db.get(PaymentReceipt, receipt_id)
+        if not pr or pr.status != "pending":
+            await _show_seller_receipts(update, tg_id, notice="این رسید قبلاً بررسی شده است.")
+            return
+        order = db.get(Order, pr.order_id)
+        user = db.get(User, pr.user_id)
+        seller_user_id = db.scalar(select(User.id).where(
+            User.telegram_id == seller.telegram_id))
+        _mine = bool(order and (order.seller_id == seller.id
+                                or (seller_user_id and user
+                                    and user.referrer_id == seller_user_id)))
+        if not _mine:
+            await _show_seller_receipts(
+                update, tg_id, notice="⛔ این رسید مربوط به مشتریان شما نیست.")
+            return
+        user_tg, user_id, order_id, amount = (
+            user.telegram_id, user.id, order.id, order.amount)
+        is_charge = order.product_id is None
+        already_credited = db.scalar(select(WalletTransaction.id).where(
+            WalletTransaction.ref_type == "receipt",
+            WalletTransaction.ref_id == receipt_id,
+            WalletTransaction.user_id == user_id)) is not None
+
+        if act == "r":
+            pr.status = "rejected"
+            pr.reviewed_by_seller_id = seller.id
+            pr.note = "رسید توسط نماینده رد شد."
+            order.status = "rejected"
+            db.commit()
+            try:
+                refund_wallet_deduction(order_id)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                await context.bot.send_message(
+                    chat_id=user_tg,
+                    text="❌ رسید شما تأیید نشد. در صورت واریز، با پشتیبانی در تماس باشید.",
+                    reply_markup=common.result_keyboard(user_tg, "main"))
+            except Exception:  # noqa: BLE001
+                pass
+            await _show_seller_receipts(update, tg_id, notice=f"❌ رسید #{receipt_id} رد شد.")
+            return
+
+    if is_charge:
+        if not already_credited:
+            wallet_svc.credit(user_id, amount, "receipt", receipt_id)
+        mark_paid(order_id, paid_by=tg_id)
+        with SessionLocal() as db:
+            pr = db.get(PaymentReceipt, receipt_id)
+            if pr:
+                pr.status = "approved"
+                pr.reviewed_by_seller_id = seller.id
+                db.commit()
+        try:
+            await context.bot.send_message(
+                chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.",
+                reply_markup=common.result_keyboard(user_tg, "wallet"))
+        except Exception:  # noqa: BLE001
+            pass
+        await _show_seller_receipts(
+            update, tg_id, notice=f"✅ رسید #{receipt_id} تأیید شد و کیف پول شارژ شد.")
+        return
+
+    try:
+        result = await asyncio.to_thread(provision_order, order_id)
+    except MikroTikClientError as e:
+        await _show_seller_receipts(
+            update, tg_id,
+            notice=f"⚠️ پروویژنینگ روی MikroTik ناموفق بود، رسید همچنان در انتظار است:\n{e}")
+        return
+    if not already_credited:
+        wallet_svc.credit(user_id, amount, "receipt", receipt_id)
+    mark_paid(order_id, paid_by=tg_id)
+    with SessionLocal() as db:
+        pr = db.get(PaymentReceipt, receipt_id)
+        if pr:
+            pr.status = "approved"
+            pr.reviewed_by_seller_id = seller.id
+            db.commit()
+    expiry = fmt_dt(result["expires_at"])
+    await common.deliver_account(
+        context.bot, user_tg, result,
+        intro_text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry),
+        with_credentials=not common.credentials_locked(result))
+    await _show_seller_receipts(
+        update, tg_id,
+        notice=f"✅ رسید #{receipt_id} تأیید و سرویس مشتری فعال شد.\n"
+               f"نام کاربری: {result['username']}\n🔑 رمز عبور: {result['password']}\nانقضا: {expiry}")
 
 
 # ---------------------------------------------------------------------------
@@ -1005,6 +1154,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await safe_edit(q, common.help_text(), reply_markup=back_only("main"))
     elif data == "seller":
         await _show_seller_panel(update, tg_id)
+    elif data == "seller_receipts":
+        await _show_seller_receipts(update, tg_id)
+    elif data.startswith("sellerrec:"):
+        _parts = data.split(":")
+        await _review_seller_receipt(update, context, int(_parts[1]), _parts[2], tg_id)
     else:
         return False
     return True
