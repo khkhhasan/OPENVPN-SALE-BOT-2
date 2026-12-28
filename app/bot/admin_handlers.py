@@ -1217,11 +1217,30 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
     _flt_fa = {"all": "همه کاربران روی سرورها", "exp_valid": "🟢 غیرمنقضی",
                "exp_expired": "⏰ منقضی", "onlymk": "⚠️ فقط میکروتیک (نیستند در ربات)",
                "disabled": "⛔ غیرفعال‌های روی سرور"}[_flt]
-    _per_page = 50
-    _pages = max(1, (len(items) + _per_page - 1) // _per_page)
+    # اصلاح 1.3.120: تلگرام حداکثر ۱۰۰ دکمه در هر پیام را قبول دارد؛ با ۵۰ کاربر در صفحه
+    # (هرکدام تا ۲ دکمه) + فیلترها و ناوبری، مجموع از ۱۰۰ رد می‌شد و ردیف‌های پایانی
+    # (بازگشت/شروع مجدد/پنل مدیریت) در کلاینت بریده و ناپدید می‌شدند. پس مرزبندی صفحه‌ها
+    # با بودجه دکمه کاربران (هر کاربر ۱ یا ۲ دکمه) انجام می‌شود تا مجموع همیشه زیر ۱۰۰ بماند.
+    _BTN_BUDGET = 75
+    _bounds = []
+    _bi = 0
+    while _bi < len(items):
+        _bb = 0
+        _bj = _bi
+        while _bj < len(items):
+            _nb = 2 if items[_bj].get("bot_account_id") else 1
+            if _bb + _nb > _BTN_BUDGET and _bj > _bi:
+                break
+            _bb += _nb
+            _bj += 1
+        _bounds.append((_bi, _bj))
+        _bi = _bj
+    if not _bounds:
+        _bounds = [(0, 0)]
+    _pages = len(_bounds)
     page = min(max(1, int(page or 1)), _pages)
-    _start = (page - 1) * _per_page
-    _page_items = items[_start:_start + _per_page]
+    _start, _end = _bounds[page - 1]
+    _page_items = items[_start:_end]
     lines = [
         f"🛰 کاربران میکروتیک — همه سرورها (زنده، {len(servers)} سرور)",
         f"روی سرورها: {len(all_items)} کاربر | 🤖 در ربات: {len(all_items) - len(_only_mk)} | ⚠️ فقط میکروتیک: {len(_only_mk)} | ⛔ غیرفعال روی سرور: {len(_disabled_mk)}",
@@ -1300,7 +1319,11 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
             _nav.append(("⏭ صفحه بعد", f"adm:allmktpage:{page + 1}:{_flt}"))
         if _nav:
             rows.append(_nav)
-    await safe_edit(q, "\n".join(lines), reply_markup=menu(rows, "adm:userssplit"))
+    # قانون همیشگی ربات: زیر هر گزارش/صفحه، دکمه‌های بازگشت + شروع مجدد + پنل مدیریت
+    rows.append([("🔙 بازگشت", "adm:userssplit"),
+                 ("🏠 شروع مجدد", "main"),
+                 ("🛠 پنل مدیریت", "admin")])
+    await safe_edit(q, "\n".join(lines), reply_markup=menu(rows))
 
 
 # ---------------------------------------------------------------------------
@@ -1782,8 +1805,12 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
             _nav.append(("⏭ صفحه بعد", f"adm:mktlist:{sid}:{page + 1}:{flt}"))
         if _nav:
             rows.append(_nav)
+    # قانون همیشگی ربات: زیر هر گزارش/صفحه، دکمه‌های بازگشت + شروع مجدد + پنل مدیریت
+    rows.append([("🔙 بازگشت", "adm:mktusers"),
+                 ("🏠 شروع مجدد", "main"),
+                 ("🛠 پنل مدیریت", "admin")])
     await safe_edit(update.callback_query, "\n".join(lines),
-                    reply_markup=menu(rows, "adm:mktusers"))
+                    reply_markup=menu(rows))
 
 
 # ---------------------------------------------------------------------------

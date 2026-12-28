@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.119")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.120")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.119" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.120" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.119" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.120" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -6320,6 +6320,38 @@ with SessionLocal() as _db119b:
     _sup119 = _db119b.query(User.support_admin_id).filter_by(id=_u119_id).scalar()
 check("لیستِ محدوده مدیر میانی انتساب پشتیبان را commit می‌کند تا اسکن تکراری نشود",
       any(u["id"] == _u119_id for u in _l119["items"]) and _sup119 == _akbar_id)
+
+
+print("== ناوبری زیر فهرست کاربران میکروتیک + سقف ۱۰۰ دکمه تلگرام (نسخه 1.3.120) ==")
+_orig_lmfa120 = _adm_h.list_mikrotik_users_for_admin
+_items120 = [{"username": f"mkt120bot{i}", "in_bot": True,
+              "bot_account_id": 9000 + i, "disabled": False, "shared_users": 1,
+              "sources": ["user-manager"], "expiry_category": "valid",
+              "um_states": [], "um_profiles": [], "owner_telegram_id": 555}
+             for i in range(60)]
+_adm_h.list_mikrotik_users_for_admin = lambda _sid: {
+    "items": [dict(x) for x in _items120], "errors": [], "server_name": "Srv120"}
+try:
+    _upd120, _q120 = _fake_cb("adm:allusersmkt", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd120, _NS(user_data={}, bot=_AMock()), "adm:allusersmkt", 111))
+    _rows120 = _q120.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard
+    _total120 = sum(len(r) for r in _rows120)
+    _last120 = [(b.text, b.callback_data) for b in _rows120[-1]]
+    check("نمای همه سرورها با ۶۰ کاربر دکمه‌دار: مجموع زیر سقف ۱۰۰ تلگرام و ردیف آخر بازگشت+شروع مجدد+پنل مدیریت است",
+          _total120 <= 100 and _last120 == [("🔙 بازگشت", "adm:userssplit"),
+                                             ("🏠 شروع مجدد", "main"),
+                                             ("🛠 پنل مدیریت", "admin")])
+    _upd120b, _q120b = _fake_cb(f"adm:mktlist:{server_id}:1:all", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd120b, _NS(user_data={}, bot=_AMock()), f"adm:mktlist:{server_id}:1:all", 111))
+    _rows120b = _q120b.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard
+    _last120b = [(b.text, b.callback_data) for b in _rows120b[-1]]
+    check("فهرست تفصیلی یک سرور: ردیف آخر زیر دکمه‌های فعال/غیرفعال‌سازی، بازگشت+شروع مجدد+پنل مدیریت است",
+          _last120b == [("🔙 بازگشت", "adm:mktusers"), ("🏠 شروع مجدد", "main"),
+                        ("🛠 پنل مدیریت", "admin")])
+finally:
+    _adm_h.list_mikrotik_users_for_admin = _orig_lmfa120
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
