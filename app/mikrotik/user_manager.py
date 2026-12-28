@@ -801,7 +801,9 @@ def fetch_existing_users(server_id: int) -> tuple[list[dict], list[str]]:
         # librouteros نام‌های صرفاً عددی را int برمی‌گرداند؛ همیشه رشته‌ای کن
         return "" if v is None else str(v).strip()
 
-    # کاربران UM
+    _um_states: dict[str, list[str]] = {}
+    _um_profiles: dict[str, list[str]] = {}
+    # کاربران UM و وضعیت انتساب پروفایلشان در یک سشن (بهینه‌سازی 1.3.119)
     try:
         with get_api(server_id) as api:
             for u in api("/user-manager/user/print"):
@@ -817,25 +819,22 @@ def fetch_existing_users(server_id: int) -> tuple[list[dict], list[str]]:
                     "disabled": _is_yes(u.get("disabled", "no")),
                     "shared_users": shared,
                 })
+            # وضعیت انتساب پروفایل هر کاربر UM (used/running/...) در همان سشن
+            try:
+                for _up in list(api("/user-manager/user-profile/print")):
+                    _un = _profile_row_user(_up)
+                    if not _un:
+                        continue
+                    _st = str(_up.get("state") or "").strip()
+                    if _st and _st not in _um_states.setdefault(_un, []):
+                        _um_states[_un].append(_st)
+                    _pn = _row_profile_name(_up)
+                    if _pn and _pn not in _um_profiles.setdefault(_un, []):
+                        _um_profiles[_un].append(_pn)
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"User Profile: {e}")
     except Exception as e:  # noqa: BLE001
         errors.append(f"User Manager: {e}")
-    # وضعیت انتساب پروفایل هر کاربر UM (used/running/...) — فقط برای نمایش در پنل (نسخه 1.3.116)
-    _um_states: dict[str, list[str]] = {}
-    _um_profiles: dict[str, list[str]] = {}
-    try:
-        with get_api(server_id) as api:
-            for _up in list(api("/user-manager/user-profile/print")):
-                _un = _profile_row_user(_up)
-                if not _un:
-                    continue
-                _st = str(_up.get("state") or "").strip()
-                if _st and _st not in _um_states.setdefault(_un, []):
-                    _um_states[_un].append(_st)
-                _pn = _row_profile_name(_up)
-                if _pn and _pn not in _um_profiles.setdefault(_un, []):
-                    _um_profiles[_un].append(_pn)
-    except Exception as e:  # noqa: BLE001
-        errors.append(f"User Profile: {e}")
     for _u in users:
         if _u.get("source") == "user-manager":
             _u["um_states"] = _um_states.get(_u["username"], [])

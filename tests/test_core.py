@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.118")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.119")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.118" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.119" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.118" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.119" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -6305,6 +6305,21 @@ check("تمدید مدیر: اکانت ربات با همان رمز بازسا�
       and _renew118_calls[1][0] == server_id and _renew118_calls[1][1] == "onlymk118user"
       and _renew118_calls[1][2] == "prof118" and _renew118_calls[1][3] is None
       and bool(_renew118_calls[1][4]) and _res118_only.get("new_password") == _renew118_calls[1][4])
+
+
+print("== بهینه‌سازی 1.3.119: تثبیت انتساب پشتیبان فروش در لیست کاربران ==")
+with SessionLocal() as _db119:
+    _u119 = User(telegram_id=8881191, first_name="Backfill119", status="active")
+    _db119.add(_u119); _db119.flush()
+    _db119.add(Order(user_id=_u119.id, product_id=product_id, amount=1000,
+                     payment_method="wallet", status="completed",
+                     support_admin_id=_akbar_id))
+    _db119.commit(); _u119_id = _u119.id
+_l119 = admin_service.list_users(1, 50, _akbar_id)
+with SessionLocal() as _db119b:
+    _sup119 = _db119b.query(User.support_admin_id).filter_by(id=_u119_id).scalar()
+check("لیستِ محدوده مدیر میانی انتساب پشتیبان را commit می‌کند تا اسکن تکراری نشود",
+      any(u["id"] == _u119_id for u in _l119["items"]) and _sup119 == _akbar_id)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

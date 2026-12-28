@@ -1142,21 +1142,28 @@ async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
 
 
 async def _fetch_all_mkt_items():
-    """خواندن کاربران زنده همه سرورها برای نمای یکجا (نسخه 1.3.116)."""
+    """خواندن کاربران زنده همه سرورها برای نمای یکجا (نسخه 1.3.116).
+
+    بهینه‌سازی 1.3.119: سرورها موازی خوانده می‌شوند (هر سرور در ترد خودش) تا
+    نمای «همه سرورها» معطل جمع زمان همه سرورها نماند؛ ترتیب خروجی همان ترتیب سرورهاست.
+    """
     servers = admin_service.list_servers()
-    items = []
-    errors = []
-    for _srv in servers:
+
+    async def _one(_srv):
         try:
             _data = await asyncio.to_thread(list_mikrotik_users_for_admin, _srv.id)
         except Exception as e:  # noqa: BLE001 — خطای یک سرور کل نما را نمی‌خواباند
-            errors.append(f"{_srv.name}: {e}")
-            continue
-        for _it in _data.get("items") or []:
-            items.append({**_it, "server_id": _srv.id,
-                          "server_name": _data.get("server_name") or _srv.name})
-        for _e in _data.get("errors") or []:
-            errors.append(f"{_srv.name}: {_e}")
+            return _srv, None, [f"{_srv.name}: {e}"]
+        return _srv, _data, [f"{_srv.name}: {_e}" for _e in (_data.get("errors") or [])]
+
+    items = []
+    errors = []
+    for _srv, _data, _errs in await asyncio.gather(*[_one(_s) for _s in servers]):
+        errors.extend(_errs)
+        if _data:
+            for _it in _data.get("items") or []:
+                items.append({**_it, "server_id": _srv.id,
+                              "server_name": _data.get("server_name") or _srv.name})
     return servers, items, errors
 
 
@@ -1174,7 +1181,8 @@ def _allmkt_filtered(items: list, flt: str) -> list:
 
 
 async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
-                                       flt: str = "all", page: int = 1):
+                                       flt: str = "all", page: int = 1,
+                                       preloaded=None):
     """نمای «کاربران میکروتیک (زنده، همه سرورها)» در بخش همه کاربران یکجا
     (نسخه 1.3.115، فقط مدیر اصلی): کاربران زنده User Manager/PPP همه سرورها
     یکجا با دسته انقضا — برای کاربر در ربات از روی اکانت ربات، برای
@@ -1189,14 +1197,18 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
     _flt = str(flt or "all")
     if _flt not in ("all", "exp_valid", "exp_expired", "onlymk", "disabled"):
         _flt = "all"
-    servers = admin_service.list_servers()
-    if not servers:
-        await safe_edit(q, "⚠️ سروری ثبت نشده است.",
+    if preloaded is not None:
+        # بعد از تاگل: داده تازه‌خوانده‌شده با تغییر محلی همان آیتم (بهینه‌سازی 1.3.119)
+        servers, all_items, _errors = preloaded
+    else:
+        servers = admin_service.list_servers()
+        if not servers:
+            await safe_edit(q, "⚠️ سروری ثبت نشده است.",
+                            reply_markup=back_only("adm:allusers"))
+            return
+        await safe_edit(q, "🛰 در حال خواندن کاربران همه سرورها از MikroTik… لطفاً صبر کنید.",
                         reply_markup=back_only("adm:allusers"))
-        return
-    await safe_edit(q, "🛰 در حال خواندن کاربران همه سرورها از MikroTik… لطفاً صبر کنید.",
-                    reply_markup=back_only("adm:allusers"))
-    _servers2, all_items, _errors = await _fetch_all_mkt_items()
+        _servers2, all_items, _errors = await _fetch_all_mkt_items()
     _only_mk = [i for i in all_items if not i.get("in_bot")]
     _valid_mk = [i for i in all_items if i.get("expiry_category") == "valid"]
     _expired_mk = [i for i in all_items if i.get("expiry_category") != "valid"]
@@ -1360,7 +1372,10 @@ async def _toggle_mikrotik_user_admin(update: Update, tg_id: int, sid: int,
         await safe_edit(q, f"⚠️ تغییر وضعیت انجام نشد: {e}",
                         reply_markup=back_only(_back))
         return
-    await _show_mikrotik_users_admin(update, tg_id, sid, page, flt)
+    # بهینه‌سازی 1.3.119: همان آیتم محلی به‌روز و بدون خواندن دوباره سرور نمایش داده می‌شود
+    _item["disabled"] = bool(disabled)
+    _item["expiry_category"] = "expired" if disabled else "valid"
+    await _show_mikrotik_users_admin(update, tg_id, sid, page, flt, preloaded=_data)
 
 
 async def _toggle_all_mikrotik_user_admin(update: Update, tg_id: int, flt: str,
@@ -1390,7 +1405,11 @@ async def _toggle_all_mikrotik_user_admin(update: Update, tg_id: int, flt: str,
         await safe_edit(q, f"⚠️ تغییر وضعیت انجام نشد: {e}",
                         reply_markup=back_only("adm:allusersmkt"))
         return
-    await _show_all_mikrotik_users_admin(update, tg_id, flt, page)
+    # بهینه‌سازی 1.3.119: بدون خواندن دوباره همه سرورها
+    _item["disabled"] = bool(disabled)
+    _item["expiry_category"] = "expired" if disabled else "valid"
+    await _show_all_mikrotik_users_admin(update, tg_id, flt, page,
+                                         preloaded=(_servers, _items_all, _errs))
 
 
 async def _render_mkt_profile_picker(q, item, profiles, plain_cb, prof_prefix,
@@ -1667,7 +1686,8 @@ async def _show_mikrotik_servers_admin(update: Update, tg_id: int):
 
 
 async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
-                                     page: int = 1, flt: str = "all"):
+                                     page: int = 1, flt: str = "all",
+                                     preloaded=None):
     """فهرست صفحه‌بندی‌شده کاربران زنده یک MikroTik با تفکیک «در ربات / فقط میکروتیک».
 
     حذف هر کاربر فقط برای مدیر اصلی و با صفحه تأیید است؛ حذف از میکروتیک و ربات
@@ -1682,13 +1702,16 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
         return
     if flt not in ("all", "onlymk", "disabled"):
         flt = "all"
-    try:
-        data = await asyncio.to_thread(list_mikrotik_users_for_admin, sid)
-    except MikroTikClientError as e:
-        await safe_edit(update.callback_query,
-                        f"⚠️ خطا در خواندن کاربران از MikroTik:\n{e}",
-                        reply_markup=back_only("adm:mktusers"))
-        return
+    if preloaded is not None:
+        data = preloaded
+    else:
+        try:
+            data = await asyncio.to_thread(list_mikrotik_users_for_admin, sid)
+        except MikroTikClientError as e:
+            await safe_edit(update.callback_query,
+                            f"⚠️ خطا در خواندن کاربران از MikroTik:\n{e}",
+                            reply_markup=back_only("adm:mktusers"))
+            return
     all_items = data.get("items") or []
     items = _mkt_filtered_items(data, flt)
     per_page = 10

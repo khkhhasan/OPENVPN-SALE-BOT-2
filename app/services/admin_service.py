@@ -154,10 +154,15 @@ def backfill_support_admins() -> int:
     return changed
 
 
-def _backfill_support_admins(db) -> None:
-    """نسخه داخل Session برای فهرست‌ها؛ commit با فراخواننده است."""
+def _backfill_support_admins(db) -> int:
+    """نسخه داخل Session برای فهرست‌ها؛ commit با فراخواننده است (نسخه 1.3.119: شمار تغییر)."""
+    changed = 0
     for user in db.scalars(select(User).where(User.support_admin_id.is_(None))).all():
+        _before = user.support_admin_id
         _resolve_support_admin_id(db, user)
+        if user.support_admin_id != _before:
+            changed += 1
+    return changed
 
 
 def get_support_contact(user_id: int) -> Optional[dict]:
@@ -1121,7 +1126,10 @@ def list_users(page: int = 1, per_page: int = 10,
                   "exp_valid", "exp_expired", "exp_noaccount"):
         flt = "all"
     with SessionLocal() as db:
-        _backfill_support_admins(db)
+        # بهینه‌سازی 1.3.119: برای مدیر اصلی (بدون محدوده) نیازی به اسکن انتساب‌ها نیست؛
+        # برای مدیر میانی تغییرها همان‌جا commit می‌شوند تا در هر بازشدن لیست تکرار نشوند.
+        if support_admin_id is not None and _backfill_support_admins(db):
+            db.commit()
 
         def _scoped_q(user_status: Optional[str] = None):
             _sq = select(User)
@@ -1134,7 +1142,6 @@ def list_users(page: int = 1, per_page: int = 10,
         def _count(q) -> int:
             return int(db.scalar(select(func.count()).select_from(q.subquery())) or 0)
 
-        total_all = _count(_scoped_q())
         # شمار اکانت‌های هر کاربر به تفکیک وضعیت (برای وضعیت اکانت VPN هر کاربر)
         _acc_q = (select(UserAccount.user_id, UserAccount.status,
                          func.count(UserAccount.id))
@@ -1149,6 +1156,10 @@ def list_users(page: int = 1, per_page: int = 10,
         active_ids = {uid for uid, m in acc_by_user.items() if m.get("active")}
         _scope_status = {int(i): str(st) for i, st in db.execute(
             _scoped_q().with_only_columns(User.id, User.status)).all()}
+        # بهینه‌سازی 1.3.119: شمار کل/فعال/مسدود از همین نقشه گرفته می‌شود (بدون کوئری شمارش جدا)
+        total_all = len(_scope_status)
+        _bot_active_n = sum(1 for _st in _scope_status.values() if _st == "active")
+        _bot_blocked_n = sum(1 for _st in _scope_status.values() if _st == "blocked")
         _cat_active_ids = {uid for uid in active_ids
                            if _scope_status.get(uid) == "active"}
         _cat_inactive_ids = {uid for uid, st in _scope_status.items()
@@ -1156,14 +1167,15 @@ def list_users(page: int = 1, per_page: int = 10,
         # دسته‌های انقضا (نسخه 1.3.114): اکانت فعالِ تاریخ‌نگذشته =
         # وضعیت active و (بدون تاریخ انقضا یا انقضا در آینده) — هم‌سو با جاب انقضا.
         _now_exp = _now()
-        _exp_q = (select(UserAccount.user_id, UserAccount.status,
-                         UserAccount.expires_at)
+        # فقط اکانت‌های active می‌توانند «معتبر» باشند؛ بقیه در کوئری گروهی بالا شمرده شده‌اند
+        _exp_q = (select(UserAccount.user_id, UserAccount.expires_at)
+                  .where(UserAccount.status == "active")
                   .join(User, User.id == UserAccount.user_id))
         if support_admin_id is not None:
             _exp_q = _exp_q.where(User.support_admin_id == support_admin_id)
         _valid_by_user: dict[int, int] = {}
-        for _uid2, _st2, _exp2 in db.execute(_exp_q).all():
-            if _uid2 is None or str(_st2) != "active":
+        for _uid2, _exp2 in db.execute(_exp_q).all():
+            if _uid2 is None:
                 continue
             if _exp2 is None or _aware(_exp2) > _now_exp:
                 _uid2 = int(_uid2)
@@ -1224,11 +1236,11 @@ def list_users(page: int = 1, per_page: int = 10,
             })
         summary = {
             "total": total_all,
-            "bot_active": _count(_scoped_q("active")),
-            "bot_blocked": _count(_scoped_q("blocked")),
+            "bot_active": _bot_active_n,
+            "bot_blocked": _bot_blocked_n,
             "cat_active": len(_cat_active_ids),
             "cat_inactive": len(_cat_inactive_ids),
-            "cat_blocked": _count(_scoped_q("blocked")),
+            "cat_blocked": _bot_blocked_n,
             "exp_valid": len(_exp_valid_ids),
             "exp_expired": len(_exp_expired_ids),
             "exp_noaccount": len(_exp_noacc_ids),
