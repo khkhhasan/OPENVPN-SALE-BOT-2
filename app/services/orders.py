@@ -88,23 +88,41 @@ def create_order(
         ref_discount = int(amount * ref_discount_pct / 100) if ref_discount_pct else 0
         ref_discount = min(ref_discount, amount)
 
-        # پاداش مدیر میانی (پشتیبان فروش) به ازای تمدید (نسخه 1.3.95): روی تمدیدِ
-        # مشتریِ مدیر میانی، همان درصد «پاداش معرف» به کیف پولِ کاربرِ هم‌شماره با
-        # مدیر میانی واریز می‌شود. اگر معرفِ کاربر همان مدیر میانی باشد، پاداش
-        # معرف تکراری پرداخت نمی‌شود (یکی کافی است)؛ خریدار هم گیرنده خودش نمی‌شود.
+        # پاداش مدیر میانی (پشتیبان فروش) و تقسیم آن با معرف روی تمدیدها
+        # (نسخه‌های 1.3.95 و 1.3.96):
+        # - خرید اول: کل درصد پاداش معرف به معرفِ کاربر می‌رسد (مثل قبل).
+        # - تمدید اول، وقتی معرف غیر از مدیر میانی است: پاداش معرف نصف‌نصف بین
+        #   معرف و مدیر میانی تقسیم می‌شود.
+        # - تمدیدهای بعدیِ همان اکانت: معرف دیگر پاداشی نمی‌گیرد و کل درصد
+        #   پاداش به مدیر میانی می‌رسد.
+        # - اگر مدیر میانی نباشد، معرف روی همه تمدیدها کل درصد را می‌گیرد؛ اگر
+        #   معرف نباشد ولی مدیر میانی باشد، کل درصد روی تمدید به مدیر میانی می‌رسد.
+        # - اگر معرفِ کاربر همان مدیر میانی باشد، فقط یک پاداش کامل پرداخت می‌شود.
+        _reward_pct = referral_svc.reward_percent()
+        referrer_reward_pct = _reward_pct if referrer_id else 0.0
         support_reward_pct = 0.0
         support_reward_user_id = None
-        if is_renewal and support_admin_id:
-            _sa_tg = db.scalar(select(Admin.telegram_id).where(
-                Admin.id == support_admin_id, Admin.is_active.is_(True)))
-            if _sa_tg:
-                support_reward_user_id = db.scalar(select(User.id).where(
-                    User.telegram_id == _sa_tg))
-            if (support_reward_user_id and support_reward_user_id != referrer_id
-                    and support_reward_user_id != user_id):
-                support_reward_pct = referral_svc.reward_percent()
-            else:
-                support_reward_user_id = None
+        prior_paid_renewals = 0
+        if is_renewal:
+            prior_paid_renewals = db.scalar(select(func.count(Order.id)).where(
+                Order.account_id == account_id,
+                Order.status.in_(["paid", "completed"]))) or 0
+            if support_admin_id:
+                _sa_tg = db.scalar(select(Admin.telegram_id).where(
+                    Admin.id == support_admin_id, Admin.is_active.is_(True)))
+                _sa_user_id = db.scalar(select(User.id).where(
+                    User.telegram_id == _sa_tg)) if _sa_tg else None
+                if (_sa_user_id and _sa_user_id != user_id
+                        and _sa_user_id != referrer_id):
+                    support_reward_user_id = _sa_user_id
+                    if referrer_id and prior_paid_renewals >= 1:
+                        referrer_reward_pct = 0.0
+                        support_reward_pct = _reward_pct
+                    elif referrer_id:
+                        referrer_reward_pct = _reward_pct / 2
+                        support_reward_pct = _reward_pct / 2
+                    else:
+                        support_reward_pct = _reward_pct
         if seller_id is None and referrer_id:
             seller = db.scalar(select(Seller).where(
                 Seller.telegram_id == db.scalar(
@@ -118,10 +136,12 @@ def create_order(
             "product_commission_rate": product.commission_rate,  # قدیمی، فقط برای سازگاری تاریخچه
             "seller_id": seller_id,
             "referrer_id": referrer_id,
-            "referral_reward_percent": referral_svc.reward_percent() if referrer_id else 0.0,
+            "referral_reward_percent": referrer_reward_pct,
+            "full_reward_percent": _reward_pct,
             "referral_discount_percent": ref_discount_pct,
             "referral_discount_amount": ref_discount,
             "is_renewal": is_renewal,
+            "prior_paid_renewals": prior_paid_renewals,
             "support_admin_id": support_admin_id,
             "support_renewal_reward_percent": support_reward_pct,
             "support_reward_user_id": support_reward_user_id,
