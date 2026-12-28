@@ -771,7 +771,43 @@ async def _show_seller_panel(update: Update, tg_id: int):
         lines.append(f"• سفارش #{o['id']} — {rial(o['amount'])} — {status_fa(o['status'])}")
     await safe_edit(update.callback_query, "\n".join(lines),
                     reply_markup=menu(
-                        [[("🧾 رسیدهای در انتظار مشتریان من", "seller_receipts")]], "main"))
+                        [[("🧾 رسیدهای در انتظار مشتریان من", "seller_receipts")],
+                         [("🔗 لینک دعوت من", "seller_link")]], "main"))
+
+
+async def _show_seller_link(update: Update, context, tg_id: int):
+    """لینک دعوت اختصاصی نماینده (نسخه 1.3.104).
+
+    هر کاربری که با این لینک وارد ربات شود، معرفش همین نماینده ثبت می‌شود
+    تا مشخص باشد کدام کاربر توسط کدام نماینده به ربات اضافه شده است.
+    """
+    seller = get_seller_row(tg_id)
+    if not seller:
+        await safe_edit(update.callback_query, "⛔ شما نماینده فروش نیستید.",
+                        reply_markup=back_only("main"))
+        return
+    with SessionLocal() as db:
+        seller_user_id = db.scalar(select(User.id).where(
+            User.telegram_id == seller.telegram_id))
+        if not seller_user_id:
+            _u = User(telegram_id=seller.telegram_id,
+                      first_name=seller.full_name or None)
+            db.add(_u)
+            db.flush()
+            seller_user_id = _u.id
+            db.commit()
+        invited = db.scalar(select(func.count(User.id)).where(
+            User.referrer_id == seller_user_id)) or 0
+    me = await context.bot.get_me()
+    link = f"https://t.me/{me.username}?start=ref={seller.telegram_id}"
+    await safe_edit(
+        update.callback_query,
+        "🔗 لینک دعوت اختصاصی شما:\n" + link + "\n\n"
+        f"👥 کاربرانی که با لینک شما به ربات آمده‌اند: {invited}\n\n"
+        "هر کاربری که با این لینک وارد ربات شود به‌عنوان مشتری شما ثبت می‌شود؛ "
+        "خریدها و رسیدهای او در پنل نمایندگی شما نمایش داده می‌شود و می‌توانید "
+        "رسیدهایش را خودتان تأیید کنید.",
+        reply_markup=back_only("seller"))
 
 
 async def _show_seller_receipts(update: Update, tg_id: int, notice: str | None = None):
@@ -1156,6 +1192,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _show_seller_panel(update, tg_id)
     elif data == "seller_receipts":
         await _show_seller_receipts(update, tg_id)
+    elif data == "seller_link":
+        await _show_seller_link(update, context, tg_id)
     elif data.startswith("sellerrec:"):
         _parts = data.split(":")
         await _review_seller_receipt(update, context, int(_parts[1]), _parts[2], tg_id)

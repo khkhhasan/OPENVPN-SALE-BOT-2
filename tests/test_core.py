@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.103")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.104")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.103" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.104" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.103" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.104" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5593,6 +5593,57 @@ check("گزارش مدیر اصلی فروش‌های تأییدشده توسط 
       any(e["kind"] == "نماینده" and e["count"] >= 1 and e["total"] > 0
           for e in _rep103["rep_approved"])
       and _rep103["rep_approved_total"] == sum(e["total"] for e in _rep103["rep_approved"]))
+
+
+print("== لینک دعوت نماینده: دکمه پنل + ساخت رکورد کاربر + انتساب مشتری + ارسال هنگام ساخت (نسخه 1.3.104) ==")
+# ۱) با ساخت نماینده، رکورد کاربر او هم ساخته می‌شود تا لینک دعوتش کار کند
+_s104 = admin_service.create_seller({"telegram_id": 5201, "full_name": "نماینده لینک",
+                                     "commission_rate": 5})
+with SessionLocal() as _db104:
+    _seller_user104 = _db104.query(User).filter_by(telegram_id=5201).first()
+check("با ساخت نماینده، رکورد کاربر او برای انتساب لینک دعوت ساخته می‌شود",
+      _s104.telegram_id == 5201 and _seller_user104 is not None)
+# ۲) کاربر جدیدی که با لینک نماینده (ref=5201) وارد شود، معرفش همان نماینده ثبت می‌شود
+_upd104 = _NS(message=_NS(text="/start ref=5201"),
+              effective_user=_NS(id=6201, first_name="New104", last_name=None, username="new104"))
+_nu104 = _common.get_or_create_user(_upd104)
+check("کاربر واردشده با لینک نماینده به‌عنوان مشتری همان نماینده ثبت می‌شود",
+      _nu104.referrer_id == _seller_user104.id)
+# ۳) دکمه «لینک دعوت من» در پنل نماینده هست و صفحه‌اش لینک + تعداد دعوت‌شده‌ها را نشان می‌دهد
+_upd104p, _q104p = _fake_cb("seller", tg=1001)
+_ctx104p = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd104p, _ctx104p, "seller", 1001))
+_kb104p = _q104p.edit_message_text.call_args.kwargs.get("reply_markup")
+_cbs104p = [b.callback_data for _row in _kb104p.inline_keyboard for b in _row]
+_upd104l, _q104l = _fake_cb("seller_link", tg=1001)
+_ctx104l = _NS(user_data={}, bot=_AMock())
+_ctx104l.bot.get_me = _AMock(return_value=_NS(username="TestBot"))
+_asyncio.run(_usr_h.handle_callback(_upd104l, _ctx104l, "seller_link", 1001))
+_txt104l = str(_q104l.edit_message_text.call_args.args[0])
+check("پنل نماینده دکمه لینک دعوت دارد و صفحه لینک، لینک اختصاصی و تعداد دعوت‌شده‌ها را نشان می‌دهد",
+      "seller_link" in _cbs104p
+      and "https://t.me/TestBot?start=ref=1001" in _txt104l
+      and "به ربات آمده‌اند:" in _txt104l)
+# ۴) غیرنماینده لینک دعوت نماینده نمی‌گیرد
+_upd104x, _q104x = _fake_cb("seller_link", tg=2001)
+_ctx104x = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd104x, _ctx104x, "seller_link", 2001))
+check("کاربر غیرنماینده به لینک دعوت نماینده دسترسی ندارد",
+      "نماینده فروش نیستید" in str(_q104x.edit_message_text.call_args.args[0]))
+# ۵) هنگام ساخت نماینده از پنل مدیریت، لینک برای خود نماینده ارسال و به مدیر هم نشان داده می‌شود
+_upd104c = _NS(message=_NS(text="10", reply_text=_AMock()),
+               effective_user=_NS(id=111), callback_query=None)
+_ctx104c = _NS(user_data={"state": {"kind": "adm_seller_new", "step": 2,
+                                    "buf": {"telegram_id": "5301", "full_name": "نماینده ساخت"}}},
+               bot=_AMock())
+_ctx104c.bot.get_me = _AMock(return_value=_NS(username="TestBot"))
+_asyncio.run(_adm_h.handle_text(_upd104c, _ctx104c, _ctx104c.user_data["state"], "10"))
+_dm104 = [c for c in _ctx104c.bot.send_message.call_args_list
+          if c.kwargs.get("chat_id") == 5301]
+_admin_txt104 = str(_upd104c.message.reply_text.call_args.args[0])
+check("هنگام ساخت نماینده، لینک دعوت برای خودش ارسال و در پاسخ مدیر نمایش داده می‌شود",
+      len(_dm104) == 1 and "start=ref=5301" in str(_dm104[0].kwargs.get("text"))
+      and "start=ref=5301" in _admin_txt104)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

@@ -1303,6 +1303,13 @@ def create_seller(data: dict) -> Seller:
             commission_rate=float(data.get("commission_rate") or 0.0),
             status="active")
         db.add(s)
+        db.flush()
+        # رکورد کاربر نماینده هم ساخته می‌شود تا لینک دعوت او (ref=telegram_id)
+        # از همان ابتدا مشتریانش را درست به او منتسب کند (نسخه 1.3.104)
+        if not db.scalar(select(User.id).where(
+                User.telegram_id == s.telegram_id)):
+            db.add(User(telegram_id=s.telegram_id,
+                        first_name=s.full_name or None))
         db.commit()
         db.refresh(s)
         db.expunge(s)

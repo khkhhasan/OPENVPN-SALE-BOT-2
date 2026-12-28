@@ -3335,8 +3335,31 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         except ValueError as e:
             await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("adm:sellers"))
             return True
-        await update.message.reply_text(f"✅ نماینده «{s.full_name}» ثبت شد.",
-                                        reply_markup=back_only("adm:sellers"))
+        # لینک دعوت اختصاصی نماینده ساخته و برای خودش هم ارسال می‌شود (نسخه 1.3.104)
+        _seller_link = ""
+        try:
+            _me = await context.bot.get_me()
+            _seller_link = f"https://t.me/{_me.username}?start=ref={s.telegram_id}"
+        except Exception:  # noqa: BLE001
+            _seller_link = ""
+        if _seller_link:
+            try:
+                await context.bot.send_message(
+                    chat_id=s.telegram_id,
+                    text="🏪 شما به‌عنوان نماینده فروش در ربات ثبت شدید!\n\n"
+                         f"🔗 لینک دعوت اختصاصی شما:\n{_seller_link}\n\n"
+                         "هر کاربری که با این لینک وارد ربات شود مشتری شما حساب می‌شود و "
+                         "خریدها و رسیدهایش در پنل نمایندگی شما ثبت می‌گردد؛ رسیدهای او را "
+                         "می‌توانید خودتان از پنل نمایندگی تأیید کنید.\n"
+                         "لینک و آمار مشتریانتان هر وقت در پنل نمایندگی، دکمه «🔗 لینک دعوت من» است.",
+                    reply_markup=common.result_keyboard(s.telegram_id, "main"))
+            except Exception:  # noqa: BLE001
+                pass
+        await update.message.reply_text(
+            f"✅ نماینده «{s.full_name}» ثبت شد."
+            + (f"\n🔗 لینک دعوت او:\n{_seller_link}\nلینک برای خود نماینده هم ارسال شد."
+               if _seller_link else ""),
+            reply_markup=back_only("adm:sellers"))
         return True
 
     if kind == "adm_seller_rate":
