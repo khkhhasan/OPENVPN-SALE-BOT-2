@@ -31,8 +31,9 @@ from app.mikrotik import user_manager as um
 from app.mikrotik.client import MikroTikClientError
 from app.config import settings
 from app.security.crypto import decrypt_bytes, encrypt_bytes
-from app.services.admin_service import (ensure_backup_defaults, get_backup_auto_send,
-                                        get_backup_channel_id, get_backup_time)
+from app.services.admin_service import (_is_owner_tg_id, ensure_backup_defaults,
+                                        get_backup_auto_send, get_backup_channel_id,
+                                        get_backup_time)
 
 logger = logging.getLogger(__name__)
 
@@ -326,8 +327,11 @@ async def send_expiry_reminders(bot):
             .where(UserAccount.status == "active",
                    UserAccount.expires_at.isnot(None))
         ).all()
+        # یادآوری تمدید برای مدیر اصلی ارسال نمی‌شود (نسخه 1.3.106)
+        _owner_tgs = {tg for _a, tg in rows if _is_owner_tg_id(db, tg)}
         targets = [(tg, a.username, _aware(a.expires_at)) for a, tg in rows
-                   if now <= _aware(a.expires_at) <= soon]
+                   if tg not in _owner_tgs
+                   and now <= _aware(a.expires_at) <= soon]
     from app.bot.common import (fmt_dt as _fmt_dt_jalali, result_keyboard as _result_keyboard,
                                 track_sent_message as _track_sent)
     for tg, username, expires_at in targets:

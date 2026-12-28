@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.105")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.106")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.105" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.106" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.105" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.106" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5654,6 +5654,33 @@ check("هنگام ساخت نماینده، لینک دعوت برای خودش 
 check("لینک دعوت ارسالی هنگام ساخت نماینده هم داخل <code> است تا با ضربه کپی شود (نسخه 1.3.105)",
       "<code>https://t.me/TestBot?start=ref=5301</code>" in str(_dm104[0].kwargs.get("text"))
       and _dm104[0].kwargs.get("parse_mode") == "HTML")
+
+
+print("== یادآوری تمدید سرویس برای مدیر اصلی ارسال نمی‌شود (نسخه 1.3.106) ==")
+from datetime import datetime as _dt106, timedelta as _td106, timezone as _tz106
+from app.scheduler import jobs as _jobs106
+with SessionLocal() as _db106:
+    _owner106 = _db106.query(User).filter_by(telegram_id=111).first()
+    if not _owner106:
+        _owner106 = User(telegram_id=111, first_name="Owner106")
+        _db106.add(_owner106); _db106.flush()
+    _reg106 = _db106.query(User).filter_by(telegram_id=888106).first()
+    if not _reg106:
+        _reg106 = User(telegram_id=888106, first_name="Reg106")
+        _db106.add(_reg106); _db106.flush()
+    _exp106 = _dt106.now(_tz106.utc) + _td106(days=2)
+    _db106.add(UserAccount(user_id=_owner106.id, username="owneracc106",
+                           password_encrypted="", server_id=server_id,
+                           status="active", expires_at=_exp106))
+    _db106.add(UserAccount(user_id=_reg106.id, username="regacc106",
+                           password_encrypted="", server_id=server_id,
+                           status="active", expires_at=_exp106))
+    _db106.commit()
+_bot106 = _NS(send_message=_AMock(return_value=_NS(message_id=77, chat=_NS(id=999))))
+_asyncio.run(_jobs106.send_expiry_reminders(_bot106))
+_chats106 = [c.kwargs.get("chat_id") for c in _bot106.send_message.call_args_list]
+check("یادآوری تمدید سرویس برای مدیر اصلی نیامد ولی برای کاربر عادی آمد",
+      111 not in _chats106 and 888106 in _chats106)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
