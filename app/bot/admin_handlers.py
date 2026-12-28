@@ -67,6 +67,79 @@ SECTIONS = [
     ("📤 خروجی Excel", "adm:exports", "reports"),
 ]
 
+# فهرست قابل جستجوی دکمه «🔍 جستجوی تنظیمات» پنل اصلی:
+# (عنوان دکمه نتیجه، کلیدواژه‌های جستجو، callback، مجوز لازم برای دیدن نتیجه)
+_SETTINGS_SEARCH_INDEX = [
+    ("📦 محصولات", "محصول فروش قیمت حجم مدت", "adm:products", "products"),
+    ("🖥 سرورها و پورت‌های API", "سرور میکروتیک mikrotik پورت api api-ssl ssl گواهی certificate هاست ip دامنه",
+     "adm:servers", "servers"),
+    ("👥 کاربران", "کاربر مشتری جستجوی کاربر کیف پول", "adm:userssplit", "users"),
+    ("🧾 سفارش‌ها", "سفارش خرید پرداخت", "adm:orders", "orders"),
+    ("🏪 نمایندگان", "نماینده فروشنده پورسانت", "adm:sellers", "sellers"),
+    ("🎟 کدهای تخفیف", "تخفیف کد coupon", "adm:coupons", "coupons"),
+    ("🎫 تیکت‌ها", "تیکت پشتیبانی پیام کاربر", "adm:tickets", "tickets"),
+    ("📘 آموزش‌ها", "آموزش ویدیو tutorial", "adm:tutorials", "tutorials"),
+    ("🔘 دکمه‌های منو", "دکمه منوی اصلی buttons", "adm:buttons", "buttons"),
+    ("📝 متن‌های ربات", "متن پیام خوشامد راهنما texts", "adm:texts", "texts"),
+    ("📣 پیام همگانی", "پیام همگانی اطلاع رسانی broadcast", "adm:broadcast", "broadcast"),
+    ("📊 گزارش‌ها", "گزارش فروش سود reports", "adm:reports", "reports"),
+    ("🖥 مانیتورینگ سرورها", "مانیتورینگ وضعیت آنلاین سرور monitoring", "adm:monitor", "monitoring"),
+    ("⚙️ تنظیمات سیستم", "تنظیمات سیستم settings", "adm:settings", "settings"),
+    ("🧪 اکانت تست رایگان", "تست رایگان اکانت تست", "adm:testcfg", "settings"),
+    ("🔄 آپدیت ربات", "آپدیت بروزرسانی نسخه github", "adm:update", "settings"),
+    ("💾 بکاپ", "بکاپ پشتیبان ساعت بکاپ کانال بکاپ ارسال خودکار backup", "adm:backup", "backup"),
+    ("📤 خروجی Excel", "اکسل excel خروجی دانلود", "adm:exports", "reports"),
+    ("🔧 حالت تعمیرات", "تعمیرات maintenance_mode خاموش روشن", "adm:settoggle:maintenance_mode", "settings"),
+    ("🔄 تمدید خودکار سراسری", "تمدید خودکار auto_renew", "adm:settoggle:auto_renew", "settings"),
+    ("🎁 سیستم معرفی دوستان", "معرفی referral زیرمجموعه", "adm:settoggle:referral_enabled", "settings"),
+    ("💰 پاداش معرف (٪)", "پاداش معرف معرفی درصد کمیسیون referral_reward_percent",
+     "adm:setcard:referral_reward_percent", "settings"),
+    ("🏷 تخفیف خریدار با معرف (٪)", "تخفیف خریدار معرف معرفی درصد referral_discount_percent",
+     "adm:setcard:referral_discount_percent", "settings"),
+    ("💳 شماره کارت", "شماره کارت کارت به کارت card_number", "adm:setcard:card_number", "settings"),
+    ("👤 صاحب حساب", "صاحب حساب کارت card_holder", "adm:setcard:card_holder", "settings"),
+    ("📝 یادداشت پرداخت", "یادداشت رسید پرداخت card_note", "adm:setcard:card_note", "settings"),
+    ("📎 فایل خام کانفیگ پیش‌فرض", "آپلود کانفیگ ovpn پیشفرض فایل خام", "adm:setovpn", "settings"),
+    ("🗑 حذف فایل خام پیش‌فرض", "حذف کانفیگ ovpn پاک کردن", "adm:setovpndel", "settings"),
+    ("📣 لینک کانال اطلاع‌رسانی", "کانال اطلاع رسانی لینک کانال channel_url", "adm:setcard:channel_url", "settings"),
+    ("⏱ مدت اکانت تست (ساعت)", "مدت ساعت تست", "adm:testcfg_hours", "settings"),
+    ("📶 حجم اکانت تست (مگابایت)", "حجم تست مگابایت", "adm:testcfg_volume", "settings"),
+    ("🔢 سقف استفاده هر کاربر از تست", "سقف دفعات تعداد تست", "adm:testcfg_max", "settings"),
+    ("🖥 سرور تست", "سرور اکانت تست", "adm:testcfgsrvpick", "settings"),
+    ("📋 پروفایل تست از سرور", "پروفایل um تست انتخاب", "adm:testcfgprofiles", "settings"),
+    ("✍️ نام پروفایل تست (دستی)", "پروفایل دستی um تست", "adm:testcfgprofmanual", "settings"),
+    ("⏯ فعال/غیرفعال کردن تست رایگان", "روشن خاموش فعال تست", "adm:testcfgtoggle", "settings"),
+    ("⚡ بکاپ سریع و ارسال به کانال", "بکاپ سریع ارسال کانال", "adm:backupnow", "backup"),
+    ("🔁 ارسال خودکار روزانه بکاپ", "ارسال خودکار روزانه بکاپ", "adm:backupauto", "backup"),
+    ("🕒 ساعت بکاپ روزانه", "ساعت زمان بکاپ روزانه", "adm:backuptime", "backup"),
+    ("🔗 تغییر کانال مقصد بکاپ", "کانال مقصد بکاپ تغییر لینک", "adm:backupchannel", "backup"),
+]
+
+
+def _norm_search_text(s) -> str:
+    s = str(s or "").lower()
+    s = (s.replace("ي", "ی").replace("ك", "ک").replace("أ", "ا")
+         .replace("إ", "ا").replace("ة", "ه").replace("\u200c", " "))
+    return " ".join(s.split())
+
+
+def _search_settings(tg_id: int, query: str) -> list:
+    """جستجو در فهرست تنظیمات/بخش‌های پنل؛ فقط نتیجه‌های مجاز برای مدیر برمی‌گردد."""
+    q = _norm_search_text(query)
+    if not q:
+        return []
+    toks = q.split()
+    hits = []
+    for idx, (label, kw, cb, perm) in enumerate(_SETTINGS_SEARCH_INDEX):
+        if not has_perm(tg_id, perm):
+            continue
+        hay = _norm_search_text(f"{label} {kw}")
+        if all(t in hay for t in toks):
+            rank = 0 if q in _norm_search_text(label) else 1
+            hits.append((rank, idx, label, cb))
+    hits.sort()
+    return [(label, cb) for _r, _i, label, cb in hits[:10]]
+
 
 async def _deny(update: Update, tg_id: int, perm: str | None = None) -> bool:
     """True یعنی دسترسی رد شد و پیام خطا نمایش داده شده است."""
@@ -113,7 +186,8 @@ def _admin_home_content(tg_id: int):
             f"⏳ رسیدهای در انتظار: {c['pending_receipts']}\n"
             f"🎫 تیکت‌های باز: {c['open_tickets']}\n"
             f"🤖 نسخه ربات: {APP_VERSION}")
-    items = [(label, cb) for label, cb, perm in SECTIONS if has_perm(tg_id, perm)]
+    items = [("🔍 جستجوی تنظیمات", "adm:setsearch")]
+    items += [(label, cb) for label, cb, perm in SECTIONS if has_perm(tg_id, perm)]
     items.append(("🧾 رسیدهای در انتظار بررسی", "adm_receipts"))
     if has_perm(tg_id, "users"):
         try:
@@ -2548,6 +2622,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         reply_markup=back_only("adm:reports"))
     elif route == "monitor":
         await _show_monitor_admin(update, tg_id)
+    elif route == "setsearch":
+        if await _deny(update, tg_id):
+            return True
+        set_state(context, "adm_set_search")
+        await safe_edit(q, "🔍 جستجوی تنظیمات پنل\n\n"
+                        "کلمه‌ای از نام تنظیم را بفرستید (مثلاً: بکاپ، کارت، معرفی، تست، کانال، "
+                        "تعمیرات، آپدیت، سرور، پیام همگانی) تا دکمه خودش را نشان دهم:",
+                        reply_markup=back_only("admin"))
     elif route == "settings":
         await _show_settings_admin(update, tg_id)
     elif route.startswith("settoggle:"):
@@ -2975,6 +3057,23 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                    f"adm:acc:{a['id']}") for a in unclaimed]
         await update.message.reply_text(f"👥 نتایج جستجو ({len(items)} مورد):",
                                         reply_markup=list_keyboard(items, "adm:users"))
+        return True
+
+    if kind == "adm_set_search":
+        clear_state(context)
+        _results = _search_settings(tg_id, text)
+        if _results:
+            _items = list(_results) + [("🔍 جستجوی دوباره", "adm:setsearch")]
+            await update.message.reply_text(
+                f"🔍 نتایج جستجوی تنظیمات برای «{text.strip()[:60]}» ({len(_results)} مورد):",
+                reply_markup=list_keyboard(_items, "admin", cols=2))
+        else:
+            await update.message.reply_text(
+                f"🔍 نتیجه‌ای برای «{text.strip()[:60]}» در تنظیمات پیدا نشد.\n"
+                "کلمه دیگری امتحان کنید؛ مثلاً: بکاپ، کارت، معرفی، تست، کانال، تعمیرات، "
+                "آپدیت، سرور، گواهی، پیام همگانی.",
+                reply_markup=list_keyboard([("🔍 جستجوی دوباره", "adm:setsearch")],
+                                           "admin", cols=2))
         return True
 
     if kind == "adm_user_wallet1":

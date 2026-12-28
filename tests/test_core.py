@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.92")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.93")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.92" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.93" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.92" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.93" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4984,6 +4984,52 @@ check("با زدن «بازکردن API-SSL» فقط همان پورت با گو
       _seen_open92 == [True] and "پورت API-SSL" in _txt92 and "باز شد" in _txt92
       and "28729" in _txt92 and "vpn-bot-ssl" in _txt92)
 admin_service.delete_server(_srv92.id)
+
+
+print("== دکمه جستجوی تنظیمات در پنل اصلی (نسخه 1.3.93) ==")
+_htxt93, _hkb93 = _adm_h._admin_home_content(111)
+check("پنل مدیریت اصلی دکمه «جستجوی تنظیمات» دارد",
+      "adm:setsearch" in _markup_cbs(_hkb93))
+_ctx93 = _NS(user_data={}, bot=_AMock())
+_upd93, _q93 = _fake_cb("adm:setsearch", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd93, _ctx93, "adm:setsearch", 111))
+_ctx93b = _NS(user_data={}, bot=_AMock())
+_upd93b, _q93b = _fake_cb("adm:setsearch", tg=999999)
+_asyncio.run(_adm_h.handle_callback(_upd93b, _ctx93b, "adm:setsearch", 999999))
+check("زدن جستجوی تنظیمات حالت ورود کلمه را فعال می‌کند و برای غیرمدیر باز نمی‌شود",
+      "جستجوی تنظیمات" in str(_q93.edit_message_text.call_args.args[0])
+      and _ctx93.user_data.get("state", {}).get("kind") == "adm_set_search"
+      and not _ctx93b.user_data.get("state"))
+_cbs_backup93 = {cb for _l, cb in _adm_h._search_settings(111, "بکاپ")}
+_cbs_card93 = {cb for _l, cb in _adm_h._search_settings(111, "کارت")}
+_cbs_test93 = {cb for _l, cb in _adm_h._search_settings(111, "تست")}
+_cbs_chan93 = {cb for _l, cb in _adm_h._search_settings(111, "channel_url")}
+_cbs_ar93 = {cb for _l, cb in _adm_h._search_settings(111, "بكاپ")}
+check("جستجو در تنظیمات فارسی/انگلیسی خانه درست را پیدا می‌کند و برای بی‌مجوز خالی است",
+      "adm:backup" in _cbs_backup93 and "adm:backuptime" in _cbs_backup93
+      and "adm:setcard:card_number" in _cbs_card93
+      and "adm:testcfg_hours" in _cbs_test93
+      and "adm:setcard:channel_url" in _cbs_chan93
+      and "adm:backup" in _cbs_ar93
+      and _adm_h._search_settings(424242, "بکاپ") == [])
+_txt_upd93 = _NS(effective_user=_NS(id=111),
+                message=_NS(text="معرفی", reply_text=_AMock()))
+_ctx93c = _NS(user_data={"state": {"kind": "adm_set_search"}}, bot=_AMock())
+_asyncio.run(_adm_h.handle_text(_txt_upd93, _ctx93c, _ctx93c.user_data["state"], "معرفی"))
+_rkb93 = _txt_upd93.message.reply_text.call_args.kwargs.get("reply_markup")
+check("نتیجه جستجوی متنی به‌صورت دکمه‌های مستقیم تنظیمات برمی‌گردد",
+      "نتایج جستجو" in str(_txt_upd93.message.reply_text.call_args.args[0])
+      and "adm:setcard:referral_reward_percent" in _markup_cbs(_rkb93)
+      and "adm:setcard:referral_discount_percent" in _markup_cbs(_rkb93)
+      and "adm:setsearch" in _markup_cbs(_rkb93))
+_txt_upd93b = _NS(effective_user=_NS(id=111),
+                 message=_NS(text="zzzqqq", reply_text=_AMock()))
+_ctx93d = _NS(user_data={"state": {"kind": "adm_set_search"}}, bot=_AMock())
+_asyncio.run(_adm_h.handle_text(_txt_upd93b, _ctx93d, _ctx93d.user_data["state"], "zzzqqq"))
+_rkb93b = _txt_upd93b.message.reply_text.call_args.kwargs.get("reply_markup")
+check("بی‌نتیجه بودن جستجو پیام کمکی با مثال و دکمه جستجوی دوباره می‌دهد",
+      "پیدا نشد" in str(_txt_upd93b.message.reply_text.call_args.args[0])
+      and "adm:setsearch" in _markup_cbs(_rkb93b))
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
