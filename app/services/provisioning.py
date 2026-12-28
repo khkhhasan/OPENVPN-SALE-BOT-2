@@ -17,8 +17,8 @@ from sqlalchemy import delete, func, select, update
 
 from app.database import SessionLocal
 from app.config import settings
-from app.models import (Admin, IdentityVerificationRequest, Order, Product,
-                        MikroTikServer, User, UserAccount, AuditLog)
+from app.models import (Admin, IdentityVerificationRequest, MikroTikServer,
+                        Order, Product, Seller, User, UserAccount, AuditLog)
 from app.mikrotik import user_manager as um
 from app.mikrotik.client import MikroTikClientError
 from app.security.crypto import encrypt, decrypt
@@ -29,44 +29,84 @@ def _gen_username() -> str:
     return "vpn" + "".join(random.choices(string.ascii_lowercase + string.digits, k=10))
 
 
-def _account_username_base(user) -> str:
-    """پایه یوزرنیم کانفیگ از یوزرنیم تلگرام کاربر (نسخه 1.3.98).
+def _account_username_base(user, max_len: int = 17) -> str:
+    """پایه یوزرنیم کانفیگ از یوزرنیم تلگرام کاربر (نسخه 1.3.98؛ برش با max_len از 1.3.108).
 
     یوزرنیم تلگرام یکتاست؛ همان به‌عنوان پایه استفاده می‌شود. اگر کاربر
-    یوزرنیم تلگرام نداشته باشد، کلمه «id» به‌همراه آیدی تلگرام او پایه
-    قرار می‌گیرد (مثلاً id98103) تا یوزرنیم کانفیگ همچنان یکتا و قابل
-    انتساب باشد.
+    یوزرنیم تلگرام نداشته باشد، کلمه «id» به‌همراه آیدی تلگرام او پایه قرار
+    می‌گیرد (مثلاً id98103). طول پایه به max_len بریده می‌شود تا جا برای
+    بخش _admin و پسوند تصادفی در سقف ۲۷ کاراکتر بماند.
     """
     raw = ((getattr(user, "username", None) or "") if user else "").strip().lstrip("@")
     base = re.sub(r"[^a-zA-Z0-9_]", "", raw).lower()
-    if len(base) > 17:  # جای «_admin» + شماره (تا ۱۰ کاراکتر) تا سقف ۲۷ کاراکتر نگه داشته شود
-        base = base[:17].rstrip("_")
     if not base:
         tg = getattr(user, "telegram_id", None)
         base = f"id{tg}" if tg else "vpnuser"
+    if len(base) > max_len:
+        base = base[:max_len].rstrip("_") or base[:max_len]
     return base
 
+def _responsible_admin_tg(db, user, seller_id=None):
+    """آیدی تلگرام مسئول فروش برای بخش admin یوزرنیم کانفیگ (نسخه 1.3.108).
 
-def gen_account_username(db, user, server_id: int) -> str:
-    """یوزرنیم کانفیگ: پایه + «_admin» + شماره ترتیبی (نسخه 1.3.103).
-
-    پایه، یوزرنیم تلگرام کاربر است؛ اگر کاربر یوزرنیم تلگرام نداشته باشد،
-    «id» + آیدی تلگرام او پایه قرار می‌گیرد (مثلاً id98103_admin2). در پایان
-    یوزرنیم کلمه admin و شماره ترتیبیِ آزاد بعدی روی همان سرور می‌آید
-    (admin1، admin2 و...) تا چند اکانت یک کاربر روی یک سرور یکتا بمانند.
-    هم برای خرید/اکانت اضافی و هم اکانت تست رایگان استفاده می‌شود.
+    اولویت: نماینده فروش سفارش ← نماینده فروشِ معرف کاربر ← مدیر میانیِ معرف
+    کاربر ← مدیر میانی پشتیبان فروش کاربر ← مدیر اصلی.
     """
-    base = _account_username_base(user)
-    n = 1
-    while True:
-        candidate = f"{base}_admin{n}"
-        exists = db.scalar(select(UserAccount.id).where(
-            UserAccount.server_id == server_id,
-            UserAccount.username == candidate))
-        if not exists:
-            return candidate
-        n += 1
+    if seller_id:
+        _s = db.get(Seller, seller_id)
+        if _s and _s.telegram_id:
+            return int(_s.telegram_id)
+    if user is not None:
+        if getattr(user, "referrer_id", None):
+            _ref = db.get(User, user.referrer_id)
+            if _ref and _ref.telegram_id:
+                if db.scalar(select(Seller.id).where(
+                        Seller.telegram_id == _ref.telegram_id)):
+                    return int(_ref.telegram_id)
+                if db.scalar(select(Admin.id).where(
+                        Admin.telegram_id == _ref.telegram_id)):
+                    return int(_ref.telegram_id)
+        if getattr(user, "support_admin_id", None):
+            _a = db.get(Admin, user.support_admin_id)
+            if _a and _a.telegram_id:
+                return int(_a.telegram_id)
+    if settings.super_admin_ids:
+        return int(settings.super_admin_ids[0])
+    _a = db.scalars(select(Admin).where(Admin.is_super.is_(True))).first()
+    return int(_a.telegram_id) if _a and _a.telegram_id else None
 
+
+def _random_username_suffix() -> str:
+    """شش کاراکتر تصادفی حرف+عدد (همیشه حداقل یک حرف و یک عدد)."""
+    _alphabet = string.ascii_lowercase + string.digits
+    while True:
+        _suf = "".join(secrets.choice(_alphabet) for _ in range(6))
+        if any(c.isalpha() for c in _suf) and any(c.isdigit() for c in _suf):
+            return _suf
+
+
+def gen_account_username(db, user, server_id: int, seller_id=None) -> str:
+    """یوزرنیم کانفیگ: پایه + _admin{آیدی تلگرام مسئول فروش} + _ + شش حرف و عدد (نسخه 1.3.108).
+
+    مثال: khkhhasan_admin512345678_a3f9k2 — پایه یوزرنیم تلگرام کاربر است و اگر
+    نباشد «id» + آیدی عددی تلگرام او (مثلاً id98103_admin111_a3f9k2). بخش admin
+    آیدی تلگرام مسئول فروش است (نماینده ← مدیر میانی ← مدیر اصلی) تا از روی نام،
+    فروشنده/مدیر هر اکانت مشخص باشد. سقف طول ۲۷ کاراکتر نگه داشته می‌شود و پایه
+    به‌اندازه جا برای بخش admin و پسوند تصادفی کوتاه می‌گردد. هم برای خرید و
+    اکانت اضافی و هم اکانت تست رایگان استفاده می‌شود؛ تمدید همان یوزرنیم قبلی
+    را حفظ می‌کند (روی اکانت موجود نام جدید ساخته نمی‌شود).
+    """
+    _resp_tg = _responsible_admin_tg(db, user, seller_id)
+    _admin_part = f"_admin{_resp_tg}" if _resp_tg else "_admin"
+    _base = _account_username_base(user, max_len=max(1, 27 - len(_admin_part) - 7))
+    _candidate = f"{_base}{_admin_part}_{_random_username_suffix()}"
+    for _ in range(100):
+        if not db.scalar(select(UserAccount.id).where(
+                UserAccount.server_id == server_id,
+                UserAccount.username == _candidate)):
+            return _candidate
+        _candidate = f"{_base}{_admin_part}_{_random_username_suffix()}"
+    return _candidate
 
 def _gen_password() -> str:
     return "".join(random.choices(string.ascii_letters + string.digits, k=16))
@@ -180,7 +220,8 @@ def provision_order(order_id: int) -> dict:
         if not server:
             raise MikroTikClientError("سرور انتخاب‌شده یافت نشد")
 
-        username = gen_account_username(db, db.get(User, order.user_id), server.id)
+        username = gen_account_username(db, db.get(User, order.user_id), server.id,
+                                    seller_id=order.seller_id)
         password = _gen_password()
         bound = _bound_profile(product)
         try:

@@ -106,7 +106,7 @@ um.create_user = _fake_create  # type: ignore
 
 r1 = provisioning.provision_order(o1.id)
 check("اکانت ساخته شد (یوزرنیم کاربر بدون یوزرنیم تلگرام: پایه شناسه + _ + عدد)",
-      r1["username"].startswith("id1002_admin") and r1["username"].rsplit("_admin", 1)[-1].isdigit()
+      r1["username"].startswith("id1002_admin") and len(r1["username"].rsplit("_", 1)[-1]) == 6 and r1["username"].rsplit("_", 1)[-1].isalnum() and any(c.isalpha() for c in r1["username"].rsplit("_", 1)[-1]) and any(c.isdigit() for c in r1["username"].rsplit("_", 1)[-1])
       and len(r1["username"]) <= 27)
 r2 = provisioning.provision_order(o1.id)
 check("پروویژنینگ تکراری = همان اکانت (بدون فروش مضاعف)",
@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.107")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.108")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.107" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.108" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.107" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.108" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -616,7 +616,7 @@ _r_bound = provisioning.provision_order(_o_bound.id)
 _add_calls = [kw for pth, kw in _bound_state["calls"] if pth == "/user-manager/user-profile/add"]
 _prod_paths = [pth for pth, _ in _bound_state["calls"]]
 check("خرید محصول پروفایل‌دار: یوزر با همان پروفایل ساخته شد (بدون ساخت پروفایل خودکار)",
-      ("_admin" in _r_bound["username"] and _r_bound["username"].rsplit("_admin", 1)[-1].isdigit())
+      ("_admin" in _r_bound["username"] and len(_r_bound["username"].rsplit("_", 1)[-1]) == 6 and _r_bound["username"].rsplit("_", 1)[-1].isalnum() and any(c.isalpha() for c in _r_bound["username"].rsplit("_", 1)[-1]) and any(c.isdigit() for c in _r_bound["username"].rsplit("_", 1)[-1]))
       and any(kw.get("profile") == "VIP30" for kw in _add_calls)
       and "/user-manager/profile/add" not in _prod_paths)
 check("با پروفایل متصل هم shared-users روی یوزر UM ست می‌شود (پیش‌فرض ۳)",
@@ -5406,8 +5406,8 @@ _o98 = orders.create_order(_u98a_id, product_id, "wallet", server_id=server_id,
                            idempotency_key="v198-buy-username")
 _r98 = provisioning.provision_order(_o98.id)
 check("خرید پولی: یوزرنیم کانفیگ از یوزرنیم تلگرام کاربر + آندرلاین + عدد ساخته می‌شود",
-      _r98["username"].startswith("shopuser_98_")
-      and "_admin" in _r98["username"] and _r98["username"].rsplit("_admin", 1)[-1].isdigit()
+      _r98["username"].startswith("shopuser_98_admin111_")
+      and "_admin111_" in _r98["username"] and len(_r98["username"].rsplit("_", 1)[-1]) == 6 and _r98["username"].rsplit("_", 1)[-1].isalnum() and any(c.isalpha() for c in _r98["username"].rsplit("_", 1)[-1]) and any(c.isdigit() for c in _r98["username"].rsplit("_", 1)[-1])
       and len(_r98["username"]) <= 27
       and _created98.get("username") == _r98["username"])
 
@@ -5420,15 +5420,15 @@ with SessionLocal() as db:
     db.commit()
 _r98t = _usr_h._create_test_account_sync(_u98b_id, 98102)
 check("اکانت تست رایگان: یوزرنیم کانفیگ هم از یوزرنیم تلگرام کاربر + عدد ساخته می‌شود",
-      _r98t["username"].startswith("testfan_")
-      and "_admin" in _r98t["username"] and _r98t["username"].rsplit("_admin", 1)[-1].isdigit())
+      _r98t["username"].startswith("testfan_admin111_")
+      and "_admin111_" in _r98t["username"] and len(_r98t["username"].rsplit("_", 1)[-1]) == 6 and _r98t["username"].rsplit("_", 1)[-1].isalnum() and any(c.isalpha() for c in _r98t["username"].rsplit("_", 1)[-1]) and any(c.isdigit() for c in _r98t["username"].rsplit("_", 1)[-1]))
 
 _o98n = orders.create_order(_u98c_id, product_id, "wallet", server_id=server_id,
                             idempotency_key="v198-buy-nousername")
 _r98n = provisioning.provision_order(_o98n.id)
 check("کاربر بدون یوزرنیم تلگرام: پایه یوزرنیم کانفیگ «id» + آیدی تلگرام اوست + پسوند حرف‌عدددار",
-      _r98n["username"].startswith("id98103_")
-      and "_admin" in _r98n["username"] and _r98n["username"].rsplit("_admin", 1)[-1].isdigit())
+      _r98n["username"].startswith("id98103_admin111_")
+      and "_admin111_" in _r98n["username"] and len(_r98n["username"].rsplit("_", 1)[-1]) == 6 and _r98n["username"].rsplit("_", 1)[-1].isalnum() and any(c.isalpha() for c in _r98n["username"].rsplit("_", 1)[-1]) and any(c.isdigit() for c in _r98n["username"].rsplit("_", 1)[-1]))
 
 
 print("== پاک‌شدن سابقه چت مدیران: ردیابی فایل/ویدئو + حذف ورودی فلو + /start مدیر میانی (نسخه 1.3.100) ==")
@@ -5526,15 +5526,18 @@ check("با پاک‌سازی سابقه، پیام ورودی ثبت‌شده �
 _common._TRACKED_MSG_IDS.pop(111, None)
 
 
-print("== نماینده فروش رسید مشتری خودش را تأیید می‌کند + یوزرنیم _adminN ترتیبی + گزارش مدیر اصلی (نسخه 1.3.103) ==")
-# ۱) شماره ترتیبی _adminN: اکانت دوم همان کاربر شماره بعدی می‌گیرد
+print("== نماینده فروش رسید مشتری خودش را تأیید می‌کند + یوزرنیم admin+آیدی‌مسئول‌فروش + گزارش مدیر اصلی (نسخه 1.3.103) ==")
+# ۱) فرمت جدید یوزرنیم: پایه + _admin{آیدی مسئول فروش} + _شش‌حرف‌عدد (نسخه 1.3.108)
 _o103a = orders.create_order(_u98a_id, product_id, "wallet", server_id=server_id,
                              idempotency_key="v1103-second-account")
 _r103a = provisioning.provision_order(_o103a.id)
-_n98 = int(_r98["username"].rsplit("_admin", 1)[-1])
-_n103 = int(_r103a["username"].rsplit("_admin", 1)[-1]) if "_admin" in _r103a["username"] else -1
-check("پسوند یوزرنیم کانفیگ «admin» + شماره ترتیبی است (اکانت دوم = شماره بعدی)",
-      _n98 == 1 and _n103 == 2 and _r103a["username"].startswith("shopuser_98_admin"))
+check("یوزرنیم کانفیگ پایه + _admin{آیدی مسئول فروش} + _شش‌حرف‌عدد است و اکانت دوم پسوند تصادفی متفاوت دارد (نسخه 1.3.108)",
+      _r98["username"].startswith("shopuser_98_admin111_")
+      and _r103a["username"].startswith("shopuser_98_admin111_")
+      and _r103a["username"] != _r98["username"]
+      and len(_r103a["username"].rsplit("_", 1)[-1]) == 6
+      and _r103a["username"].rsplit("_", 1)[-1].isalnum()
+      and len(_r103a["username"]) <= 27)
 # ۲) نماینده رسید مشتری خودش را تأیید می‌کند (محصول تحویل + ثبت تأییدکننده)
 from app.models import Seller as _Seller103
 with SessionLocal() as _db103:
@@ -5731,6 +5734,26 @@ with SessionLocal() as _db107:
 check("check_expiry_job اکانت منقضی را روی سرور غیرفعال و وضعیتش را expired می‌کند",
       (server_id, "expacc107") in _dis107
       and _acc107 is not None and _acc107.status == "expired")
+
+
+print("== فرمت یوزرنیم کانفیگ: آیدی تلگرام مسئول فروش پس از admin (نسخه 1.3.108) ==")
+check("اکانت فروشنده‌فروخته‌شده آیدی تلگرام نماینده را در یوزرنیم کانفیگ دارد",
+      _acc103 is not None and _acc103.username.startswith("id5101_admin1001_")
+      and len(_acc103.username) <= 27
+      and len(_acc103.username.rsplit("_", 1)[-1]) == 6)
+with SessionLocal() as _db108:
+    _u108 = User(telegram_id=888108, first_name="Mid108", support_admin_id=_akbar_id)
+    _db108.add(_u108); _db108.commit(); _u108_id = _u108.id
+_o108 = orders.create_order(_u108_id, product_id, "wallet", server_id=server_id,
+                            idempotency_key="v1108-support-admin")
+_r108 = provisioning.provision_order(_o108.id)
+check("یوزرنیم کانفیگ مشتری مدیر میانی آیدی تلگرام مدیر میانی را پس از admin دارد",
+      _r108["username"].startswith("id888108_admin2001_")
+      and len(_r108["username"]) <= 27
+      and len(_r108["username"].rsplit("_", 1)[-1]) == 6
+      and _r108["username"].rsplit("_", 1)[-1].isalnum()
+      and any(c.isalpha() for c in _r108["username"].rsplit("_", 1)[-1])
+      and any(c.isdigit() for c in _r108["username"].rsplit("_", 1)[-1]))
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
