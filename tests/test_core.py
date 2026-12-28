@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.111")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.112")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.111" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.112" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.111" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.112" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5852,6 +5852,62 @@ check("تخفیف ۲۰٪ خرید اول مشتری مدیر میانی (بدو�
       _snap111.get("referral_discount_amount") == _disc111_amt
       and wallet.get_balance(_b111_id) == _bal111_pre + _disc111_amt
       and "تخفیف معرف شما (20٪)" in _txt111)
+
+
+print("== بخش همه کاربران یکجا با وضعیت فعال/مسدود (نسخه 1.3.112) ==")
+with SessionLocal() as _db112:
+    _u112a = User(telegram_id=8881121, first_name="AllUsersActive112",
+                  username="all112active", status="active")
+    _db112.add(_u112a); _db112.flush()
+    _db112.add(UserAccount(user_id=_u112a.id, username="all112activeacc",
+                           password_encrypted="", server_id=server_id, status="active"))
+    _u112b = User(telegram_id=8881122, first_name="AllUsersBlocked112",
+                  username="all112blocked", status="blocked")
+    _db112.add(_u112b); _db112.flush()
+    _db112.add(UserAccount(user_id=_u112b.id, username="all112blockedacc",
+                           password_encrypted="", server_id=server_id, status="expired"))
+    _db112.commit(); _u112a_id, _u112b_id = _u112a.id, _u112b.id
+_l112_all = admin_service.list_users(1, 50, None, "all")
+_by112 = {u["id"]: u for u in _l112_all["items"]}
+_sm112 = _l112_all.get("summary") or {}
+check("سرویس لیست کاربران: وضعیت و شمار اکانت هر کاربر + خلاصه وضعیت‌ها برمی‌گردد",
+      _by112.get(_u112a_id, {}).get("accounts_active") == 1
+      and _by112.get(_u112a_id, {}).get("status") == "active"
+      and _by112.get(_u112b_id, {}).get("status") == "blocked"
+      and _by112.get(_u112b_id, {}).get("accounts_expired") == 1
+      and _sm112.get("bot_active", 0) >= 1 and _sm112.get("bot_blocked", 0) >= 1
+      and _sm112.get("with_active_account", 0) >= 1)
+_l112_blk = admin_service.list_users(1, 50, None, "blocked")
+_l112_hacc = admin_service.list_users(1, 50, None, "has_active")
+check("فیلترهای وضعیت: مسدود فقط مسدودها و اکانت‌فعال فقط دارای اکانت فعال را می‌آورد",
+      any(u["id"] == _u112b_id for u in _l112_blk["items"])
+      and all(u["status"] == "blocked" for u in _l112_blk["items"])
+      and any(u["id"] == _u112a_id for u in _l112_hacc["items"])
+      and all(u.get("accounts_active") for u in _l112_hacc["items"]))
+_upd112, _q112 = _fake_cb("adm:allusers", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd112, _NS(user_data={}, bot=_AMock()), "adm:allusers", 111))
+_txt112 = str(_q112.edit_message_text.call_args.args[0])
+_kb112 = _q112.edit_message_text.call_args.kwargs.get("reply_markup")
+_labels112 = [b.text for row in _kb112.inline_keyboard for b in row]
+_cbs112 = _markup_cbs(_kb112)
+check("بخش همه کاربران یکجا: کاربران با وضعیت فعال/مسدود و وضعیت اکانت نمایش داده می‌شوند",
+      "همه کاربران یکجا" in _txt112 and "فعال در ربات:" in _txt112
+      and "اکانت فعال" in _txt112
+      and "AllUsersActive112" in _txt112 and "فعال در ربات |" in _txt112
+      and "1 اکانت فعال" in _txt112
+      and "AllUsersBlocked112" in _txt112 and "مسدود در ربات" in _txt112
+      and any("AllUsersActive112" in _l and "فعال" in _l for _l in _labels112)
+      and f"adm:user:{_u112a_id}" in _cbs112
+      and "adm:allusersflt:has_active" in _cbs112
+      and "adm:allusersflt:blocked" in _cbs112)
+_upd112b, _q112b = _fake_cb("adm:allusersflt:blocked", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd112b, _NS(user_data={}, bot=_AMock()), "adm:allusersflt:blocked", 111))
+_txt112b = str(_q112b.edit_message_text.call_args.args[0])
+check("فیلتر مسدود در بخش همه کاربران: کاربر مسدود دیده می‌شود و کاربر فعال نه",
+      "AllUsersBlocked112" in _txt112b and "AllUsersActive112" not in _txt112b
+      and "مسدود در ربات" in _txt112b)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

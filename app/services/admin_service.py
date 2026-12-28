@@ -1092,31 +1092,95 @@ def _account_dict(db, a: UserAccount) -> dict:
 
 
 def list_users(page: int = 1, per_page: int = 10,
-               support_admin_id: Optional[int] = None) -> dict:
+               support_admin_id: Optional[int] = None,
+               account_filter: str = "all") -> dict:
     """فهرست صفحه‌بندی‌شده کاربران برای انتخاب در پنل مدیریت (جدیدترین اول).
 
     با support_admin_id فقط کاربران همان مدیر برگردانده می‌شوند؛ مدیر اصلی
     با None همه کاربران را می‌بیند.
+
+    account_filter (نسخه 1.3.112): all | active | blocked | has_active | no_active
+    یعنی به‌ترتیب همه، فعال/مسدود در ربات، دارای اکانت VPN فعال، بدون اکانت فعال.
+    خروجی علاوه بر آیتم‌ها، شمار اکانت‌های هر کاربر (accounts_*) و خلاصه وضعیت
+    کل محدوده (summary: فعال/مسدود در ربات، دارای/بدون اکانت فعال، اکانت بدون مالک)
+    را هم دارد تا بخش «همه کاربران یکجا» وضعیت هر کاربر را نشان دهد.
     """
     page = max(1, int(page or 1))
-    per_page = max(1, min(50, int(per_page or 10)))
+    per_page = max(1, min(200, int(per_page or 10)))
+    flt = str(account_filter or "all")
+    if flt not in ("all", "active", "blocked", "has_active", "no_active"):
+        flt = "all"
     with SessionLocal() as db:
         _backfill_support_admins(db)
-        _q = select(User)
+
+        def _scoped_q(user_status: Optional[str] = None):
+            _sq = select(User)
+            if support_admin_id is not None:
+                _sq = _sq.where(User.support_admin_id == support_admin_id)
+            if user_status:
+                _sq = _sq.where(User.status == user_status)
+            return _sq
+
+        def _count(q) -> int:
+            return int(db.scalar(select(func.count()).select_from(q.subquery())) or 0)
+
+        total_all = _count(_scoped_q())
+        # شمار اکانت‌های هر کاربر به تفکیک وضعیت (برای وضعیت اکانت VPN هر کاربر)
+        _acc_q = (select(UserAccount.user_id, UserAccount.status,
+                         func.count(UserAccount.id))
+                  .join(User, User.id == UserAccount.user_id)
+                  .group_by(UserAccount.user_id, UserAccount.status))
         if support_admin_id is not None:
-            _q = _q.where(User.support_admin_id == support_admin_id)
-        total = db.scalar(select(func.count()).select_from(_q.subquery())) or 0
+            _acc_q = _acc_q.where(User.support_admin_id == support_admin_id)
+        acc_by_user: dict[int, dict[str, int]] = {}
+        for _uid, _st, _c in db.execute(_acc_q).all():
+            if _uid is not None:
+                acc_by_user.setdefault(int(_uid), {})[str(_st)] = int(_c or 0)
+        active_ids = {uid for uid, m in acc_by_user.items() if m.get("active")}
+        _q = _scoped_q()
+        if flt == "active":
+            _q = _q.where(User.status == "active")
+        elif flt == "blocked":
+            _q = _q.where(User.status == "blocked")
+        elif flt == "has_active":
+            _q = _q.where(User.id.in_(sorted(active_ids) or [-1]))
+        elif flt == "no_active":
+            _scope_ids = [int(i) for i in db.scalars(
+                _scoped_q().with_only_columns(User.id)).all()]
+            _no_ids = [i for i in _scope_ids if i not in active_ids]
+            _q = _q.where(User.id.in_(_no_ids or [-1]))
+        total = _count(_q)
         rows = db.scalars(
             _q.order_by(User.joined_at.desc(), User.id.desc())
             .offset((page - 1) * per_page).limit(per_page)).all()
-        items = [{
-            "id": u.id, "first_name": u.first_name, "last_name": u.last_name,
-            "username": u.username, "telegram_id": u.telegram_id,
-            "status": u.status, "joined_at": u.joined_at,
-            "support_admin_id": u.support_admin_id,
-        } for u in rows]
+        items = []
+        for u in rows:
+            _m = acc_by_user.get(u.id, {})
+            items.append({
+                "id": u.id, "first_name": u.first_name, "last_name": u.last_name,
+                "username": u.username, "telegram_id": u.telegram_id,
+                "status": u.status, "joined_at": u.joined_at,
+                "support_admin_id": u.support_admin_id,
+                "accounts_total": sum(_m.values()),
+                "accounts_active": int(_m.get("active") or 0),
+                "accounts_expired": int(_m.get("expired") or 0),
+                "accounts_suspended": int(_m.get("suspended") or 0),
+                "accounts_disabled": int(_m.get("disabled") or 0),
+                "has_active_account": bool(_m.get("active")),
+            })
+        summary = {
+            "total": total_all,
+            "bot_active": _count(_scoped_q("active")),
+            "bot_blocked": _count(_scoped_q("blocked")),
+            "with_active_account": len(active_ids),
+            "without_active_account": max(total_all - len(active_ids), 0),
+            "unclaimed_accounts": int(db.scalar(
+                select(func.count(UserAccount.id)).where(
+                    UserAccount.user_id.is_(None))) or 0),
+        }
         return {"items": items, "total": total, "page": page,
-                "pages": max(1, (total + per_page - 1) // per_page)}
+                "pages": max(1, (total + per_page - 1) // per_page),
+                "filter": flt, "summary": summary}
 
 
 def get_test_config() -> TestAccountConfig:

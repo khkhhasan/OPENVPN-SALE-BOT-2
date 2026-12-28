@@ -50,6 +50,7 @@ SECTIONS = [
     ("📦 محصولات", "adm:products", "products"),
     ("🖥 سرورها", "adm:servers", "servers"),
     ("👥 کاربران", "adm:userssplit", "users"),
+    ("📋 همه کاربران یکجا", "adm:allusers", "users"),
     ("🧾 سفارش‌ها", "adm:orders", "orders"),
     ("🏪 نمایندگان", "adm:sellers", "sellers"),
     ("🎟 کدهای تخفیف", "adm:coupons", "coupons"),
@@ -74,6 +75,8 @@ _SETTINGS_SEARCH_INDEX = [
     ("🖥 سرورها و پورت‌های API", "سرور میکروتیک mikrotik پورت api api-ssl ssl گواهی certificate هاست ip دامنه",
      "adm:servers", "servers"),
     ("👥 کاربران", "کاربر مشتری جستجوی کاربر کیف پول", "adm:userssplit", "users"),
+    ("📋 همه کاربران یکجا", "همه کاربران یکجا وضعیت فعال مسدود اکانت فعال فهرست کاربران",
+     "adm:allusers", "users"),
     ("🧾 سفارش‌ها", "سفارش خرید پرداخت", "adm:orders", "orders"),
     ("🏪 نمایندگان", "نماینده فروشنده پورسانت", "adm:sellers", "sellers"),
     ("🎟 کدهای تخفیف", "تخفیف کد coupon", "adm:coupons", "coupons"),
@@ -1031,6 +1034,99 @@ async def _show_users_admin(update: Update, tg_id: int, page: int = 1):
     text = (f"{_title} ({data['total']} کاربر — صفحه {data['page']} از {data['pages']}):\n"
             "روی هر کاربر بزنید تا پنل او باز شود و هر کاری لازم بود انجام دهید." + extra)
     await safe_edit(update.callback_query, text, reply_markup=menu(rows, "admin"))
+
+
+async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
+                                flt: str = "all"):
+    """بخش «همه کاربران یکجا» (نسخه 1.3.112): همه کاربران در یک صفحه با خلاصه
+    وضعیت‌ها؛ جلوی نام هر کاربر وضعیتش در ربات (فعال/مسدود) و وضعیت اکانت
+    VPN او (اکانت فعال دارد یا نه) نوشته شده و با فیلترها می‌توان فقط
+    فعال‌ها، مسدودها یا دارای اکانت فعال را دید. روی هر کاربر = پنل او."""
+    if await _deny(update, tg_id, "users"):
+        return
+    _scope = _support_scope_id(tg_id)
+    _flt = str(flt or "all")
+    if _flt not in ("all", "active", "blocked", "has_active", "no_active"):
+        _flt = "all"
+    data = admin_service.list_users(page, 50, _scope, _flt)
+    _sm = data.get("summary") or {}
+    _flt_fa = {"all": "همه کاربران", "active": "🟢 فعال در ربات",
+               "blocked": "⛔ مسدود در ربات", "has_active": "✅ دارای اکانت فعال",
+               "no_active": "⏰ بدون اکانت فعال"}[_flt]
+    _title = ("📋 کاربران من — همه یکجا" if _scope is not None
+              else "📋 همه کاربران یکجا")
+    lines = [
+        f"{_title} ({_sm.get('total', data['total'])} کاربر)",
+        f"🟢 فعال در ربات: {_sm.get('bot_active', 0)} | ⛔ مسدود در ربات: {_sm.get('bot_blocked', 0)}",
+        f"✅ دارای اکانت فعال: {_sm.get('with_active_account', 0)} | ⏰ بدون اکانت فعال: {_sm.get('without_active_account', 0)}",
+    ]
+    if _sm.get("unclaimed_accounts"):
+        lines.append(f"🔑 اکانت بدون مالک (Claim نشده): {_sm['unclaimed_accounts']}")
+    lines += [
+        "",
+        f"نمایش: {_flt_fa} — {data['total']} کاربر"
+        + (f" — صفحه {data['page']} از {data['pages']}" if data["pages"] > 1
+           else " — همه در همین صفحه"),
+        "وضعیت هر کاربر جلوی نامش نوشته شده است؛ روی نامش بزنید تا پنل او باز شود:",
+        "",
+    ]
+    rows = []
+    _text_len = sum(len(_x) + 1 for _x in lines)
+    _shown_in_text = 0
+    for u in data["items"]:
+        _name = (((u["first_name"] or "")
+                  + (f" {u['last_name']}" if u["last_name"] else "")).strip()
+                 or "—")[:36]
+        _uname = f"@{str(u['username'])[:24]}" if u["username"] else "بدون آیدی"
+        _blocked = u["status"] == "blocked"
+        _bot_icon = "⛔" if _blocked else "🟢"
+        _bot_word = "مسدود در ربات" if _blocked else "فعال در ربات"
+        _n_active = int(u.get("accounts_active") or 0)
+        _n_expired = int(u.get("accounts_expired") or 0)
+        if _n_active:
+            _acc_word = f"✅ {_n_active} اکانت فعال"
+            if _n_expired:
+                _acc_word += f" + {_n_expired} منقضی"
+        elif int(u.get("accounts_total") or 0):
+            _acc_word = "⏰ اکانت فعال ندارد"
+        else:
+            _acc_word = "📭 بدون اکانت"
+        _line = (f"{_bot_icon} {_name} ({_uname} #{u['telegram_id']})"
+                 f" — {_bot_word} | {_acc_word}")
+        if _text_len + len(_line) + 1 <= 3600:
+            lines.append(_line)
+            _text_len += len(_line) + 1
+            _shown_in_text += 1
+        rows.append([(f"{_bot_icon} {_name} ({_uname})"
+                      f" — {_bot_word.split()[0]} | {_acc_word}",
+                      f"adm:user:{u['id']}")])
+    if not data["items"]:
+        lines.append("• کاربری برای نمایش نیست.")
+    elif _shown_in_text < len(data["items"]):
+        lines.append(f"… و {len(data['items']) - _shown_in_text} کاربر دیگر هم در دکمه‌های زیر هست.")
+
+    def _flt_label(label: str, key: str) -> str:
+        return f"✅ {label}" if _flt == key else label
+
+    rows.append([
+        (_flt_label("👥 همه", "all"), "adm:allusersflt:all"),
+        (_flt_label("🟢 فعال در ربات", "active"), "adm:allusersflt:active"),
+        (_flt_label("⛔ مسدود", "blocked"), "adm:allusersflt:blocked"),
+    ])
+    rows.append([
+        (_flt_label("✅ اکانت فعال دارند", "has_active"), "adm:allusersflt:has_active"),
+        (_flt_label("⏰ بدون اکانت فعال", "no_active"), "adm:allusersflt:no_active"),
+    ])
+    rows.append([("🔍 جستجوی کاربر", "adm:usersearch")])
+    nav = []
+    if data["page"] > 1:
+        nav.append(("⏮ صفحه قبل", f"adm:alluserspage:{data['page'] - 1}:{_flt}"))
+    if data["page"] < data["pages"]:
+        nav.append(("⏭ صفحه بعد", f"adm:alluserspage:{data['page'] + 1}:{_flt}"))
+    if nav:
+        rows.append(nav)
+    await safe_edit(update.callback_query, "\n".join(lines),
+                    reply_markup=menu(rows, "adm:userssplit"))
 
 
 # ---------------------------------------------------------------------------
@@ -2254,6 +2350,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _show_users_admin(update, tg_id, 1)
     elif route.startswith("userspage:"):
         await _show_users_admin(update, tg_id, int(route.split(":")[1]))
+    elif route == "allusers":
+        await _show_all_users_admin(update, tg_id, 1, "all")
+    elif route.startswith("allusersflt:"):
+        await _show_all_users_admin(update, tg_id, 1, route.split(":", 1)[1])
+    elif route.startswith("alluserspage:"):
+        _au = route.split(":")
+        await _show_all_users_admin(update, tg_id, int(_au[1]),
+                                    _au[2] if len(_au) > 2 else "all")
     elif route == "userssplit":
         await _show_users_split_admin(update, tg_id)
     elif route == "mktusers":
