@@ -1185,7 +1185,12 @@ async def _fetch_all_mkt_items():
 
 
 def _allmkt_filtered(items: list, flt: str) -> list:
-    """فیلتر نمای همه سرورها: all | exp_valid | exp_expired | onlymk | disabled."""
+    """فیلتر نمای همه سرورها: all | exp_valid | exp_expired | disabled | q_<بخشی از یوزر>."""
+    if flt.startswith("q_"):
+        _sq = flt[2:].lower()
+        return ([i for i in items
+                 if _sq in str(i.get("username") or "").lower()]
+                if _sq else list(items))
     if flt == "exp_valid":
         return [i for i in items if i.get("expiry_category") == "valid"]
     if flt == "exp_expired":
@@ -1212,7 +1217,8 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
                         reply_markup=back_only("adm:allusers"))
         return
     _flt = str(flt or "all")
-    if _flt not in ("all", "exp_valid", "exp_expired", "disabled"):
+    if _flt not in ("all", "exp_valid", "exp_expired", "disabled") \
+            and not _flt.startswith("q_"):
         _flt = "all"
     if preloaded is not None:
         # بعد از تاگل: داده تازه‌خوانده‌شده با تغییر محلی همان آیتم (بهینه‌سازی 1.3.119)
@@ -1230,9 +1236,10 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
     _expired_mk = [i for i in all_items if i.get("expiry_category") != "valid"]
     _disabled_mk = [i for i in all_items if i.get("disabled")]
     items = _allmkt_filtered(all_items, _flt)
-    _flt_fa = {"all": "همه کاربران روی سرورها", "exp_valid": "🟢 غیرمنقضی",
-               "exp_expired": "⏰ منقضی",
-               "disabled": "⛔ غیرفعال‌های روی سرور"}[_flt]
+    _flt_fa = (f"🔍 جستجو: «{_flt[2:]}»" if _flt.startswith("q_") else
+               {"all": "همه کاربران روی سرورها", "exp_valid": "🟢 غیرمنقضی",
+                "exp_expired": "⏰ منقضی",
+                "disabled": "⛔ غیرفعال‌های روی سرور"}[_flt])
     # اصلاح 1.3.120: تلگرام حداکثر ۱۰۰ دکمه در هر پیام را قبول دارد؛ با ۵۰ کاربر در صفحه
     # (هرکدام تا ۲ دکمه) + فیلترها و ناوبری، مجموع از ۱۰۰ رد می‌شد و ردیف‌های پایانی
     # (بازگشت/شروع مجدد/پنل مدیریت) در کلاینت بریده و ناپدید می‌شدند. پس مرزبندی صفحه‌ها
@@ -1318,7 +1325,9 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
          "adm:allmktflt:exp_expired"),
     ])
     rows.append([(_mk_label(f"⛔ غیرفعال‌های روی سرور ({len(_disabled_mk)})", "disabled"),
-                  "adm:allmktflt:disabled")])
+                  "adm:allmktflt:disabled"),
+                 ((f"✅ 🔍 «{_flt[2:]}»" if _flt.startswith("q_") else "🔍 جستجو"),
+                  "adm:allmktsearch")])
     rows.append([("📋 فهرست کاربران ربات", "adm:allusers"),
                  ("🛰 لیست تفصیلی هر سرور", "adm:mktusers")])
     if _pages > 1:
@@ -1356,10 +1365,23 @@ async def _show_users_split_admin(update: Update, tg_id: int):
                     reply_markup=menu(rows, "admin"))
 
 
+def _sanitize_search_q(text: str) -> str:
+    """پاک‌سازی عبارت جستجو برای قرارگرفتن در callback (نسخه 1.3.124).
+
+    دونقطه و فاصله حذف می‌شود (تا توکن فیلتر `q_<عبارت>` یک‌تکه بماند و در همه
+    دکمه‌ها — صفحه‌بندی/تاگل/حذف — حفظ شود) و طول به ۱۸ نویسه محدود است.
+    """
+    return str(text or "").strip().replace(":", "").replace(" ", "")[:18]
+
+
 def _mkt_filtered_items(data: dict, flt: str) -> list[dict]:
-    """اعمال فیلتر تفکیک: all = همه کاربران سرور، onlymk = فقط آن‌هایی که در ربات نیستند،
-    disabled = فقط کاربرانی که روی سرور disable هستند (نسخه 1.3.116)."""
+    """فیلتر فهرست یک سرور: all | disabled | q_<بخشی از نام کاربری> (جستجوی قسمتی)."""
     items = data.get("items") or []
+    if flt.startswith("q_"):
+        _sq = flt[2:].lower()
+        return ([i for i in items
+                 if _sq in str(i.get("username") or "").lower()]
+                if _sq else list(items))
     if flt == "onlymk":
         return [i for i in items if not i.get("in_bot")]
     if flt == "disabled":
@@ -1926,7 +1948,7 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
                         "⛔ لیست کاربران میکروتیک فقط برای مدیر اصلی است.",
                         reply_markup=back_only("adm:userssplit"))
         return
-    if flt not in ("all", "disabled"):
+    if flt not in ("all", "disabled") and not flt.startswith("q_"):
         flt = "all"
     if preloaded is not None:
         data = preloaded
@@ -1946,8 +1968,9 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
     page = min(max(1, int(page or 1)), pages)
     start = (page - 1) * per_page
     page_items = items[start:start + per_page]
-    _flt_fa = {"all": "همه کاربران روی سرور",
-               "disabled": "⛔ غیرفعال‌های روی سرور"}[flt]
+    _flt_fa = (f"🔍 جستجو: «{flt[2:]}»" if flt.startswith("q_") else
+               {"all": "همه کاربران روی سرور",
+                "disabled": "⛔ غیرفعال‌های روی سرور"}[flt])
     _n_valid_mk = sum(1 for i in all_items if i.get("expiry_category") == "valid")
     lines = [f"🛰 کاربران میکروتیک — {data.get('server_name') or sid}",
              f"روی سرور: {len(all_items)} کاربر | ⛔ غیرفعال روی سرور: "
@@ -1990,7 +2013,9 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
     rows.append([("✅ همه کاربران" if flt == "all" else "همه کاربران",
                   f"adm:mktlist:{sid}:1:all"),
                  ("✅ غیرفعال‌های سرور" if flt == "disabled" else "⛔ غیرفعال‌های روی سرور",
-                  f"adm:mktlist:{sid}:1:disabled")])
+                  f"adm:mktlist:{sid}:1:disabled"),
+                 ((f"✅ 🔍 «{flt[2:]}»" if flt.startswith("q_") else "🔍 جستجو"),
+                  f"adm:mktsearch:{sid}")])
     rows.append([("📥 Import این سرور به ربات", f"adm:srvimport:{sid}")])
     if pages > 1:
         _nav = []
@@ -3138,6 +3163,31 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _show_users_split_admin(update, tg_id)
     elif route == "mktusers":
         await _show_mikrotik_servers_admin(update, tg_id)
+    elif route.startswith("mktsearch:"):
+        _sid_search = int(route.split(":")[1])
+        if await _deny(update, tg_id, "users"):
+            return True
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ لیست کاربران میکروتیک فقط برای مدیر اصلی است.",
+                            reply_markup=back_only("adm:mktusers"))
+            return True
+        set_state(context, "adm_mkt_search", sid=_sid_search)
+        await safe_edit(q, "🔍 جستجو در کاربران این سرور\n\n"
+                        "بخشی از نام کاربری را ارسال کنید (مثلاً چند حرف از اول یا وسط یوزر)؛ "
+                        "کاربران منطبق نشان داده می‌شوند:",
+                        reply_markup=back_only(f"adm:mktlist:{_sid_search}:1:all"))
+    elif route == "allmktsearch":
+        if await _deny(update, tg_id, "users"):
+            return True
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ لیست کاربران میکروتیک فقط برای مدیر اصلی است.",
+                            reply_markup=back_only("adm:allusers"))
+            return True
+        set_state(context, "adm_allmkt_search")
+        await safe_edit(q, "🔍 جستجو در کاربران همه سرورها\n\n"
+                        "بخشی از نام کاربری را ارسال کنید (مثلاً چند حرف از اول یا وسط یوزر)؛ "
+                        "کاربران منطبق از همه سرورها نشان داده می‌شوند:",
+                        reply_markup=back_only("adm:allusersmkt"))
     elif route.startswith("mktlist:"):
         _mp = route.split(":")
         await _show_mikrotik_users_admin(
@@ -4148,6 +4198,37 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if not kind or not kind.startswith("adm_"):
         return False
     clear = True  # اکثر فلوها یک‌مرحله‌ای‌اند؛ چندمرحله‌ای‌ها خودشان clear می‌کنند
+
+    if kind == "adm_mkt_search":
+        clear_state(context)
+        _sq124 = _sanitize_search_q(text)
+        _sid124 = int(state.get("sid") or 0)
+        if not _sq124:
+            await update.message.reply_text(
+                "⚠️ عبارت جستجو خالی است؛ بخشی از نام کاربری را بفرستید.",
+                reply_markup=back_only(f"adm:mktlist:{_sid124}:1:all"))
+            return True
+        await update.message.reply_text(
+            f"🔍 جستجو: «{_sq124}»\nروی دکمه بزنید تا کاربران این سرور که نام کاربری‌شان این بخش را دارد نشان داده شوند:",
+            reply_markup=menu(
+                [[(f"🔍 مشاهده نتایج «{_sq124}»", f"adm:mktlist:{_sid124}:1:q_{_sq124}")]],
+                f"adm:mktlist:{_sid124}:1:all"))
+        return True
+
+    if kind == "adm_allmkt_search":
+        clear_state(context)
+        _sq124 = _sanitize_search_q(text)
+        if not _sq124:
+            await update.message.reply_text(
+                "⚠️ عبارت جستجو خالی است؛ بخشی از نام کاربری را بفرستید.",
+                reply_markup=back_only("adm:allusersmkt"))
+            return True
+        await update.message.reply_text(
+            f"🔍 جستجو: «{_sq124}»\nروی دکمه بزنید تا کاربران همه سرورها که نام کاربری‌شان این بخش را دارد نشان داده شوند:",
+            reply_markup=menu(
+                [[(f"🔍 مشاهده نتایج «{_sq124}»", f"adm:allmktflt:q_{_sq124}")]],
+                "adm:allusersmkt"))
+        return True
 
     if kind == "adm_search_user":
         clear_state(context)

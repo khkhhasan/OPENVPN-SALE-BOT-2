@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.123")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.124")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.123" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.124" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.123" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.124" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -6600,6 +6600,100 @@ check("تمدید مدیر بدون رمز ذخیره‌شده: رمز تازه 
       and _r123b.get("new_password") == _renew123_calls[1][3]
       and _vals123[1][:4] == (0, 0, 0, "active")
       and _vals123[1][4] == _renew123_calls[1][3])
+
+
+print("== جستجو در فهرست‌های کاربران میکروتیک (نسخه 1.3.124) ==")
+_mkt124_users = [
+    {"source": "user-manager", "username": "Srch124Alice", "disabled": False, "shared_users": 1},
+    {"source": "user-manager", "username": "bob124x", "disabled": False, "shared_users": 1},
+    {"source": "user-manager", "username": "carol125", "disabled": False, "shared_users": 1},
+]
+_orig_fetch124 = _prov_exp.um.fetch_existing_users
+_orig_set124 = _prov_exp.um.set_user_disabled
+_set124_calls = []
+def _set124(_sid, _uname, _dis):
+    _set124_calls.append((_sid, _uname, bool(_dis)))
+    for _it in _mkt124_users:
+        if _it["username"] == _uname:
+            _it["disabled"] = bool(_dis)
+    return True
+_prov_exp.um.fetch_existing_users = lambda _sid: (list(_mkt124_users), [])
+_prov_exp.um.set_user_disabled = _set124
+try:
+    _upd124, _q124 = _fake_cb(f"adm:mktlist:{server_id}:1:all", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd124, _NS(user_data={}, bot=_AMock()),
+        f"adm:mktlist:{server_id}:1:all", 111))
+    _cbs124 = _markup_cbs(_q124.edit_message_text.call_args.kwargs["reply_markup"])
+    check("فهرست میکروتیک یک سرور دکمه جستجو دارد",
+          f"adm:mktsearch:{server_id}" in _cbs124)
+    _ctx124 = _NS(user_data={}, bot=_AMock())
+    _upd124s, _q124s = _fake_cb(f"adm:mktsearch:{server_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd124s, _ctx124, f"adm:mktsearch:{server_id}", 111))
+    _state124_ok = (_ctx124.user_data.get("state") or {}).get("kind") == "adm_mkt_search"
+    _txt124 = _NS(effective_user=_NS(id=111),
+                  message=_NS(text="124", reply_text=_AMock()))
+    _asyncio.run(_adm_h.handle_text(_txt124, _ctx124, _ctx124.user_data["state"], "124"))
+    _btn124_cbs = _markup_cbs(_txt124.message.reply_text.call_args.kwargs["reply_markup"])
+    _upd124r, _q124r = _fake_cb(f"adm:mktlist:{server_id}:1:q_124", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd124r, _NS(user_data={}, bot=_AMock()),
+        f"adm:mktlist:{server_id}:1:q_124", 111))
+    _txt124r = str(_q124r.edit_message_text.call_args.args[0])
+    check("جستجوی قسمتی در فهرست سرور: فقط یوزرهای منطبق (بدون حساسیت به بزرگی حروف) نشان داده می‌شوند",
+          _state124_ok and f"adm:mktlist:{server_id}:1:q_124" in _btn124_cbs
+          and "Srch124Alice" in _txt124r and "bob124x" in _txt124r
+          and "carol125" not in _txt124r and "جستجو: «124»" in _txt124r)
+    _upd124t, _q124t = _fake_cb(f"adm:mktset:{server_id}:1:q_124:0:1", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd124t, _NS(user_data={}, bot=_AMock()),
+        f"adm:mktset:{server_id}:1:q_124:0:1", 111))
+    _txt124t = str(_q124t.edit_message_text.call_args.args[0])
+    check("تاگل از صفحه نتایج جستجو روی کاربر درست اعمال و همان جستجو حفظ می‌شود",
+          _set124_calls == [(server_id, "bob124x", True)]
+          and "bob124x" in _txt124t and "carol125" not in _txt124t)
+finally:
+    _prov_exp.um.fetch_existing_users = _orig_fetch124
+    _prov_exp.um.set_user_disabled = _orig_set124
+
+_orig_lmfa124 = _adm_h.list_mikrotik_users_for_admin
+_items124 = [
+    {"username": "AllSrch124a", "in_bot": True, "bot_account_id": 9101,
+     "disabled": False, "shared_users": 1, "sources": ["user-manager"],
+     "expiry_category": "valid", "um_states": [], "um_profiles": [],
+     "owner_telegram_id": 555},
+    {"username": "other124b", "in_bot": False, "bot_account_id": None,
+     "disabled": False, "shared_users": 1, "sources": ["user-manager"],
+     "expiry_category": "valid", "um_states": [], "um_profiles": [],
+     "owner_telegram_id": None},
+    {"username": "plain128z", "in_bot": False, "bot_account_id": None,
+     "disabled": False, "shared_users": 1, "sources": ["user-manager"],
+     "expiry_category": "valid", "um_states": [], "um_profiles": [],
+     "owner_telegram_id": None},
+]
+_adm_h.list_mikrotik_users_for_admin = lambda _sid: {
+    "items": [dict(x) for x in _items124], "errors": [], "server_name": "Srv124"}
+try:
+    _ctx124b = _NS(user_data={}, bot=_AMock())
+    _upd124b, _q124b = _fake_cb("adm:allmktsearch", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd124b, _ctx124b, "adm:allmktsearch", 111))
+    _state124b_ok = (_ctx124b.user_data.get("state") or {}).get("kind") == "adm_allmkt_search"
+    _txt124b = _NS(effective_user=_NS(id=111),
+                   message=_NS(text="SRCH124", reply_text=_AMock()))
+    _asyncio.run(_adm_h.handle_text(_txt124b, _ctx124b, _ctx124b.user_data["state"], "SRCH124"))
+    _btn124b_cbs = _markup_cbs(_txt124b.message.reply_text.call_args.kwargs["reply_markup"])
+    _upd124br, _q124br = _fake_cb("adm:allmktflt:q_SRCH124", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd124br, _NS(user_data={}, bot=_AMock()), "adm:allmktflt:q_SRCH124", 111))
+    _txt124br = str(_q124br.edit_message_text.call_args.args[0])
+    _cbs124br = _markup_cbs(_q124br.edit_message_text.call_args.kwargs["reply_markup"])
+    check("جستجو در نمای همه سرورها: قسمتی از یوزر با هر بزرگی حروف پیدا می‌شود و دکمه جستجو در فیلترها هست",
+          _state124b_ok and "adm:allmktflt:q_SRCH124" in _btn124b_cbs
+          and "AllSrch124a" in _txt124br and "other124b" not in _txt124br
+          and "plain128z" not in _txt124br and "adm:allmktsearch" in _cbs124br)
+finally:
+    _adm_h.list_mikrotik_users_for_admin = _orig_lmfa124
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
