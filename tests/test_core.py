@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.104")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.105")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.104" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.105" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.104" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.105" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5620,10 +5620,17 @@ _ctx104l = _NS(user_data={}, bot=_AMock())
 _ctx104l.bot.get_me = _AMock(return_value=_NS(username="TestBot"))
 _asyncio.run(_usr_h.handle_callback(_upd104l, _ctx104l, "seller_link", 1001))
 _txt104l = str(_q104l.edit_message_text.call_args.args[0])
+_kb104l = _q104l.edit_message_text.call_args.kwargs.get("reply_markup")
+_copy104 = [getattr(_b.copy_text, "text", None) for _row in _kb104l.inline_keyboard
+            for _b in _row if getattr(_b, "copy_text", None)]
 check("پنل نماینده دکمه لینک دعوت دارد و صفحه لینک، لینک اختصاصی و تعداد دعوت‌شده‌ها را نشان می‌دهد",
       "seller_link" in _cbs104p
       and "https://t.me/TestBot?start=ref=1001" in _txt104l
       and "به ربات آمده‌اند:" in _txt104l)
+check("لینک دعوت نماینده با یک ضربه کپی می‌شود (دکمه copy_text + لینک <code>) (نسخه 1.3.105)",
+      _copy104 == ["https://t.me/TestBot?start=ref=1001"]
+      and "<code>https://t.me/TestBot?start=ref=1001</code>" in _txt104l
+      and _q104l.edit_message_text.call_args.kwargs.get("parse_mode") == "HTML")
 # ۴) غیرنماینده لینک دعوت نماینده نمی‌گیرد
 _upd104x, _q104x = _fake_cb("seller_link", tg=2001)
 _ctx104x = _NS(user_data={}, bot=_AMock())
@@ -5644,6 +5651,9 @@ _admin_txt104 = str(_upd104c.message.reply_text.call_args.args[0])
 check("هنگام ساخت نماینده، لینک دعوت برای خودش ارسال و در پاسخ مدیر نمایش داده می‌شود",
       len(_dm104) == 1 and "start=ref=5301" in str(_dm104[0].kwargs.get("text"))
       and "start=ref=5301" in _admin_txt104)
+check("لینک دعوت ارسالی هنگام ساخت نماینده هم داخل <code> است تا با ضربه کپی شود (نسخه 1.3.105)",
+      "<code>https://t.me/TestBot?start=ref=5301</code>" in str(_dm104[0].kwargs.get("text"))
+      and _dm104[0].kwargs.get("parse_mode") == "HTML")
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

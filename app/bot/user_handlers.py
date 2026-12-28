@@ -800,14 +800,25 @@ async def _show_seller_link(update: Update, context, tg_id: int):
             User.referrer_id == seller_user_id)) or 0
     me = await context.bot.get_me()
     link = f"https://t.me/{me.username}?start=ref={seller.telegram_id}"
+    _rows = []
+    try:
+        from telegram import CopyTextButton
+        _rows.append([InlineKeyboardButton(
+            "📋 کپی لینک دعوت", copy_text=CopyTextButton(text=link))])
+    except Exception:  # noqa: BLE001 — PTB قدیمی بدون copy_text؛ لینک <code> با ضربه کپی می‌شود
+        pass
+    _rows.append([InlineKeyboardButton("🔙 بازگشت", callback_data="seller"),
+                  InlineKeyboardButton("🏠 شروع مجدد", callback_data="main")])
     await safe_edit(
         update.callback_query,
-        "🔗 لینک دعوت اختصاصی شما:\n" + link + "\n\n"
+        "🔗 لینک دعوت اختصاصی شما (برای کپی، روی لینک ضربه بزنید):\n"
+        f"<code>{link}</code>\n\n"
         f"👥 کاربرانی که با لینک شما به ربات آمده‌اند: {invited}\n\n"
         "هر کاربری که با این لینک وارد ربات شود به‌عنوان مشتری شما ثبت می‌شود؛ "
         "خریدها و رسیدهای او در پنل نمایندگی شما نمایش داده می‌شود و می‌توانید "
         "رسیدهایش را خودتان تأیید کنید.",
-        reply_markup=back_only("seller"))
+        reply_markup=InlineKeyboardMarkup(_rows),
+        parse_mode="HTML")
 
 
 async def _show_seller_receipts(update: Update, tg_id: int, notice: str | None = None):

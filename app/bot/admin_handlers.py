@@ -3347,11 +3347,13 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 await context.bot.send_message(
                     chat_id=s.telegram_id,
                     text="🏪 شما به‌عنوان نماینده فروش در ربات ثبت شدید!\n\n"
-                         f"🔗 لینک دعوت اختصاصی شما:\n{_seller_link}\n\n"
+                         "🔗 لینک دعوت اختصاصی شما (برای کپی، روی لینک ضربه بزنید):\n"
+                         f"<code>{_seller_link}</code>\n\n"
                          "هر کاربری که با این لینک وارد ربات شود مشتری شما حساب می‌شود و "
                          "خریدها و رسیدهایش در پنل نمایندگی شما ثبت می‌گردد؛ رسیدهای او را "
                          "می‌توانید خودتان از پنل نمایندگی تأیید کنید.\n"
                          "لینک و آمار مشتریانتان هر وقت در پنل نمایندگی، دکمه «🔗 لینک دعوت من» است.",
+                    parse_mode="HTML",
                     reply_markup=common.result_keyboard(s.telegram_id, "main"))
             except Exception:  # noqa: BLE001
                 pass
