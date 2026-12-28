@@ -33,34 +33,46 @@ def _account_username_base(user) -> str:
     """پایه یوزرنیم کانفیگ از یوزرنیم تلگرام کاربر (نسخه 1.3.98).
 
     یوزرنیم تلگرام یکتاست؛ همان به‌عنوان پایه استفاده می‌شود. اگر کاربر
-    یوزرنیم تلگرام نداشته باشد، شناسه تلگرام او پایه قرار می‌گیرد تا
-    یوزرنیم کانفیگ همچنان یکتا و قابل انتساب باشد.
+    یوزرنیم تلگرام نداشته باشد، کلمه «id» به‌همراه آیدی تلگرام او پایه
+    قرار می‌گیرد (مثلاً id98103) تا یوزرنیم کانفیگ همچنان یکتا و قابل
+    انتساب باشد.
     """
     raw = ((getattr(user, "username", None) or "") if user else "").strip().lstrip("@")
     base = re.sub(r"[^a-zA-Z0-9_]", "", raw).lower()
-    if len(base) > 20:  # جای آندرلاین + عدد (۷ کاراکتر) تا سقف ۲۷ کاراکتر نگه داشته شود
+    if len(base) > 20:  # جای آندرلاین + پسوند (۷ کاراکتر) تا سقف ۲۷ کاراکتر نگه داشته شود
         base = base[:20].rstrip("_")
     if not base:
         tg = getattr(user, "telegram_id", None)
-        base = f"u{tg}" if tg else "vpnuser"
+        base = f"id{tg}" if tg else "vpnuser"
     return base
 
 
-def gen_account_username(db, user, server_id: int) -> str:
-    """یوزرنیم کانفیگ: یوزرنیم تلگرام کاربر + آندرلاین + عدد شش‌رقمی (نسخه 1.3.98).
+def _username_suffix(k: int = 6) -> str:
+    """پسوند تصادفی یوزرنیم کانفیگ: ترکیبی از حرف و عدد (نسخه 1.3.99)."""
+    alphabet = string.ascii_lowercase + string.digits
+    while True:
+        s = "".join(random.choices(alphabet, k=k))
+        if any(c.isalpha() for c in s) and any(c.isdigit() for c in s):
+            return s
 
-    روی همان سرور با رکوردهای قبلی برخورد نمی‌کند (تا ۲۰ بار عدد تازه امتحان
-    می‌شود). هم برای خرید/اکانت اضافی و هم اکانت تست رایگان استفاده می‌شود.
+
+def gen_account_username(db, user, server_id: int) -> str:
+    """یوزرنیم کانفیگ: پایه + آندرلاین + پسوند حرف‌عدددار (نسخه‌های 1.3.98 و 1.3.99).
+
+    پایه، یوزرنیم تلگرام کاربر است؛ اگر کاربر یوزرنیم تلگرام نداشته باشد،
+    «id» + آیدی تلگرام او پایه قرار می‌گیرد. پسوند شش کاراکتری ترکیبی از حرف و عدد
+    است. روی همان سرور با رکوردهای قبلی برخورد نمی‌کند (تا ۲۰ بار پسوند تازه
+    امتحان می‌شود). هم برای خرید/اکانت اضافی و هم اکانت تست رایگان استفاده می‌شود.
     """
     base = _account_username_base(user)
     for _ in range(20):
-        candidate = f"{base}_{random.randint(0, 999999):06d}"
+        candidate = f"{base}_{_username_suffix()}"
         exists = db.scalar(select(UserAccount.id).where(
             UserAccount.server_id == server_id,
             UserAccount.username == candidate))
         if not exists:
             return candidate
-    return f"{base}_{random.randint(0, 999999999):09d}"
+    return f"{base}_{_username_suffix(9)}"
 
 
 def _gen_password() -> str:
