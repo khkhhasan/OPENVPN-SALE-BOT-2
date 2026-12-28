@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.112")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.113")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.112" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.113" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.112" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.113" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5899,8 +5899,9 @@ check("بخش همه کاربران یکجا: کاربران با وضعیت ف�
       and "AllUsersBlocked112" in _txt112 and "مسدود در ربات" in _txt112
       and any("AllUsersActive112" in _l and "فعال" in _l for _l in _labels112)
       and f"adm:user:{_u112a_id}" in _cbs112
-      and "adm:allusersflt:has_active" in _cbs112
-      and "adm:allusersflt:blocked" in _cbs112)
+      and "adm:allusersflt:cat_active" in _cbs112
+      and "adm:allusersflt:cat_inactive" in _cbs112
+      and "adm:allusersflt:cat_blocked" in _cbs112)
 _upd112b, _q112b = _fake_cb("adm:allusersflt:blocked", tg=111)
 _asyncio.run(_adm_h.handle_callback(
     _upd112b, _NS(user_data={}, bot=_AMock()), "adm:allusersflt:blocked", 111))
@@ -5908,6 +5909,52 @@ _txt112b = str(_q112b.edit_message_text.call_args.args[0])
 check("فیلتر مسدود در بخش همه کاربران: کاربر مسدود دیده می‌شود و کاربر فعال نه",
       "AllUsersBlocked112" in _txt112b and "AllUsersActive112" not in _txt112b
       and "مسدود در ربات" in _txt112b)
+
+
+print("== دسته‌بندی کاربران فعال/غیرفعال/مسدود (نسخه 1.3.113) ==")
+with SessionLocal() as _db113:
+    _u113 = User(telegram_id=8881131, first_name="CatInactive113",
+                 username="cat113inactive", status="active")
+    _db113.add(_u113); _db113.flush()
+    _db113.add(UserAccount(user_id=_u113.id, username="cat113acc",
+                           password_encrypted="", server_id=server_id, status="expired"))
+    _db113.commit(); _u113_id = _u113.id
+_l113_act = admin_service.list_users(1, 50, None, "cat_active")
+_ids113_act = {u["id"] for u in _l113_act["items"]}
+_l113_inact = admin_service.list_users(1, 50, None, "cat_inactive")
+_ids113_inact = {u["id"] for u in _l113_inact["items"]}
+_l113_blk2 = admin_service.list_users(1, 50, None, "cat_blocked")
+_ids113_blk = {u["id"] for u in _l113_blk2["items"]}
+_sm113 = (admin_service.list_users(1, 50, None, "all").get("summary") or {})
+check("دسته فعال فقط فعالِ دارای اکانت فعال است و دسته‌ها هم‌پوشانی ندارند",
+      _u112a_id in _ids113_act and _u113_id not in _ids113_act
+      and _u112b_id not in _ids113_act
+      and all(u["status"] == "active" and u.get("accounts_active")
+              for u in _l113_act["items"])
+      and not (_ids113_act & _ids113_inact) and not (_ids113_act & _ids113_blk)
+      and not (_ids113_inact & _ids113_blk))
+check("دسته غیرفعال فقط فعالِ بدون اکانت فعال است و مسدود جداست؛ شمار دسته‌ها در خلاصه هست",
+      _u113_id in _ids113_inact and _u112a_id not in _ids113_inact
+      and _u112b_id in _ids113_blk and _u112b_id not in _ids113_inact
+      and all(u["status"] == "active" and not u.get("accounts_active")
+              for u in _l113_inact["items"])
+      and _sm113.get("cat_active", 0) >= 1 and _sm113.get("cat_inactive", 0) >= 1
+      and _sm113.get("cat_blocked", 0) >= 1)
+_upd113, _q113 = _fake_cb("adm:allusersflt:cat_inactive", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd113, _NS(user_data={}, bot=_AMock()), "adm:allusersflt:cat_inactive", 111))
+_txt113 = str(_q113.edit_message_text.call_args.args[0])
+_kb113 = _q113.edit_message_text.call_args.kwargs.get("reply_markup")
+_labels113 = [b.text for row in _kb113.inline_keyboard for b in row]
+_cbs113 = _markup_cbs(_kb113)
+check("نمای دسته غیرفعال: کاربر غیرفعال دیده می‌شود، فعال و مسدود نه؛ دکمه‌های دسته‌بندی با شمار هست",
+      "CatInactive113" in _txt113 and "AllUsersActive112" not in _txt113
+      and "AllUsersBlocked112" not in _txt113
+      and "کاربران غیرفعال" in _txt113 and "دسته‌بندی:" in _txt113
+      and "کاربران فعال:" in _txt113
+      and any("غیرفعال (" in _l for _l in _labels113)
+      and "adm:allusersflt:cat_active" in _cbs113
+      and "adm:allusersflt:cat_blocked" in _cbs113)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

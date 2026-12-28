@@ -1046,19 +1046,24 @@ async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
         return
     _scope = _support_scope_id(tg_id)
     _flt = str(flt or "all")
-    if _flt not in ("all", "active", "blocked", "has_active", "no_active"):
+    if _flt not in ("all", "active", "blocked", "has_active", "no_active",
+                  "cat_active", "cat_inactive", "cat_blocked"):
         _flt = "all"
     data = admin_service.list_users(page, 50, _scope, _flt)
     _sm = data.get("summary") or {}
     _flt_fa = {"all": "همه کاربران", "active": "🟢 فعال در ربات",
                "blocked": "⛔ مسدود در ربات", "has_active": "✅ دارای اکانت فعال",
-               "no_active": "⏰ بدون اکانت فعال"}[_flt]
+               "no_active": "⏰ بدون اکانت فعال",
+               "cat_active": "🟢 کاربران فعال",
+               "cat_inactive": "🔴 کاربران غیرفعال",
+               "cat_blocked": "⛔ کاربران مسدود"}[_flt]
     _title = ("📋 کاربران من — همه یکجا" if _scope is not None
               else "📋 همه کاربران یکجا")
     lines = [
         f"{_title} ({_sm.get('total', data['total'])} کاربر)",
         f"🟢 فعال در ربات: {_sm.get('bot_active', 0)} | ⛔ مسدود در ربات: {_sm.get('bot_blocked', 0)}",
         f"✅ دارای اکانت فعال: {_sm.get('with_active_account', 0)} | ⏰ بدون اکانت فعال: {_sm.get('without_active_account', 0)}",
+        f"🟢 کاربران فعال: {_sm.get('cat_active', 0)} | 🔴 کاربران غیرفعال: {_sm.get('cat_inactive', 0)} | ⛔ مسدود: {_sm.get('cat_blocked', 0)}",
     ]
     if _sm.get("unclaimed_accounts"):
         lines.append(f"🔑 اکانت بدون مالک (Claim نشده): {_sm['unclaimed_accounts']}")
@@ -1067,6 +1072,7 @@ async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
         f"نمایش: {_flt_fa} — {data['total']} کاربر"
         + (f" — صفحه {data['page']} از {data['pages']}" if data["pages"] > 1
            else " — همه در همین صفحه"),
+        "دسته‌بندی: 🟢 فعال = فعال در ربات و دارای اکانت VPN فعال | 🔴 غیرفعال = فعال در ربات ولی بدون اکانت فعال | ⛔ مسدود = مسدود در ربات",
         "وضعیت هر کاربر جلوی نامش نوشته شده است؛ روی نامش بزنید تا پنل او باز شود:",
         "",
     ]
@@ -1109,13 +1115,13 @@ async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
         return f"✅ {label}" if _flt == key else label
 
     rows.append([
-        (_flt_label("👥 همه", "all"), "adm:allusersflt:all"),
-        (_flt_label("🟢 فعال در ربات", "active"), "adm:allusersflt:active"),
-        (_flt_label("⛔ مسدود", "blocked"), "adm:allusersflt:blocked"),
-    ])
-    rows.append([
-        (_flt_label("✅ اکانت فعال دارند", "has_active"), "adm:allusersflt:has_active"),
-        (_flt_label("⏰ بدون اکانت فعال", "no_active"), "adm:allusersflt:no_active"),
+        (_flt_label(f"👥 همه ({_sm.get('total', 0)})", "all"), "adm:allusersflt:all"),
+        (_flt_label(f"🟢 فعال ({_sm.get('cat_active', 0)})", "cat_active"),
+         "adm:allusersflt:cat_active"),
+        (_flt_label(f"🔴 غیرفعال ({_sm.get('cat_inactive', 0)})", "cat_inactive"),
+         "adm:allusersflt:cat_inactive"),
+        (_flt_label(f"⛔ مسدود ({_sm.get('cat_blocked', 0)})", "cat_blocked"),
+         "adm:allusersflt:cat_blocked"),
     ])
     rows.append([("🔍 جستجوی کاربر", "adm:usersearch")])
     nav = []

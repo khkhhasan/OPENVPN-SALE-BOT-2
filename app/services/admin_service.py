@@ -1101,6 +1101,10 @@ def list_users(page: int = 1, per_page: int = 10,
 
     account_filter (نسخه 1.3.112): all | active | blocked | has_active | no_active
     یعنی به‌ترتیب همه، فعال/مسدود در ربات، دارای اکانت VPN فعال، بدون اکانت فعال.
+    دسته‌بندی نسخه 1.3.113: cat_active | cat_inactive | cat_blocked یعنی
+    کاربران فعال (فعال در ربات و دارای اکانت VPN فعال)، کاربران غیرفعال
+    (فعال در ربات ولی بدون اکانت فعال) و کاربران مسدود در ربات؛ این سه
+    دسته روی هم همه کاربران محدوده را بدون هم‌پوشانی پوشش می‌دهند.
     خروجی علاوه بر آیتم‌ها، شمار اکانت‌های هر کاربر (accounts_*) و خلاصه وضعیت
     کل محدوده (summary: فعال/مسدود در ربات، دارای/بدون اکانت فعال، اکانت بدون مالک)
     را هم دارد تا بخش «همه کاربران یکجا» وضعیت هر کاربر را نشان دهد.
@@ -1108,7 +1112,8 @@ def list_users(page: int = 1, per_page: int = 10,
     page = max(1, int(page or 1))
     per_page = max(1, min(200, int(per_page or 10)))
     flt = str(account_filter or "all")
-    if flt not in ("all", "active", "blocked", "has_active", "no_active"):
+    if flt not in ("all", "active", "blocked", "has_active", "no_active",
+                  "cat_active", "cat_inactive", "cat_blocked"):
         flt = "all"
     with SessionLocal() as db:
         _backfill_support_admins(db)
@@ -1137,10 +1142,24 @@ def list_users(page: int = 1, per_page: int = 10,
             if _uid is not None:
                 acc_by_user.setdefault(int(_uid), {})[str(_st)] = int(_c or 0)
         active_ids = {uid for uid, m in acc_by_user.items() if m.get("active")}
+        _scope_status = {int(i): str(st) for i, st in db.execute(
+            _scoped_q().with_only_columns(User.id, User.status)).all()}
+        _cat_active_ids = {uid for uid in active_ids
+                           if _scope_status.get(uid) == "active"}
+        _cat_inactive_ids = {uid for uid, st in _scope_status.items()
+                             if st == "active" and uid not in active_ids}
         _q = _scoped_q()
         if flt == "active":
             _q = _q.where(User.status == "active")
         elif flt == "blocked":
+            _q = _q.where(User.status == "blocked")
+        elif flt == "cat_active":
+            _q = _q.where(User.status == "active",
+                          User.id.in_(sorted(_cat_active_ids) or [-1]))
+        elif flt == "cat_inactive":
+            _q = _q.where(User.status == "active",
+                          User.id.in_(sorted(_cat_inactive_ids) or [-1]))
+        elif flt == "cat_blocked":
             _q = _q.where(User.status == "blocked")
         elif flt == "has_active":
             _q = _q.where(User.id.in_(sorted(active_ids) or [-1]))
@@ -1172,6 +1191,9 @@ def list_users(page: int = 1, per_page: int = 10,
             "total": total_all,
             "bot_active": _count(_scoped_q("active")),
             "bot_blocked": _count(_scoped_q("blocked")),
+            "cat_active": len(_cat_active_ids),
+            "cat_inactive": len(_cat_inactive_ids),
+            "cat_blocked": _count(_scoped_q("blocked")),
             "with_active_account": len(active_ids),
             "without_active_account": max(total_all - len(active_ids), 0),
             "unclaimed_accounts": int(db.scalar(
