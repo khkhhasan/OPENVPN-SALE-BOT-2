@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.93")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.94")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.93" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.94" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.93" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.94" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -536,11 +536,11 @@ check("تنظیمات سراسری معرف خوانده می‌شود",
       referral_svc.reward_percent() == 10.0 and referral_svc.discount_percent() == 10.0)
 o_ref = orders.create_order(u2_id, product_id, "wallet", server_id=server_id,
                             idempotency_key="v12-refkey")
-check("خریدار دارای معرف تخفیف سراسری گرفت (۳۰۰هزار ← ۲۷۰هزار)", o_ref.amount == 270000)
+check("تخفیف معرف فوری کسر نمی‌شود؛ مبلغ کامل سفارش (۳۰۰هزار) ثبت می‌شود", o_ref.amount == 300000)
 with SessionLocal() as db:
     _comms = {c.type: c.amount for c in db.query(Commission).filter_by(order_id=o_ref.id).all()}
     _snap = db.get(Order, o_ref.id).commission_snapshot or {}
-    check("پاداش معرف ۱۰٪ مبلغ پرداختی ثبت شد (۲۷هزار)", _comms.get("referrer") == 27000)
+    check("پاداش معرف ۱۰٪ مبلغ کامل سفارش ثبت شد (۳۰هزار)", _comms.get("referrer") == 30000)
     check("اسنپ‌شات معرف سراسری ذخیره شد",
           _snap.get("referral_reward_percent") == 10.0 and _snap.get("referral_discount_amount") == 30000)
 o_noref = orders.create_order(u1_id, product_id, "wallet", server_id=server_id,
@@ -5030,6 +5030,160 @@ _rkb93b = _txt_upd93b.message.reply_text.call_args.kwargs.get("reply_markup")
 check("بی‌نتیجه بودن جستجو پیام کمکی با مثال و دکمه جستجوی دوباره می‌دهد",
       "پیدا نشد" in str(_txt_upd93b.message.reply_text.call_args.args[0])
       and "adm:setsearch" in _markup_cbs(_rkb93b))
+
+
+print("== تخفیف/پاداش معرف در کیف پول + کسر اختیاری + کارت مدیر میانی (نسخه 1.3.94) ==")
+from app.bot import common as _common94
+from sqlalchemy import select as _sel94
+from app.models import WalletTransaction as _WT94
+# تنظیمات سراسری معرف (reward=10 و discount=10) از فاز ۴ برقرار است.
+with SessionLocal() as db:
+    _ref94 = User(telegram_id=94101, first_name="معرف۹۴")
+    db.add(_ref94); db.flush()
+    _buy94 = User(telegram_id=94102, first_name="خریدار۹۴", referrer_id=_ref94.id)
+    db.add(_buy94); db.commit()
+    _ref94_id, _buy94_id = _ref94.id, _buy94.id
+_o94 = orders.create_order(_buy94_id, product_id, "wallet", server_id=server_id,
+                           idempotency_key="v194-ref")
+_bal_buy_pre94 = wallet.get_balance(_buy94_id)
+_bal_ref_pre94 = wallet.get_balance(_ref94_id)
+orders.mark_paid(_o94.id)
+with SessionLocal() as db:
+    _has_disc94 = db.scalar(_sel94(_WT94.id).where(
+        _WT94.user_id == _buy94_id, _WT94.type == "credit",
+        _WT94.ref_type == "referral_discount",
+        _WT94.ref_id == _o94.id)) is not None
+check("تخفیف خریدار پس از پرداخت موفق به کیف پول خریدار واریز شد (۱۰٪ مبلغ کامل)",
+      _o94.amount == 300000 and _has_disc94
+      and wallet.get_balance(_buy94_id) == _bal_buy_pre94 + 30000)
+check("پاداش معرف هم در کیف پول معرف ذخیره شد (۱۰٪)",
+      wallet.get_balance(_ref94_id) == _bal_ref_pre94 + 30000)
+orders.mark_paid(_o94.id)
+check("تسویه دوباره، تخفیف خریدار و پاداش معرف را دوباره واریز نمی‌کند",
+      wallet.get_balance(_buy94_id) == _bal_buy_pre94 + 30000
+      and wallet.get_balance(_ref94_id) == _bal_ref_pre94 + 30000)
+
+# کسر اختیاری از کیف پول در پرداخت کارت‌به‌کارت + بازگشت آن هنگام رد رسید
+wallet.credit(_buy94_id, 50000, "gift", note="موجودی تست ۹۴")
+_o94c = orders.create_order(_buy94_id, product_id, "card", server_id=server_id,
+                            idempotency_key="v194-carddeduct")
+_res94 = orders.apply_wallet_deduction(_o94c.id, 50000)
+with SessionLocal() as db:
+    _snap94 = db.get(Order, _o94c.id).commission_snapshot or {}
+_deduct_raised94 = False
+try:
+    orders.apply_wallet_deduction(_o94c.id, 1000)
+except ValueError:
+    _deduct_raised94 = True
+check("کسر اختیاری از کیف پول ثبت و از موجودی کم می‌شود و تکرارش رد می‌شود",
+      _res94["wallet_used_amount"] == 50000 and _res94["card_amount"] == 250000
+      and _snap94.get("wallet_used_amount") == 50000 and _deduct_raised94
+      and wallet.get_balance(_buy94_id) == _bal_buy_pre94 + 30000)
+_refund94 = orders.refund_wallet_deduction(_o94c.id)
+check("با رد رسید، کسر کیف پول بازگردانده می‌شود و بازگشت دوباره تکرار نمی‌شود",
+      _refund94 == 50000
+      and wallet.get_balance(_buy94_id) == _bal_buy_pre94 + 80000
+      and orders.refund_wallet_deduction(_o94c.id) == 0
+      and wallet.get_balance(_buy94_id) == _bal_buy_pre94 + 80000)
+
+# دکمه «کسر موجودی از مبلغ کل» در صفحه تأیید خرید
+_upd94, _q94 = _fake_cb("x", tg=94102)
+_ctx94 = _NS(user_data={"buy_pid": product_id}, bot=_AMock())
+_asyncio.run(_usr_h._show_confirm(_upd94, _ctx94))
+_kb94 = _q94.edit_message_text.call_args.kwargs.get("reply_markup")
+_btn94 = [b for row in _kb94.inline_keyboard for b in row if b.callback_data == "usewallet"]
+check("صفحه تأیید خرید دکمه کسر موجودی از مبلغ کل دارد و موجودی را نشان می‌دهد",
+      len(_btn94) == 1 and "خاموش" in _btn94[0].text
+      and "موجودی کیف پول شما" in str(_q94.edit_message_text.call_args.args[0]))
+_ctx94.user_data["use_wallet_balance"] = True
+_upd94b, _q94b = _fake_cb("x", tg=94102)
+_asyncio.run(_usr_h._show_confirm(_upd94b, _ctx94))
+_kb94b = _q94b.edit_message_text.call_args.kwargs.get("reply_markup")
+_btn94b = [b for row in _kb94b.inline_keyboard for b in row if b.callback_data == "usewallet"]
+check("با روشن‌کردن کسر از کیف پول، مبلغ کسر و باقی‌مانده در صفحه تأیید نمایش داده می‌شود",
+      len(_btn94b) == 1 and "روشن" in _btn94b[0].text
+      and "کسر از کیف پول" in str(_q94b.edit_message_text.call_args.args[0]))
+
+# کارت پرداخت اختصاصی مدیر میانی: پیش‌فرض کارت سراسری مدیر اصلی است
+with SessionLocal() as db:
+    db.add(User(telegram_id=94103, first_name="کاربر۹۴")); db.commit()
+    _nouser94 = db.scalar(_sel94(User.id).where(User.telegram_id == 94103))
+_card_global94 = admin_service.payment_card_for_user(_nouser94)
+_card_akbar_pre94 = admin_service.payment_card_for_user(_buyer_akbar_id)
+check("کاربر بدون پشتیبان و کاربرِ مدیرِ بدون کارت، کارت سراسری مدیر اصلی را می‌بینند",
+      _card_global94["source"] == "global" and _card_global94["number"] == _common94.card_number_value()
+      and _card_akbar_pre94["source"] == "global")
+
+# صفحه «کارت پرداخت من» در پنل مدیر میانی + ثبت شماره کارت از طریق پیام
+_htxt94, _hkb94 = _adm_h._admin_home_content(2001)
+_upd94c, _q94c = _fake_cb("adm:mycard", tg=2001)
+_ctx94c = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd94c, _ctx94c, "adm:mycard", 2001))
+check("پنل مدیریت مدیر میانی دکمه «کارت پرداخت من» و صفحه ثبت کارت دارد",
+      "adm:mycard" in _markup_cbs(_hkb94)
+      and "کارت پرداخت اختصاصی من" in str(_q94c.edit_message_text.call_args.args[0])
+      and "adm:mycardnum" in _markup_cbs(_q94c.edit_message_text.call_args.kwargs["reply_markup"]))
+_upd94d = _NS(effective_user=_NS(id=2001),
+              message=_NS(text="6037 9911 2222 2222", reply_text=_AMock()))
+_ctx94d = _NS(user_data={"state": {"kind": "adm_my_card", "field": "number"}}, bot=_AMock())
+_asyncio.run(_adm_h.handle_text(_upd94d, _ctx94d, _ctx94d.user_data["state"], "6037 9911 2222 2222"))
+_own94 = admin_service.get_own_card(2001) or {}
+admin_service.set_own_card(2001, "holder", "اکبر تست")
+admin_service.set_own_card(2001, "note", "یادداشت اکبر")
+_card_akbar94 = admin_service.payment_card_for_user(_buyer_akbar_id)
+check("شماره کارت مدیر میانی ذخیره و برای کاربرانش همان کارت نمایش داده می‌شود",
+      _own94.get("number") == "6037991122222222"
+      and _card_akbar94["source"] == "admin" and _card_akbar94["admin_telegram_id"] == 2001
+      and _card_akbar94["number"] == "6037991122222222" and _card_akbar94["holder"] == "اکبر تست"
+      and "6037991122222222" in _common94.card_payment_lines(1000, tg_id=4101))
+check("جستجوی «کارت من» برای مدیر میانی (بدون مجوز تنظیمات) هم کارت خودش را پیدا می‌کند",
+      "adm:mycard" in {cb for _l, cb in _adm_h._search_settings(2001, "کارت من")})
+
+# رسیدِ واریز به کارت مدیر میانی فقط توسط خودش (یا مدیر اصلی) بررسی می‌شود
+_o94r = orders.create_order(_buyer_akbar_id, product_id, "card", server_id=server_id,
+                            idempotency_key="v194-recowner")
+with SessionLocal() as db:
+    _rec94 = _PaymentReceipt(order_id=_o94r.id, user_id=_buyer_akbar_id,
+                             photo_file_id="photo94", status="pending")
+    db.add(_rec94); db.flush()
+    _orow94 = db.get(Order, _o94r.id); _orow94.status = "reviewing"; db.commit()
+    _rec94_id = _rec94.id
+_upd94e, _q94e = _fake_cb(f"receipt:{_rec94_id}:a", tg=2002)
+_ctx94e = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd94e, _ctx94e, f"receipt:{_rec94_id}:a", 2002))
+with SessionLocal() as db:
+    _rec94_after = db.get(_PaymentReceipt, _rec94_id)
+check("مدیر میانی دیگر نمی‌تواند رسیدِ واریز به کارت مدیر دیگر را تأیید کند",
+      "کارت مدیر دیگری" in str(_q94e.edit_message_text.call_args.args[0])
+      and _rec94_after.status == "pending")
+_upd94f, _q94f = _fake_cb(f"receipt:{_rec94_id}:r", tg=2001)
+_ctx94f = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd94f, _ctx94f, f"receipt:{_rec94_id}:r", 2001))
+with SessionLocal() as db:
+    _rec94_rej = db.get(_PaymentReceipt, _rec94_id)
+check("صاحب کارت اختصاصی می‌تواند رسید واریزشده به کارت خودش را بررسی (رد) کند",
+      _rec94_rej.status == "rejected")
+
+# حذف کارت مدیر میانی ← بازگشت به کارت مدیر اصلی و بررسی فقط توسط مدیر اصلی
+admin_service.clear_own_card(2001)
+_card_akbar94b = admin_service.payment_card_for_user(_buyer_akbar_id)
+_o94r2 = orders.create_order(_buyer_akbar_id, product_id, "card", server_id=server_id,
+                             idempotency_key="v194-recsuper")
+with SessionLocal() as db:
+    _rec94b = _PaymentReceipt(order_id=_o94r2.id, user_id=_buyer_akbar_id,
+                              photo_file_id="photo94b", status="pending")
+    db.add(_rec94b); db.flush()
+    _orow94b = db.get(Order, _o94r2.id); _orow94b.status = "reviewing"; db.commit()
+    _rec94b_id = _rec94b.id
+_upd94g, _q94g = _fake_cb(f"receipt:{_rec94b_id}:a", tg=2001)
+_ctx94g = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd94g, _ctx94g, f"receipt:{_rec94b_id}:a", 2001))
+with SessionLocal() as db:
+    _rec94b_after = db.get(_PaymentReceipt, _rec94b_id)
+check("پس از حذف کارت اختصاصی، کارت مدیر اصلی نمایش داده می‌شود و فقط مدیر اصلی رسید را تأیید می‌کند",
+      _card_akbar94b["source"] == "global"
+      and "کارت مدیر اصلی" in str(_q94g.edit_message_text.call_args.args[0])
+      and _rec94b_after.status == "pending")
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

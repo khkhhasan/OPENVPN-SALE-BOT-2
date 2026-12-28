@@ -17,7 +17,7 @@ from app.models import Admin, Order, PaymentReceipt, User, WalletTransaction
 from app.version import APP_VERSION
 from app.services import admin_service, updater, wallet as wallet_svc
 from app.services import export as export_svc
-from app.services.orders import archive_old_orders, mark_paid
+from app.services.orders import archive_old_orders, mark_paid, refund_wallet_deduction
 from app.services.provisioning import (
     admin_account_config_result, delete_account_for_admin,
     delete_mikrotik_user_for_admin, generate_claim_code, import_server_users,
@@ -98,6 +98,8 @@ _SETTINGS_SEARCH_INDEX = [
      "adm:setcard:referral_discount_percent", "settings"),
     ("💳 شماره کارت", "شماره کارت کارت به کارت card_number", "adm:setcard:card_number", "settings"),
     ("👤 صاحب حساب", "صاحب حساب کارت card_holder", "adm:setcard:card_holder", "settings"),
+    ("💳 کارت پرداخت من", "کارت من کارت پرداخت اختصاصی مدیر میانی شماره کارت من واریز احراز mycard",
+     "adm:mycard", None),
     ("📝 یادداشت پرداخت", "یادداشت رسید پرداخت card_note", "adm:setcard:card_note", "settings"),
     ("📎 فایل خام کانفیگ پیش‌فرض", "آپلود کانفیگ ovpn پیشفرض فایل خام", "adm:setovpn", "settings"),
     ("🗑 حذف فایل خام پیش‌فرض", "حذف کانفیگ ovpn پاک کردن", "adm:setovpndel", "settings"),
@@ -130,8 +132,12 @@ def _search_settings(tg_id: int, query: str) -> list:
         return []
     toks = q.split()
     hits = []
+    _is_adm = is_admin(tg_id)
     for idx, (label, kw, cb, perm) in enumerate(_SETTINGS_SEARCH_INDEX):
-        if not has_perm(tg_id, perm):
+        if perm is None:
+            if not _is_adm:  # نتیجه‌های بدون مجوز ثابت (مثل «کارت پرداخت من») فقط برای مدیران
+                continue
+        elif not has_perm(tg_id, perm):
             continue
         hay = _norm_search_text(f"{label} {kw}")
         if all(t in hay for t in toks):
@@ -189,6 +195,7 @@ def _admin_home_content(tg_id: int):
     items = [("🔍 جستجوی تنظیمات", "adm:setsearch")]
     items += [(label, cb) for label, cb, perm in SECTIONS if has_perm(tg_id, perm)]
     items.append(("🧾 رسیدهای در انتظار بررسی", "adm_receipts"))
+    items.append(("💳 کارت پرداخت من", "adm:mycard"))
     if has_perm(tg_id, "users"):
         try:
             _scope_home = _support_scope_id(tg_id)
@@ -245,9 +252,19 @@ async def _show_pending_receipts(update: Update, tg_id: int, notice: str | None 
         for r in receipts:
             o = db.get(Order, r.order_id)
             u = db.get(User, r.user_id)
-            # مدیر عادی: رسید کاربران خودش + کاربران بدون پشتیبان (فروش جدیدی که با تأییدش مال او می‌شود)
-            if _scope is not None and u and u.support_admin_id not in (None, _scope):
-                continue
+            # مدیر عادی: رسیدِ واریز به کارت خودش (کاربرانش با کارت اختصاصی او)
+            # + کاربران بدون پشتیبان (فروش جدیدی که با تأییدش مال او می‌شود).
+            # اگر پشتیبان کاربر کارت اختصاصی ندارد، واریز به کارت مدیر اصلی است
+            # و فقط مدیر اصلی آن را بررسی می‌کند (نسخه 1.3.94).
+            if _scope is not None and u:
+                _sa2 = db.get(Admin, u.support_admin_id) if u.support_admin_id else None
+                _owner = _sa2.id if (_sa2 and _sa2.is_active
+                                     and (_sa2.card_number or "").strip()) else None
+                if _owner is not None:
+                    if _owner != _scope:
+                        continue
+                elif u.support_admin_id:
+                    continue
             _sup = ""
             if u and u.support_admin_id:
                 _sa = db.get(Admin, u.support_admin_id)
@@ -269,6 +286,41 @@ async def _show_pending_receipts(update: Update, tg_id: int, notice: str | None 
     await safe_edit(update.callback_query,
                     _prefix + "🧾 رسیدهای در انتظار:\n\n" + "\n".join(lines),
                     reply_markup=menu(rows, "admin"))
+
+
+async def _show_my_card(update: Update, tg_id: int, notice: str | None = None):
+    """صفحه «کارت پرداخت من» (نسخه 1.3.94): هر مدیر کارت اختصاصی خودش را ثبت می‌کند.
+
+    کاربرانِ پشتیبانی‌شده توسط این مدیر، کارت او را می‌بینند و رسیدشان را خودش
+    بررسی می‌کند؛ اگر کارتی ثبت نشده باشد کارت مدیر اصلی نمایش داده می‌شود.
+    """
+    if await _deny(update, tg_id):
+        return
+    card = admin_service.get_own_card(tg_id) or {}
+    lines = ["💳 کارت پرداخت اختصاصی من\n"]
+    if card.get("number"):
+        lines.append(
+            f"💳 شماره کارت: <code>{card['number']}</code>\n"
+            f"👤 صاحب حساب: {card.get('holder') or '—'}\n"
+            f"📝 یادداشت: {card.get('note') or '—'}\n\n"
+            "کاربرانی که پشتیبان فروششان شما هستید، مبلغ را به این کارت واریز "
+            "می‌کنند و رسیدشان توسط شما بررسی می‌شود.")
+        rows = [
+            [("✏️ تغییر شماره کارت", "adm:mycardnum")],
+            [("✏️ تغییر صاحب حساب", "adm:mycardholder")],
+            [("✏️ تغییر یادداشت پرداخت", "adm:mycardnote")],
+            [("🗑 حذف کارت من", "adm:mycarddel")],
+        ]
+    else:
+        lines.append(
+            "کارت اختصاصی شما هنوز ثبت نشده است.\n\n"
+            "کاربرانی که پشتیبان فروششان شما هستید، فعلاً کارت مدیر اصلی را "
+            "می‌بینند و تأیید واریزشان با مدیر اصلی است. برای اینکه واریزها به "
+            "کارت شما انجام شود و خودتان رسیدها را تأیید کنید، شماره کارتتان را ثبت کنید.")
+        rows = [[("➕ ثبت شماره کارت من", "adm:mycardnum")]]
+    text = ((notice + "\n\n") if notice else "") + "\n".join(lines)
+    await safe_edit(update.callback_query, text, reply_markup=menu(rows, "admin"),
+                    parse_mode="HTML")
 
 
 async def _show_identity_requests(update: Update, tg_id: int):
@@ -358,13 +410,24 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
         user = db.get(User, pr.user_id)
         admin_row = db.scalar(common.stmt_admin(tg_id))
         reviewer_id = admin_row.id if admin_row else None
-        # مدیر عادی فقط رسید کاربر خودش (یا کاربر بدون پشتیبان) را بررسی می‌کند؛
-        # با تأیید فروش، کاربر و پشتیبان فروش او در mark_paid ثبت می‌شوند.
+        # مدیر عادی فقط رسیدِ واریز به کارت خودش (پشتیبان فروش کاربر با کارت
+        # اختصاصی ثبت‌شده) یا رسید کاربر بدون پشتیبان را بررسی می‌کند؛ اگر
+        # پشتیبان کارت اختصاصی نداشته باشد واریز به کارت مدیر اصلی است و
+        # فقط مدیر اصلی تأیید می‌کند (نسخه 1.3.94).
         _scope = _support_scope_id(tg_id)
-        if _scope is not None and user.support_admin_id not in (None, _scope):
-            await _show_pending_receipts(
-                update, tg_id, notice="⛔ این کاربر متعلق به پشتیبان فروش دیگری است.")
-            return
+        if _scope is not None:
+            _sa2 = db.get(Admin, user.support_admin_id) if user.support_admin_id else None
+            _owner = _sa2.id if (_sa2 and _sa2.is_active
+                                 and (_sa2.card_number or "").strip()) else None
+            if _owner is not None and _owner != _scope:
+                await _show_pending_receipts(
+                    update, tg_id, notice="⛔ این واریز به کارت مدیر دیگری انجام شده است.")
+                return
+            if _owner is None and user.support_admin_id:
+                await _show_pending_receipts(
+                    update, tg_id,
+                    notice="⛔ این واریز به کارت مدیر اصلی انجام شده است؛ فقط مدیر اصلی می‌تواند آن را تأیید کند.")
+                return
         user_tg, user_id, order_id, amount = (
             user.telegram_id, user.id, order.id, order.amount)
         is_charge = order.product_id is None
@@ -378,6 +441,11 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
             pr.note = "رسید نامعتبر تشخیص داده شد."
             order.status = "rejected"
             db.commit()
+            # بازگشت کسر اختیاری از کیف پول خریدار (اگر در پرداخت کارت‌به‌کارت ثبت شده باشد)
+            try:
+                refund_wallet_deduction(order_id)
+            except Exception:  # noqa: BLE001 — رد رسید نباید به‌خاطر بازگشت کیف پول متوقف شود
+                pass
             try:
                 await context.bot.send_message(
                     chat_id=user_tg,
@@ -2630,6 +2698,27 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         "کلمه‌ای از نام تنظیم را بفرستید (مثلاً: بکاپ، کارت، معرفی، تست، کانال، "
                         "تعمیرات، آپدیت، سرور، پیام همگانی) تا دکمه خودش را نشان دهم:",
                         reply_markup=back_only("admin"))
+    elif route == "mycard":
+        await _show_my_card(update, tg_id)
+    elif route in ("mycardnum", "mycardholder", "mycardnote"):
+        if await _deny(update, tg_id):
+            return True
+        _field = {"mycardnum": "number", "mycardholder": "holder",
+                  "mycardnote": "note"}[route]
+        set_state(context, "adm_my_card", field=_field)
+        _prompt = {
+            "number": "💳 شماره کارت ۱۶ رقمی خود را ارسال کنید (بدون فاصله یا خط تیره هم می‌توانید بفرستید):",
+            "holder": "👤 نام صاحب حساب (نام روی کارت) را ارسال کنید:",
+            "note": "📝 یادداشت پرداخت را ارسال کنید (برای خالی‌کردن «-» بفرستید):",
+        }[_field]
+        await safe_edit(q, _prompt, reply_markup=back_only("adm:mycard"))
+    elif route == "mycarddel":
+        if await _deny(update, tg_id):
+            return True
+        admin_service.clear_own_card(tg_id)
+        await _show_my_card(
+            update, tg_id,
+            notice="🗑 کارت اختصاصی شما حذف شد؛ از حالا کارت مدیر اصلی به کاربران شما نمایش داده می‌شود.")
     elif route == "settings":
         await _show_settings_admin(update, tg_id)
     elif route.startswith("settoggle:"):
@@ -3488,6 +3577,21 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         await update.message.reply_text(f"✅ {_label} ذخیره شد.",
                                         reply_markup=back_only("adm:testcfg"))
+        return True
+
+    if kind == "adm_my_card":
+        clear_state(context)
+        _field = state.get("field", "number")
+        _val = text.strip()
+        try:
+            admin_service.set_own_card(tg_id, _field, "" if _val == "-" else _val)
+        except ValueError as e:
+            await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("adm:mycard"))
+            return True
+        await update.message.reply_text(
+            "✅ کارت پرداخت شما ذخیره شد. کاربرانی که پشتیبان فروششان شما هستید "
+            "از حالا این کارت را می‌بینند و رسیدشان را خودتان بررسی می‌کنید.",
+            reply_markup=back_only("adm:mycard"))
         return True
 
     if kind == "adm_set_card":

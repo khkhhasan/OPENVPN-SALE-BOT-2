@@ -44,6 +44,11 @@ def _ensure_added_columns() -> None:
             "referral_prompted": "BOOLEAN",
             "support_admin_id": "INTEGER",
         },
+        "admins": {
+            "card_number": "VARCHAR(32)",
+            "card_holder": "VARCHAR(160)",
+            "card_note": "VARCHAR(255)",
+        },
         "orders": {
             "support_admin_id": "INTEGER",
         },

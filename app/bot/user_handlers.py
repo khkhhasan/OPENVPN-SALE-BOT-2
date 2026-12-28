@@ -10,12 +10,14 @@ from telegram.ext import ContextTypes
 from app.config import settings
 from app.database import SessionLocal
 from app.models import (
-    Commission, MikroTikServer, Order, Product, ServerLocation, TestAccountConfig,
+    Commission, Coupon, MikroTikServer, Order, Product, ServerLocation, TestAccountConfig,
     User, UserAccount, Admin,
 )
 from app.services import wallet as wallet_svc
 from app.services import admin_service
-from app.services.orders import create_order, create_wallet_charge_order, mark_paid
+from app.services.orders import (
+    apply_wallet_deduction, create_order, create_wallet_charge_order, mark_paid,
+)
 from app.services.provisioning import (
     account_config_result, add_extra_account, create_identity_request,
     delete_extra_account, get_pending_identity_request, provision_order,
@@ -163,23 +165,42 @@ async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     pid = context.user_data.get("buy_pid")
     coupon = context.user_data.get("coupon_code")
     lines = "💳 روش پرداخت را انتخاب کنید:"
+    _uid, _est_due = None, 0
     with SessionLocal() as db:
         p = db.get(Product, pid) if pid else None
         if p:
+            _est_due = int(p.price)
             lines = (f"📦 {p.name}\n💰 مبلغ: {rial(p.price)}\n"
                      f"⏱ مدت: {p.duration_days} روز | حجم: {fmt_bytes(p.volume_bytes)}\n")
             if coupon:
                 lines += f"🎟 کد تخفیف {coupon} در پرداخت نهایی اعمال می‌شود.\n"
+                _cp = db.scalar(select(Coupon).where(Coupon.code == str(coupon).strip().upper()))
+                if _cp and _cp.active:
+                    _cd = int(_est_due * _cp.percent / 100) if _cp.percent else int(_cp.fixed or 0)
+                    _est_due -= min(_cd, _est_due)
             _u = db.scalar(stmt_user(update.callback_query.from_user.id))
+            _uid = _u.id if _u else None
             _dp = referral_svc.discount_percent() if (_u and _u.referrer_id) else 0.0
             if _dp:
-                lines += (f"🎁 تخفیف معرف شما ({_dp:g}٪): "
-                          f"{rial(int(p.price * _dp / 100))} — در پرداخت نهایی اعمال می‌شود.\n")
+                lines += (f"🎁 تخفیف معرف شما ({_dp:g}٪) پس از پرداخت موفق به کیف پول‌تان "
+                          "واریز می‌شود و در خرید بعدی می‌توانید آن را از مبلغ کل کم کنید.\n")
             lines += "\n💳 روش پرداخت را انتخاب کنید:"
-    kb = menu([
-        [("💳 پرداخت از کیف پول", "pay_wallet"), ("🏦 کارت به کارت", "pay_card")],
-        [("🎟 وارد کردن کد تخفیف", "coupon")],
-    ], "main")
+    # کسر اختیاری موجودی کیف پول از مبلغ کل (نسخه 1.3.94) — پیش‌فرض خاموش است.
+    _balance = wallet_svc.get_balance(_uid) if _uid else 0
+    _use_wallet = bool(context.user_data.get("use_wallet_balance"))
+    if _balance > 0:
+        lines += f"\n💳 موجودی کیف پول شما: {rial(_balance)}"
+        if _use_wallet:
+            _deduct = min(_balance, _est_due)
+            lines += (f"\n✅ کسر از کیف پول: {rial(_deduct)} — باقی‌مانده "
+                      f"({rial(max(_est_due - _deduct, 0))}) با روش پرداختی انتخابی پرداخت می‌شود.")
+    _rows = [[("💳 پرداخت از کیف پول", "pay_wallet"), ("🏦 کارت به کارت", "pay_card")]]
+    if _balance > 0:
+        _rows.append([(
+            f"{'✅' if _use_wallet else '⭕'} کسر موجودی از مبلغ کل: "
+            f"{'روشن' if _use_wallet else 'خاموش'}", "usewallet")])
+    _rows.append([("🎟 وارد کردن کد تخفیف", "coupon")])
+    kb = menu(_rows, "main")
     await safe_edit(update.callback_query, lines, reply_markup=kb)
 
 
@@ -212,6 +233,7 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
             account_id, sid = acc.id, acc.server_id
 
     coupon_code = context.user_data.get("coupon_code")
+    use_wallet = bool(context.user_data.get("use_wallet_balance"))
     fingerprint = f"{mode}:{account_id or sid}:{tg_id}"
     try:
         order = create_order(user_id, product.id, method, fingerprint=fingerprint,
@@ -221,17 +243,53 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("main"))
         return
     order_id, order_amount = order.id, order.amount
+    _ref_credit = int((order.commission_snapshot or {}).get("referral_discount_amount") or 0)
 
     if order.status == "paid":
+        context.user_data.pop("use_wallet_balance", None)
         await safe_edit(q, "✅ این سفارش قبلاً پرداخت و فعال شده است.",
                         reply_markup=back_only("main"))
         return
 
+    # کسر اختیاری از موجودی کیف پول (نسخه 1.3.94): فقط اگر کاربر در صفحه تأیید روشن کرده باشد.
+    wallet_used = 0
+    if use_wallet and order_amount > 0:
+        wallet_used = min(wallet_svc.get_balance(user_id), order_amount)
+
     if method == "card":
-        context.user_data.pop("coupon_code", None)
-        await safe_edit(q, card_payment_lines(order_amount) + f"\n\nشماره سفارش: {order_id}",
-                        reply_markup=common.card_copy_keyboard("main", tg_id),
-                        parse_mode="HTML")
+        if 0 < wallet_used < order_amount:
+            try:
+                apply_wallet_deduction(order_id, wallet_used)
+            except ValueError as e:
+                await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("main"))
+                return
+            context.user_data.pop("coupon_code", None)
+            context.user_data.pop("use_wallet_balance", None)
+            await safe_edit(
+                q, card_payment_lines(order_amount - wallet_used, tg_id)
+                + f"\n\n💳 مبلغ {rial(wallet_used)} از کیف پول شما کسر شد و باقی‌مانده را "
+                  f"کارت‌به‌کارت پرداخت کنید.\nشماره سفارش: {order_id}\n"
+                  "پس از تأیید رسید، سفارش فعال می‌شود؛ در صورت رد رسید، مبلغ کیف پول بازگردانده می‌شود.",
+                reply_markup=common.card_copy_keyboard("main", tg_id),
+                parse_mode="HTML")
+            return
+        if wallet_used >= order_amount and order_amount > 0:
+            method = "wallet"  # تمام مبلغ با کسر از کیف پول پوشش داده شد
+        else:
+            context.user_data.pop("coupon_code", None)
+            context.user_data.pop("use_wallet_balance", None)
+            await safe_edit(q, card_payment_lines(order_amount, tg_id)
+                            + f"\n\nشماره سفارش: {order_id}",
+                            reply_markup=common.card_copy_keyboard("main", tg_id),
+                            parse_mode="HTML")
+            return
+
+    if use_wallet and wallet_used < order_amount:
+        await safe_edit(
+            q, "💳 موجودی کیف پول برای پرداخت کامل کافی نیست.\n"
+               "برای پرداخت باقی‌مانده، «🏦 کارت به کارت» را انتخاب کنید تا موجودی از "
+               "مبلغ کل کسر و مابقی با کارت پرداخت شود.",
+            reply_markup=back_only("main"))
         return
 
     if wallet_svc.get_balance(user_id) < order_amount:
@@ -257,20 +315,23 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         reply_markup=back_only("wallet"))
         return
     context.user_data.pop("coupon_code", None)
+    context.user_data.pop("use_wallet_balance", None)
     mark_paid(order_id)
 
+    _credit_note = (f"\n🎁 تخفیف معرف ({rial(_ref_credit)}) به کیف پول شما واریز شد و در "
+                    "خرید بعدی قابل کسر است." if _ref_credit > 0 else "")
     expiry = fmt_dt(result["expires_at"])
     if common.credentials_locked(result):
         # تمدید اکانت ایمپورت‌شده (قبل از تمدید دوم): کانفیگ/رمز تحویل نمی‌شود، فقط تمدید انجام شده است.
         await safe_edit(q, f"✅ تمدید انجام شد!\n👤 {result['username']}\n"
                            f"سرور: {result['server_name']}\nانقضا: {expiry}\n"
                            "🔒 کانفیگ و رمز عبور پس از تمدید دوم تحویل داده می‌شود؛ "
-                           "فعلاً فقط امکان تمدید فعال است.",
+                           "فعلاً فقط امکان تمدید فعال است." + _credit_note,
                         reply_markup=back_only("main"))
         await common.deliver_account(context.bot, tg_id, result, with_credentials=False)
         return
     await safe_edit(q, ACCOUNT_READY.format(username=result["username"],
-                                            server=result["server_name"], expiry=expiry),
+                                            server=result["server_name"], expiry=expiry) + _credit_note,
                     reply_markup=back_only("main"))
     await common.deliver_account(context.bot, tg_id, result)
 
@@ -720,6 +781,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         context.user_data["mode"] = "buy"
         context.user_data.pop("renew_acc_id", None)
+        context.user_data.pop("use_wallet_balance", None)
         await _show_products(update)
     elif data.startswith("buy:"):
         if _maint_blocked(update, tg_id):
@@ -737,6 +799,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     elif data == "coupon":
         set_state(context, "coupon_code")
         await safe_edit(q, "🎟 کد تخفیف را ارسال کنید:", reply_markup=back_only("main"))
+    elif data == "usewallet":
+        context.user_data["use_wallet_balance"] = not bool(
+            context.user_data.get("use_wallet_balance"))
+        await _show_confirm(update, context)
     elif data in ("pay_wallet", "pay_card"):
         await _finalize_purchase(
             update, context, method="wallet" if data == "pay_wallet" else "card")
@@ -773,7 +839,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         except Exception:  # noqa: BLE001 — ممکن است main قبلاً پاسخ داده باشد
             pass
         await context.bot.send_message(
-            chat_id=tg_id, text=common.card_copy_text(), parse_mode="HTML",
+            chat_id=tg_id, text=common.card_copy_text(tg_id), parse_mode="HTML",
             reply_markup=result_keyboard(tg_id, "main"))
     elif data == "accounts":
         await _show_accounts(update, tg_id)
@@ -983,7 +1049,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         order = create_wallet_charge_order(uid, amount)
         await update.message.reply_text(
-            card_payment_lines(amount) + f"\n\nشماره سفارش: {order.id}\n"
+            card_payment_lines(amount, tg_id) + f"\n\nشماره سفارش: {order.id}\n"
             "پس از تأیید مدیر، کیف پول شارژ می‌شود.",
             reply_markup=common.card_copy_keyboard("wallet", tg_id), parse_mode="HTML")
         return True

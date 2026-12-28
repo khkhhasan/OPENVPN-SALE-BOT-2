@@ -139,6 +139,12 @@ class Admin(Base):
     is_super: Mapped[bool] = mapped_column(Boolean, default=False)
     permissions: Mapped[list] = mapped_column(JSON, default=list)  # لیست دسترسی‌ها
     scope_server_id: Mapped[Optional[int]] = mapped_column(ForeignKey("mikrotik_servers.id"))
+    # کارت پرداخت اختصاصی مدیر میانی (نسخه 1.3.94): اگر ثبت شده باشد، کاربرانِ
+    # پشتیبانی‌شده توسط این مدیر به کارت او واریز می‌کنند و رسیدشان را خودش
+    # بررسی می‌کند؛ در غیر این صورت کارت سراسری مدیر اصلی نمایش داده می‌شود.
+    card_number: Mapped[Optional[str]] = mapped_column(String(32))
+    card_holder: Mapped[Optional[str]] = mapped_column(String(160))
+    card_note: Mapped[Optional[str]] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 

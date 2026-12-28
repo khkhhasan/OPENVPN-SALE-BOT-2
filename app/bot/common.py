@@ -408,23 +408,51 @@ def card_number_value() -> str:
     return get_setting_value("card_number", settings.card_number) or ""
 
 
-def card_payment_lines(amount: int) -> str:
+def resolve_payment_card(tg_id: Optional[int] = None) -> dict:
+    """کارت پرداخت قابل نمایش برای کاربر (نسخه 1.3.94).
+
+    اگر پشتیبان فروش کاربر کارت اختصاصی ثبت کرده باشد همان کارت برمی‌گردد؛
+    در غیر این صورت کارت سراسری مدیر اصلی (تنظیمات یا .env). بدون tg_id یا
+    در صورت خطا، کارت سراسری برگردانده می‌شود (سازگار با رفتار قبلی).
+    """
+    if tg_id is not None:
+        try:
+            from app.services import admin_service as _asvc
+            uid = user_id_by_tg(tg_id)
+            if uid:
+                card = _asvc.payment_card_for_user(uid)
+                if card and card.get("number"):
+                    return card
+        except Exception:  # noqa: BLE001 — نمایش کارت سراسری امن‌ترین جایگزین است
+            pass
+    return {
+        "number": card_number_value(),
+        "holder": get_setting_value("card_holder", settings.card_holder) or "",
+        "note": get_setting_value("card_note", settings.card_note) or "",
+        "source": "global",
+        "admin_id": None,
+        "admin_telegram_id": None,
+    }
+
+
+def card_payment_lines(amount: int, tg_id: Optional[int] = None) -> str:
     """متن راهنمای کارت‌به‌کارت (HTML)؛ شماره کارت داخل <code> است تا با یک ضربه کپی شود."""
-    number = _html.escape(card_number_value())
-    holder = _html.escape(get_setting_value("card_holder", settings.card_holder) or "")
-    note = _html.escape(get_setting_value("card_note", settings.card_note) or "")
+    card = resolve_payment_card(tg_id)
+    number = _html.escape(card.get("number") or "")
+    holder = _html.escape(card.get("holder") or "")
+    note = _html.escape(card.get("note") or "")
     return (f"🏦 مبلغ {amount:,} ریال را به کارت زیر واریز و سپس تصویر رسید را ارسال کنید:\n\n"
             f"💳 شماره کارت (برای کپی، روی شماره ضربه بزنید):\n<code>{number}</code>\n"
             f"👤 صاحب حساب: {holder}\n{note}")
 
 
-def card_copy_text() -> str:
+def card_copy_text(tg_id: Optional[int] = None) -> str:
     """پیام کوتاه شماره کارت قابل کپی (برای دکمه fallback در نسخه‌های قدیمی PTB)."""
     return (f"📋 شماره کارت (برای کپی، روی شماره ضربه بزنید):\n"
-            f"<code>{_html.escape(card_number_value())}</code>")
+            f"<code>{_html.escape(resolve_payment_card(tg_id).get('number') or '')}</code>")
 
 
-def card_copy_button() -> InlineKeyboardButton:
+def card_copy_button(number: Optional[str] = None) -> InlineKeyboardButton:
     """دکمه کپی شماره کارت.
 
     اگر نسخه نصب‌شده python-telegram-bot از copy_text پشتیبانی کند، با زدن دکمه
@@ -434,14 +462,14 @@ def card_copy_button() -> InlineKeyboardButton:
     try:
         from telegram import CopyTextButton
         return InlineKeyboardButton("📋 کپی شماره کارت",
-                                    copy_text=CopyTextButton(text=card_number_value()))
+                                    copy_text=CopyTextButton(text=number or card_number_value()))
     except Exception:  # noqa: BLE001 — نسخه قدیمی PTB بدون copy_text
         return InlineKeyboardButton("📋 کپی شماره کارت", callback_data="copycard")
 
 
 def card_copy_keyboard(back: str = "main", tg_id: Optional[int] = None) -> InlineKeyboardMarkup:
     """کیبورد پیام پرداخت کارت‌به‌کارت: دکمه کپی شماره کارت + ناوبری برگشت/شروع مجدد."""
-    rows = [[card_copy_button()],
+    rows = [[card_copy_button(resolve_payment_card(tg_id).get("number"))],
             [InlineKeyboardButton("🔙 بازگشت", callback_data=back),
              InlineKeyboardButton("🏠 شروع مجدد", callback_data="main")]]
     if tg_id is not None and is_admin(tg_id) and back != "admin":

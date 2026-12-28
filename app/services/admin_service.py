@@ -171,6 +171,108 @@ def get_support_contact(user_id: int) -> Optional[dict]:
         return _admin_contact(db, db.get(Admin, admin_id)) if admin_id else None
 
 
+# ---------------------------------------------------------------------------
+# کارت پرداخت اختصاصی مدیر میانی (نسخه 1.3.94)
+#
+# هر مدیر می‌تواند شماره کارت خودش را ثبت کند؛ از آن پس کاربرانی که پشتیبان
+# فروششان اوست، هنگام کارت‌به‌کارت کارت او را می‌بینند و رسیدشان توسط خود او
+# بررسی می‌شود. اگر کارت اختصاصی ثبت نشده باشد، کارت سراسری مدیر اصلی
+# (تنظیمات card_number/card_holder/card_note یا .env) نمایش داده می‌شود.
+# ---------------------------------------------------------------------------
+def _normalize_card_number(raw) -> str:
+    return re.sub(r"\D", "", str(raw or ""))
+
+
+def _global_card(db) -> dict:
+    def _g(key, fallback):
+        v = db.scalar(select(SystemSetting.value).where(SystemSetting.key == key))
+        return ((v if v is not None else fallback) or "").strip()
+
+    return {
+        "number": _g("card_number", settings.card_number),
+        "holder": _g("card_holder", settings.card_holder),
+        "note": _g("card_note", settings.card_note),
+        "source": "global",
+        "admin_id": None,
+        "admin_telegram_id": None,
+        "support_admin_id": None,
+    }
+
+
+def payment_card_for_user(user_id: int) -> dict:
+    """کارت قابل نمایش برای پرداخت کاربر: کارت پشتیبان فروش او در صورت ثبت، وگرنه کارت سراسری."""
+    with SessionLocal() as db:
+        result = _global_card(db)
+        user = db.get(User, user_id) if user_id else None
+        if not user:
+            return result
+        support_id = _resolve_support_admin_id(db, user)
+        db.commit()
+        result["support_admin_id"] = support_id
+        if support_id:
+            admin = db.get(Admin, support_id)
+            number = _normalize_card_number(getattr(admin, "card_number", None)) if admin else ""
+            if admin and admin.is_active and number:
+                result.update({
+                    "number": number,
+                    "holder": (admin.card_holder or "").strip() or admin.full_name or result["holder"],
+                    "note": (admin.card_note or "").strip() or result["note"],
+                    "source": "admin",
+                    "admin_id": admin.id,
+                    "admin_telegram_id": admin.telegram_id,
+                })
+        return result
+
+
+def get_own_card(tg_id: int) -> Optional[dict]:
+    """کارت اختصاصی خود مدیر (برای صفحه «کارت پرداخت من») یا None اگر مدیر نباشد."""
+    with SessionLocal() as db:
+        admin = _admin_by_tg(db, tg_id)
+        if not admin:
+            return None
+        return {
+            "admin_id": admin.id,
+            "number": _normalize_card_number(getattr(admin, "card_number", None)),
+            "holder": (getattr(admin, "card_holder", None) or "").strip(),
+            "note": (getattr(admin, "card_note", None) or "").strip(),
+            "full_name": admin.full_name or "",
+        }
+
+
+def set_own_card(tg_id: int, field: str, value: str) -> dict:
+    """ثبت/ویرایش یک فیلد کارت اختصاصی مدیر (number|holder|note)."""
+    if field not in ("number", "holder", "note"):
+        raise ValueError("فیلد کارت نامعتبر است")
+    value = str(value or "").strip()
+    if field == "number":
+        number = _normalize_card_number(value)
+        if len(number) != 16:
+            raise ValueError("شماره کارت باید دقیقاً ۱۶ رقم باشد؛ بدون فاصله یا خط تیره ارسال کنید.")
+        value = number
+    elif field == "holder" and not value:
+        raise ValueError("نام صاحب حساب را ارسال کنید (برای حذف کارت از دکمه حذف استفاده کنید).")
+    with SessionLocal() as db:
+        admin = _admin_by_tg(db, tg_id)
+        if not admin:
+            raise ValueError("رکورد مدیر یافت نشد")
+        setattr(admin, f"card_{field}", value or None)
+        db.commit()
+    return get_own_card(tg_id) or {}
+
+
+def clear_own_card(tg_id: int) -> bool:
+    """حذف کارت اختصاصی مدیر؛ پس از آن کارت مدیر اصلی به کاربرانش نمایش داده می‌شود."""
+    with SessionLocal() as db:
+        admin = _admin_by_tg(db, tg_id)
+        if not admin:
+            return False
+        admin.card_number = None
+        admin.card_holder = None
+        admin.card_note = None
+        db.commit()
+        return True
+
+
 def owner_admin_tg_ids() -> list[int]:
     """آیدی تلگرام مدیر/مدیران اصلی (گیرندگان نهایی تیکت‌های ارجاع‌شده)."""
     from app.config import settings as _settings

@@ -160,12 +160,17 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         order.status = "reviewing"
         db.commit()
         order_id, user_id = order.id, user.id
-    # اگر کاربر پشتیبان فروش دارد، رسید فقط برای او و مدیر اصلی می‌رود؛
-    # کاربر بدون پشتیبان برای همه مدیران (فروش جدید) اعلان می‌شود.
+    # اعلان بر اساس صاحب کارت پرداخت (نسخه 1.3.94): اگر پشتیبان فروش کارت
+    # اختصاصی دارد، رسید برای او و مدیر اصلی می‌رود؛ اگر ندارد، واریز به کارت
+    # مدیر اصلی انجام شده و اعلان فقط برای مدیر اصلی است. کاربر بدون
+    # پشتیبان برای همه مدیران (فروش جدید) اعلان می‌شود.
     _support = admin_service.get_support_contact(user_id)
     _owners = admin_service.owner_admin_tg_ids()
-    if _support:
-        admin_ids = [_support["telegram_id"], *_owners]
+    _pay_card = admin_service.payment_card_for_user(user_id)
+    if _support and _pay_card.get("source") == "admin" and _pay_card.get("admin_telegram_id"):
+        admin_ids = [int(_pay_card["admin_telegram_id"]), *_owners]
+    elif _support:
+        admin_ids = [*_owners]
     else:
         with SessionLocal() as db:
             admin_ids = [*_owners, *db.scalars(select(Admin.telegram_id).where(

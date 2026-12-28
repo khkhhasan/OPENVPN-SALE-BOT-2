@@ -75,13 +75,13 @@ def create_order(
         # تعیین فروشنده (اولویت: پارامتر صریح، سپس معرف)
         referrer_id = db.scalar(select(User.referrer_id).where(User.id == user_id))
 
-        # تخفیف معرف (سراسری از تنظیمات ربات — از نسخه 1.2)
+        # تخفیف معرف خریدار (سراسری — نسخه 1.3.94): از مبلغ همین خرید کم نمی‌شود؛
+        # پس از پرداخت موفق، معادل آن به کیف پول خریدار واریز می‌گردد تا در خرید
+        # بعدی (به اختیار خودش) از مبلغ کل کسر شود. مبلغ اینجا فقط برای اسنپ‌شات است.
         from app.services import referral as referral_svc
         ref_discount_pct = referral_svc.discount_percent() if referrer_id else 0.0
         ref_discount = int(amount * ref_discount_pct / 100) if ref_discount_pct else 0
         ref_discount = min(ref_discount, amount)
-        amount -= ref_discount
-        discount += ref_discount
         if seller_id is None and referrer_id:
             seller = db.scalar(select(Seller).where(
                 Seller.telegram_id == db.scalar(
@@ -259,6 +259,24 @@ def settle_commissions(order_id: int) -> None:
     """
     from app.services.wallet import credit as wallet_credit
 
+    # تخفیف معرف خریدار (نسخه 1.3.94): پس از پرداخت موفق به کیف پول خود خریدار
+    # واریز می‌شود (قابل کسر در خرید بعدی) — یک‌بار و Idempotent.
+    with SessionLocal() as db:
+        _ord = db.get(Order, order_id)
+        _snap0 = (_ord.commission_snapshot or {}) if _ord else {}
+        _buyer_id = _ord.user_id if _ord else None
+        _buyer_discount = int(_snap0.get("referral_discount_amount") or 0)
+    if _buyer_id and _buyer_discount > 0:
+        with SessionLocal() as db:
+            _already_disc = db.scalar(select(WalletTransaction.id).where(
+                WalletTransaction.user_id == _buyer_id,
+                WalletTransaction.type == "credit",
+                WalletTransaction.ref_type == "referral_discount",
+                WalletTransaction.ref_id == order_id))
+        if not _already_disc:
+            wallet_credit(_buyer_id, _buyer_discount, "referral_discount", order_id,
+                          note="تخفیف معرف — واریز به کیف پول برای خرید بعدی")
+
     with SessionLocal() as db:
         pending = db.scalars(select(Commission).where(
             Commission.order_id == order_id, Commission.status == "pending")).all()
@@ -293,6 +311,70 @@ def settle_commissions(order_id: int) -> None:
                 detail={"commission_id": cid, "user_id": uid,
                         "seller_id": sid, "amount": amount}))
         db.commit()
+
+
+def apply_wallet_deduction(order_id: int, amount: int) -> dict:
+    """کسر اختیاری مبلغی از کیف پول خریدار برای سفارش کارت‌به‌کارت (نسخه 1.3.94).
+
+    مبلغ از کیف پول برداشت و روی اسنپ‌شات سفارش ثبت می‌شود تا باقی‌مانده با کارت
+    پرداخت شود؛ در صورت رد رسید، مبلغ با refund_wallet_deduction بازگردانده می‌شود.
+    """
+    from app.services.wallet import debit as wallet_debit
+    from app.services.wallet import get_balance as _wallet_balance
+
+    amount = int(amount or 0)
+    if amount <= 0:
+        raise ValueError("مبلغ کسر از کیف پول نامعتبر است")
+    with SessionLocal() as db:
+        order = db.get(Order, order_id)
+        if not order:
+            raise ValueError("سفارش یافت نشد")
+        snap = dict(order.commission_snapshot or {})
+        if int(snap.get("wallet_used_amount") or 0) > 0:
+            raise ValueError("کسر از کیف پول برای این سفارش قبلاً ثبت شده است")
+        if amount > int(order.amount):
+            raise ValueError("مبلغ کسر از کیف پول از مبلغ سفارش بیشتر است")
+        user_id, order_amount = order.user_id, int(order.amount)
+    if _wallet_balance(user_id) < amount:
+        raise ValueError("موجودی کیف پول ناکافی است")
+    wallet_debit(user_id, amount, "order", order_id,
+                 note="کسر اختیاری از کیف پول در خرید (پرداخت باقی‌مانده با کارت)")
+    with SessionLocal() as db:
+        order = db.get(Order, order_id)
+        snap = dict(order.commission_snapshot or {})
+        snap["wallet_used_amount"] = amount
+        order.commission_snapshot = snap
+        db.add(AuditLog(
+            actor_type="user", actor_id=user_id, action="order_wallet_deduction",
+            entity="order", entity_id=order_id, detail={"amount": amount}))
+        db.commit()
+    return {"wallet_used_amount": amount, "card_amount": order_amount - amount}
+
+
+def refund_wallet_deduction(order_id: int) -> int:
+    """بازگرداندن مبلغ کسرشده از کیف پول در صورت رد رسید (Idempotent)؛ مبلغ برگشتی را برمی‌گرداند."""
+    from app.services.wallet import credit as wallet_credit
+
+    with SessionLocal() as db:
+        order = db.get(Order, order_id)
+        if not order:
+            return 0
+        snap = order.commission_snapshot or {}
+        amount = int(snap.get("wallet_used_amount") or 0)
+        user_id = order.user_id
+    if amount <= 0:
+        return 0
+    with SessionLocal() as db:
+        already = db.scalar(select(WalletTransaction.id).where(
+            WalletTransaction.user_id == user_id,
+            WalletTransaction.type == "credit",
+            WalletTransaction.ref_type == "refund",
+            WalletTransaction.ref_id == order_id))
+    if already:
+        return 0
+    wallet_credit(user_id, amount, "refund", order_id,
+                  note="بازگشت کسر از کیف پول (رسید پرداخت تأیید نشد)")
+    return amount
 
 
 def archive_old_orders(days_old: int = 90) -> int:
