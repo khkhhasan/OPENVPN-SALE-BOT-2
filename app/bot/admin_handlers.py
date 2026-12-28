@@ -13,8 +13,8 @@ from telegram.ext import ContextTypes
 
 from app.config import settings
 from app.database import SessionLocal, engine
-from app.models import (Admin, Order, PaymentReceipt, User, UserAccount,
-                        WalletTransaction)
+from app.models import (Admin, BotButton, Order, PaymentReceipt, User,
+                        UserAccount, WalletTransaction)
 from app.version import APP_VERSION
 from app.services import admin_service, updater, wallet as wallet_svc
 # export (openpyxl) تنبل import می‌شود تا استارت ربات سبک بماند (نسخه 1.3.107)
@@ -47,6 +47,28 @@ from app.bot.keyboards import back_only as _kb_back_only, list_keyboard, menu, r
 def back_only(back: str):
     """کیبورد صفحات مدیریت: بازگشت + شروع مجدد + پنل مدیریت (بیننده مدیر است)."""
     return result_nav(back, is_admin=True)
+
+
+def _cur_line(label: str, value, mask: bool = False, limit: int = 400) -> str:
+    """خط «مقدار فعلی» برای پیام‌های ویرایش (نسخه 1.3.125).
+
+    تا مدیر قبل از تغییر، مقدار ثبت‌شده فعلی را ببیند و اگر نادرست بود اصلاحش کند.
+    برای رمز/توکن به‌جای مقدار، ماسک نشان داده می‌شود.
+    """
+    if mask:
+        return f"{label} فعلی: {'••• (ثبت شده است)' if value else 'ثبت نشده است'}\n"
+    _v = "" if value is None else str(value)
+    if not _v:
+        return f"{label} فعلی: ثبت نشده است\n"
+    if len(_v) > limit:
+        _v = _v[:limit] + "…"
+    return f"{label} فعلی: {_v}\n"
+
+
+def _button_values(bid: int):
+    with SessionLocal() as db:
+        b = db.get(BotButton, int(bid))
+        return (b.label, b.sort) if b else (None, None)
 
 SECTIONS = [
     ("📦 محصولات", "adm:products", "products"),
@@ -2734,7 +2756,19 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if await _deny(update, tg_id, "products"):
             return True
         set_state(context, "adm_prod_edit", pid=int(pid), field=field)
-        await safe_edit(q, f"✏️ مقدار جدید «{PROD_FIELD_FA.get(field, field)}» را ارسال کنید:",
+        _p_cur125 = admin_service.get_product(int(pid))
+        _p_label125 = PROD_FIELD_FA.get(field, field)
+        _p_val125 = None
+        if _p_cur125:
+            _p_val125 = {
+                "name": _p_cur125.name, "price": rial(_p_cur125.price),
+                "duration_days": _p_cur125.duration_days,
+                "volume_gb": fmt_bytes(_p_cur125.volume_bytes),
+                "um_profile_name": _p_cur125.um_profile_name or "— (ساخت خودکار ربات)",
+                "description": _p_cur125.description, "sort": _p_cur125.sort,
+            }.get(field)
+        _p_line125 = _cur_line(_p_label125, _p_val125) if _p_cur125 else ""
+        await safe_edit(q, _p_line125 + f"✏️ مقدار جدید «{_p_label125}» را ارسال کنید:",
                         reply_markup=back_only(f"adm:prod:{pid}"))
     elif route.startswith("prodtoggle:"):
         pid = int(route.split(":")[1])
@@ -2929,7 +2963,17 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=kb)
             return True
         set_state(context, "adm_srv_edit", sid=int(sid), field=field)
-        await safe_edit(q, f"✏️ مقدار جدید «{SRV_FIELD_FA.get(field, field)}» را ارسال کنید:",
+        _s_cur125 = admin_service.get_server(int(sid))
+        _s_label125 = SRV_FIELD_FA.get(field, field)
+        _s_line125 = ""
+        if _s_cur125:
+            if field == "password":
+                _s_line125 = _cur_line(_s_label125, getattr(_s_cur125, "password_encrypted", None), mask=True)
+            elif field == "use_ssl":
+                _s_line125 = _cur_line(_s_label125, "روشن (API-SSL)" if _s_cur125.use_ssl else "خاموش (API معمولی)")
+            else:
+                _s_line125 = _cur_line(_s_label125, getattr(_s_cur125, field, None))
+        await safe_edit(q, _s_line125 + f"✏️ مقدار جدید «{_s_label125}» را ارسال کنید:",
                         reply_markup=back_only(f"adm:srv:{sid}"))
     elif route.startswith("srvtoggle:"):
         sid = int(route.split(":")[1])
@@ -3325,7 +3369,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=back_only("adm:users"))
             return True
         set_state(context, "adm_user_wallet1", user_id=_uid)
-        await safe_edit(q, "💰 موجودی جدید کیف پول (ریال) را ارسال کنید:",
+        await safe_edit(q, _cur_line("موجودی کیف پول", rial(wallet_svc.get_balance(_uid)))
+                        + "💰 موجودی جدید کیف پول (ریال) را ارسال کنید:",
                         reply_markup=back_only("admin"))
     elif route.startswith("usersend:"):
         if await _deny(update, tg_id, "users"):
@@ -3349,7 +3394,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=back_only("adm:users"))
             return True
         set_state(context, "adm_acc_concurrent", acc_id=acc_id)
-        await safe_edit(q, "🔗 تعداد اتصال همزمان مجاز این اکانت را ارسال کنید (۱ تا ۲۰):",
+        _c_cur125 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+        _c_line125 = (_cur_line("تعداد اتصال همزمان", _c_cur125.get("concurrent_limit"))
+                      if _c_cur125 else "")
+        await safe_edit(q, _c_line125 + "🔗 تعداد اتصال همزمان مجاز این اکانت را ارسال کنید (۱ تا ۲۰):",
                         reply_markup=back_only(f"adm:acc:{acc_id}"))
     elif route.startswith("accsusp:"):
         acc_id = int(route.split(":")[1])
@@ -3528,8 +3576,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     elif route.startswith("selleredit:"):
         if await _deny(update, tg_id, "sellers"):
             return True
-        set_state(context, "adm_seller_rate", sid=int(route.split(":")[1]))
-        await safe_edit(q, "📊 نرخ پورسانت جدید (درصد) را ارسال کنید:",
+        _sid_rate125 = int(route.split(":")[1])
+        set_state(context, "adm_seller_rate", sid=_sid_rate125)
+        _seller_cur125 = admin_service.get_seller(_sid_rate125)
+        _rate_line125 = (_cur_line("نرخ پورسانت (٪)", _seller_cur125.commission_rate)
+                         if _seller_cur125 else "")
+        await safe_edit(q, _rate_line125 + "📊 نرخ پورسانت جدید (درصد) را ارسال کنید:",
                         reply_markup=back_only("admin"))
     elif route.startswith("sellerpay:"):
         sid = int(route.split(":")[1])
@@ -3700,8 +3752,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     elif route.startswith("btnedit:"):
         if await _deny(update, tg_id, "buttons"):
             return True
-        set_state(context, "adm_btn_edit", bid=int(route.split(":")[1]), step=0, buf={})
-        await safe_edit(q, "🔘 متن جدید دکمه را ارسال کنید:",
+        _bid_edit125 = int(route.split(":")[1])
+        set_state(context, "adm_btn_edit", bid=_bid_edit125, step=0, buf={})
+        _btn_cur125 = _button_values(_bid_edit125)
+        _btn_line125 = _cur_line("متن دکمه", _btn_cur125[0]) if _btn_cur125[0] else ""
+        await safe_edit(q, _btn_line125 + "🔘 متن جدید دکمه را ارسال کنید:",
                         reply_markup=back_only("adm:buttons"))
     elif route == "texts":
         await _show_texts_admin(update, tg_id)
@@ -3785,12 +3840,16 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _field = {"mycardnum": "number", "mycardholder": "holder",
                   "mycardnote": "note"}[route]
         set_state(context, "adm_my_card", field=_field)
+        _my_cur125 = admin_service.get_own_card(tg_id) or {}
+        _my_labels125 = {"number": "شماره کارت", "holder": "نام صاحب حساب",
+                         "note": "یادداشت پرداخت"}
         _prompt = {
             "number": "💳 شماره کارت ۱۶ رقمی خود را ارسال کنید (بدون فاصله یا خط تیره هم می‌توانید بفرستید):",
             "holder": "👤 نام صاحب حساب (نام روی کارت) را ارسال کنید:",
             "note": "📝 یادداشت پرداخت را ارسال کنید (برای خالی‌کردن «-» بفرستید):",
         }[_field]
-        await safe_edit(q, _prompt, reply_markup=back_only("adm:mycard"))
+        await safe_edit(q, _cur_line(_my_labels125[_field], _my_cur125.get(_field)) + _prompt,
+                        reply_markup=back_only("adm:mycard"))
     elif route == "mycarddel":
         if await _deny(update, tg_id):
             return True
@@ -3813,7 +3872,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _hint = " (درصد بین ۰ تا ۱۰۰)" if field.startswith("referral_") and field.endswith("_percent") else ""
         if field == "channel_url":
             _hint = "\n(لینک کامل مثل https://t.me/... یا @نام_کانال؛ برای حذف نمایش دکمه «-» بفرستید)"
-        await safe_edit(q, f"مقدار جدید را ارسال کنید{_hint}:", reply_markup=back_only("adm:settings"))
+        _set_labels125 = {"card_number": "شماره کارت", "card_holder": "صاحب حساب",
+                          "card_note": "یادداشت پرداخت",
+                          "channel_url": "لینک کانال اطلاع‌رسانی",
+                          "referral_reward_percent": "پاداش معرف (٪)",
+                          "referral_discount_percent": "تخفیف خریدار با معرف (٪)"}
+        _set_label125 = _set_labels125.get(field, field)
+        _set_cur125 = admin_service.get_setting(field)
+        if _set_cur125 is None and field in ("card_number", "card_holder", "card_note"):
+            _set_cur125 = getattr(settings, field, None)
+        await safe_edit(q, _cur_line(_set_label125, _set_cur125)
+                        + f"✏️ مقدار جدید «{_set_label125}» را ارسال کنید{_hint}:",
+                        reply_markup=back_only("adm:settings"))
     elif route.startswith("testcfgsrv:"):
         if await _deny(update, tg_id, "settings"):
             return True
@@ -3854,7 +3924,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if await _deny(update, tg_id, "settings"):
             return True
         set_state(context, "adm_test_profile")
-        await safe_edit(q, "🔗 نام دقیق پروفایل User Manager سرور تست را ارسال کنید "
+        await safe_edit(q, _cur_line("پروفایل سرور تست",
+                                     admin_service.get_test_config().um_profile_name)
+                        + "🔗 نام دقیق پروفایل User Manager سرور تست را ارسال کنید "
                         "(برای حذف اتصال و ساخت خودکار ربات «-» بفرستید):",
                         reply_markup=back_only("adm:testcfg"))
     elif route == "testcfgsrvpick":
@@ -3871,19 +3943,26 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if await _deny(update, tg_id, "settings"):
             return True
         set_state(context, "adm_test_hours")
-        await safe_edit(q, "⏱ مدت اکانت تست را به ساعت ارسال کنید (مثلاً 2):",
+        await safe_edit(q, _cur_line("مدت اکانت تست (ساعت)",
+                                     admin_service.get_test_config().duration_hours)
+                        + "⏱ مدت اکانت تست را به ساعت ارسال کنید (مثلاً 2):",
                         reply_markup=back_only("adm:testcfg"))
     elif route == "testcfg_volume":
         if await _deny(update, tg_id, "settings"):
             return True
         set_state(context, "adm_test_volume")
-        await safe_edit(q, "📶 حجم اکانت تست را به مگابایت ارسال کنید (مثلاً 500؛ 0 = نامحدود):",
+        _cfg_vol125 = admin_service.get_test_config()
+        await safe_edit(q, _cur_line("حجم اکانت تست (مگابایت)",
+                                     int(_cfg_vol125.volume_bytes or 0) // (1024 * 1024))
+                        + "📶 حجم اکانت تست را به مگابایت ارسال کنید (مثلاً 500؛ 0 = نامحدود):",
                         reply_markup=back_only("adm:testcfg"))
     elif route == "testcfg_max":
         if await _deny(update, tg_id, "settings"):
             return True
         set_state(context, "adm_test_max")
-        await safe_edit(q, "🔢 هر کاربر چند بار می‌تواند اکانت تست بگیرد؟:",
+        await safe_edit(q, _cur_line("سقف استفاده هر کاربر از تست",
+                                     admin_service.get_test_config().max_per_user)
+                        + "🔢 هر کاربر چند بار می‌تواند اکانت تست بگیرد؟:",
                         reply_markup=back_only("adm:testcfg"))
     elif route == "testcfgtoggle":
         if await _deny(update, tg_id, "settings"):
@@ -3991,7 +4070,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=back_only("adm:backup"))
             return True
         set_state(context, "adm_backup_channel")
-        await safe_edit(q, "🔗 لینک/کانال مقصد بکاپ را از اینجا تغییر دهید:\n"
+        await safe_edit(q, _cur_line("کانال مقصد بکاپ",
+                                      admin_service.get_backup_channel_id())
+                        + "🔗 لینک/کانال مقصد بکاپ را از اینجا تغییر دهید:\n"
                         "۱) هر پیامی را از داخل کانال (که ربات در آن ادمین است) به همین چت فوروارد کنید، یا\n"
                         "۲) شناسه عددی کانال (مثل -1001234567890) یا @نام_عمومی_کانال را بفرستید.\n"
                         "⚠️ لینک دعوت https://t.me/+... برای ارسال مستقیم قابل استفاده نیست.\n"
@@ -4582,7 +4663,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return True
 
     if kind == "adm_btn_edit":
-        steps = [("label", ""), ("sort", "🔢 عدد ترتیب نمایش را ارسال کنید:")]
+        _btn_cur125b = _button_values(int(state["bid"]))
+        _sort_line125 = (_cur_line("ترتیب نمایش", _btn_cur125b[1])
+                         if _btn_cur125b[1] is not None else "")
+        steps = [("label", ""), ("sort", _sort_line125 + "🔢 عدد ترتیب نمایش را ارسال کنید:")]
         buf = await _finish_step(update, context, steps, state, text, None)
         if buf is None:
             return True

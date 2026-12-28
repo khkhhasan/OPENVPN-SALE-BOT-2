@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.124")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.125")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.124" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.125" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.124" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.125" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -6694,6 +6694,82 @@ try:
           and "plain128z" not in _txt124br and "adm:allmktsearch" in _cbs124br)
 finally:
     _adm_h.list_mikrotik_users_for_admin = _orig_lmfa124
+
+
+print("== نمایش مقدار فعلی هنگام ویرایش (نسخه 1.3.125) ==")
+check("خط مقدار فعلی: مقدار ثبت‌شده، حالت خالی و ماسک رمز",
+      _adm_h._cur_line("شماره کارت", "6037990000000006") == "شماره کارت فعلی: 6037990000000006\n"
+      and _adm_h._cur_line("شماره کارت", None) == "شماره کارت فعلی: ثبت نشده است\n"
+      and _adm_h._cur_line("رمز عبور", "secret123", mask=True) == "رمز عبور فعلی: ••• (ثبت شده است)\n")
+_orig_card125 = admin_service.get_setting("card_number")
+admin_service.set_setting("card_number", "6037990000000006")
+_upd125, _q125 = _fake_cb("adm:setcard:card_number", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd125, _NS(user_data={}, bot=_AMock()), "adm:setcard:card_number", 111))
+_txt125 = str(_q125.edit_message_text.call_args.args[0])
+admin_service.set_setting("card_number", _orig_card125 or "")
+check("ویرایش شماره کارت سیستم: شماره کارت ثبتی فعلی در پیام ویرایش نشان داده می‌شود",
+      "6037990000000006" in _txt125 and "شماره کارت فعلی" in _txt125)
+_upd125s, _q125s = _fake_cb(f"adm:srvedit:{server_id}:host", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd125s, _NS(user_data={}, bot=_AMock()), f"adm:srvedit:{server_id}:host", 111))
+_txt125s = str(_q125s.edit_message_text.call_args.args[0])
+_upd125p, _q125p = _fake_cb(f"adm:srvedit:{server_id}:password", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd125p, _NS(user_data={}, bot=_AMock()), f"adm:srvedit:{server_id}:password", 111))
+_txt125p = str(_q125p.edit_message_text.call_args.args[0])
+check("ویرایش سرور: مقدار فعلی هاست نشان داده می‌شود و رمز عبور ماسک می‌ماند",
+      "127.0.0.1" in _txt125s and "•••" in _txt125p and "mkpass" not in _txt125p)
+_p125 = admin_service.create_product({"name": "Cur125Prod", "price": 123000,
+                                      "duration_days": 45})
+_upd125pr, _q125pr = _fake_cb(f"adm:prodedit:{_p125.id}:price", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd125pr, _NS(user_data={}, bot=_AMock()), f"adm:prodedit:{_p125.id}:price", 111))
+_txt125pr = str(_q125pr.edit_message_text.call_args.args[0])
+check("ویرایش قیمت محصول: قیمت فعلی در پیام ویرایش نشان داده می‌شود",
+      "123,000 ریال" in _txt125pr and "قیمت (ریال) فعلی" in _txt125pr)
+_orig_my125 = admin_service.get_own_card(111)
+admin_service.set_own_card(111, "number", "6219860000000002")
+_upd125m, _q125m = _fake_cb("adm:mycardnum", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd125m, _NS(user_data={}, bot=_AMock()), "adm:mycardnum", 111))
+_txt125m = str(_q125m.edit_message_text.call_args.args[0])
+if _orig_my125 and _orig_my125.get("number"):
+    admin_service.set_own_card(111, "number", _orig_my125["number"])
+    if _orig_my125.get("holder"):
+        admin_service.set_own_card(111, "holder", _orig_my125["holder"])
+else:
+    admin_service.clear_own_card(111)
+check("ویرایش شماره کارت شخصی مدیر: شماره فعلی در پیام ویرایش نشان داده می‌شود",
+      "6219860000000002" in _txt125m and "شماره کارت فعلی" in _txt125m)
+import datetime as _dt125
+_future125 = _dt125.datetime.now(_dt125.timezone.utc) + _dt125.timedelta(days=15)
+with SessionLocal() as _db125:
+    _u125 = User(telegram_id=8881251, first_name="Cur125", status="active")
+    _db125.add(_u125); _db125.flush()
+    _a125 = UserAccount(user_id=_u125.id, username="cur125acc", password_encrypted="",
+                        server_id=server_id, product_id=None, status="active",
+                        concurrent_limit=3, expires_at=_future125)
+    _db125.add(_a125); _db125.commit()
+    _u125_id, _a125_id = _u125.id, _a125.id
+wallet.credit(_u125_id, 45000, "adjustment", note="تست مقدار فعلی")
+_upd125w, _q125w = _fake_cb(f"adm:userwallet:{_u125_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd125w, _NS(user_data={}, bot=_AMock()), f"adm:userwallet:{_u125_id}", 111))
+_txt125w = str(_q125w.edit_message_text.call_args.args[0])
+_upd125c, _q125c = _fake_cb(f"adm:accconc:{_a125_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd125c, _NS(user_data={}, bot=_AMock()), f"adm:accconc:{_a125_id}", 111))
+_txt125c = str(_q125c.edit_message_text.call_args.args[0])
+check("ویرایش موجودی کیف پول و اتصال همزمان: مقدار فعلی در پیام ویرایش نشان داده می‌شود",
+      "45,000 ریال" in _txt125w and "موجودی کیف پول فعلی" in _txt125w
+      and "تعداد اتصال همزمان فعلی" in _txt125c and "3" in _txt125c.split("فعلی:")[-1].split("\n")[0])
+_cfg125_now = admin_service.get_test_config().duration_hours
+_upd125t, _q125t = _fake_cb("adm:testcfg_hours", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd125t, _NS(user_data={}, bot=_AMock()), "adm:testcfg_hours", 111))
+_txt125t = str(_q125t.edit_message_text.call_args.args[0])
+check("ویرایش مدت اکانت تست: مدت فعلی در پیام ویرایش نشان داده می‌شود",
+      f"مدت اکانت تست (ساعت) فعلی: {_cfg125_now}" in _txt125t)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
