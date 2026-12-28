@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.110")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.111")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.110" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.111" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.110" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.111" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5222,8 +5222,8 @@ _o95f = orders.create_order(_buyer_akbar_id, product_id, "wallet", server_id=ser
 with SessionLocal() as db:
     _snap95f = db.get(Order, _o95f.id).commission_snapshot or {}
     _comms95f = [c.type for c in db.query(Commission).filter_by(order_id=_o95f.id).all()]
-check("خرید اول مشتری مدیر میانی بدون معرف: نه تخفیف خریدار، نه پاداش تمدید",
-      _snap95f.get("is_renewal") is False and _snap95f.get("referral_discount_amount") == 0
+check("خرید اول مشتری مدیر میانی بدون معرف: تخفیف خریدار دارد ولی پاداش تمدید ندارد (نسخه 1.3.111)",
+      _snap95f.get("is_renewal") is False and _snap95f.get("referral_discount_amount") == 30000
       and _snap95f.get("support_renewal_reward_percent") == 0.0
       and "support_renewal" not in _comms95f)
 
@@ -5830,6 +5830,28 @@ _ok110e, _msg110e = admin_service.delete_expense(_e110.id)
 check("لیست هزینه‌ها دکمه حذف دارد و رکورد هزینه حذف می‌شود",
       f"adm:expdel:{_e110.id}" in _cbs110d
       and _ok110e and all(x["id"] != _e110.id for x in admin_service.list_expenses(100)))
+
+
+print("== تخفیف خرید اول مشتری مدیر میانی به کیف پول می‌رود (نسخه 1.3.111) ==")
+admin_service.set_setting("referral_discount_percent", "20")
+with SessionLocal() as _db111:
+    _b111 = User(telegram_id=888111, first_name="MidFirst111", support_admin_id=_akbar_id)
+    _db111.add(_b111); _db111.commit(); _b111_id = _b111.id
+_bal111_pre = wallet.get_balance(_b111_id)
+_o111 = orders.create_order(_b111_id, product_id, "wallet", server_id=server_id,
+                            idempotency_key="v1111-first-mid-discount")
+orders.mark_paid(_o111.id)
+with SessionLocal() as _db111:
+    _snap111 = _db111.get(Order, _o111.id).commission_snapshot or {}
+_disc111_amt = int(_o111.amount * 20 / 100)
+_upd111, _q111 = _fake_cb("confirm", tg=888111)
+_ctx111 = _NS(user_data={"buy_pid": product_id, "buy_sid": server_id, "mode": "buy"}, bot=_AMock())
+_asyncio.run(_usr_h._show_confirm(_upd111, _ctx111))
+_txt111 = str(_q111.edit_message_text.call_args.args[0])
+check("تخفیف ۲۰٪ خرید اول مشتری مدیر میانی (بدون معرف) به کیف پول خریدار واریز و در صفحه تأیید اعلام می‌شود",
+      _snap111.get("referral_discount_amount") == _disc111_amt
+      and wallet.get_balance(_b111_id) == _bal111_pre + _disc111_amt
+      and "تخفیف معرف شما (20٪)" in _txt111)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

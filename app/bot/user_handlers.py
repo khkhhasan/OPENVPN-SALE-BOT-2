@@ -181,10 +181,8 @@ async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     _est_due -= min(_cd, _est_due)
             _u = db.scalar(stmt_user(update.callback_query.from_user.id))
             _uid = _u.id if _u else None
-            _is_renew_confirm = context.user_data.get("mode") == "renew" or bool(
-                context.user_data.get("renew_acc_id"))
             _dp = referral_svc.discount_percent() if (
-                _u and (_u.referrer_id or (_is_renew_confirm and _u.support_admin_id))) else 0.0
+                _u and (_u.referrer_id or _u.support_admin_id)) else 0.0
             if _dp:
                 lines += (f"🎁 تخفیف معرف شما ({_dp:g}٪) پس از پرداخت موفق به کیف پول‌تان "
                           "واریز می‌شود و در خرید بعدی می‌توانید آن را از مبلغ کل کم کنید.\n")

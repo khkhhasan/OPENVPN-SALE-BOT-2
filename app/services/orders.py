@@ -80,10 +80,10 @@ def create_order(
         # تخفیف معرف خریدار (سراسری — نسخه 1.3.94): از مبلغ همین خرید کم نمی‌شود؛
         # پس از پرداخت موفق، معادل آن به کیف پول خریدار واریز می‌گردد تا در خرید
         # بعدی (به اختیار خودش) از مبلغ کل کسر شود. مبلغ اینجا فقط برای اسنپ‌شات است.
-        # روی تمدید (نسخه 1.3.95) تخفیف علاوه بر خریدارِ دارای معرف، به خریدارِ
-        # دارای پشتیبان فروش (مدیر میانی) هم تعلق می‌گیرد.
+        # تخفیف علاوه بر خریدارِ دارای معرف، به خریدارِ دارای پشتیبان فروش
+        # (مدیر میانی) هم تعلق می‌گیرد — در تمدید از 1.3.95 و از 1.3.111 در خرید اول هم.
         from app.services import referral as referral_svc
-        _discount_eligible = bool(referrer_id) or (is_renewal and bool(support_admin_id))
+        _discount_eligible = bool(referrer_id) or bool(support_admin_id)
         ref_discount_pct = referral_svc.discount_percent() if _discount_eligible else 0.0
         ref_discount = int(amount * ref_discount_pct / 100) if ref_discount_pct else 0
         ref_discount = min(ref_discount, amount)
