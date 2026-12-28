@@ -308,6 +308,9 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
     acc.product_id = product.id
     acc.status = "active"
     acc.volume_limit_bytes = product.volume_bytes
+    # تمدید با هر محصولی (همان روال تمدید مدیر): مصرف دوره قبل صفر می‌شود —
+    # در دیتابیس ربات همین‌جا و روی MikroTik با حذف انتساب قبلی و فعال‌سازی
+    # پروفایل محصول جدید (um.renew_user بالا) که شمارنده مصرف را از نو می‌شمارد.
     acc.volume_used_bytes = 0
     acc.download_used_bytes = 0
     acc.upload_used_bytes = 0

@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.116")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.117")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.116" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.117" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.116" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.117" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -6207,6 +6207,65 @@ finally:
     _prov_exp.um.list_um_profiles = _orig_profiles116
     _prov_exp.um.renew_user = _orig_renew116
     _prov_exp.um.get_user_expiry = _orig_getexp116
+
+
+print("== تمدید کاربر با محصول دیگر و صفرشدن مصرف (نسخه 1.3.117) ==")
+import datetime as _dt117
+_exp117_old = _dt117.datetime.now(_dt117.timezone.utc) + _dt117.timedelta(days=10)
+with SessionLocal() as _db117:
+    _u117 = User(telegram_id=8881171, first_name="RenewSwitch117", status="active")
+    _db117.add(_u117); _db117.flush()
+    _acc117 = UserAccount(user_id=_u117.id, username="renew117acc",
+                          password_encrypted="", server_id=server_id,
+                          product_id=product_id, status="active",
+                          expires_at=_exp117_old, volume_limit_bytes=1024 ** 3,
+                          volume_used_bytes=123456, download_used_bytes=100000,
+                          upload_used_bytes=23456)
+    _db117.add(_acc117); _db117.commit()
+    _u117_id, _acc117_id = _u117.id, _acc117.id
+_p117 = admin_service.create_product({
+    "name": "RenewSwitch117", "price": 777000, "duration_days": 60,
+    "volume_bytes": 5 * 1024 ** 3})
+_renew117_calls = []
+_ensure117_calls = []
+def _renew117(_sid, _uname, _prof, _conc=3):
+    _renew117_calls.append((_sid, _uname, _prof, _conc))
+def _ensure117(_sid, _pname, _vol, _val="30d"):
+    _ensure117_calls.append((_sid, _pname, _vol, _val))
+    return f"prof117-{_pname}"
+_orig_renew117 = um.renew_user
+_orig_ensure117 = um.ensure_profile_and_limitation
+um.renew_user = _renew117  # type: ignore
+um.ensure_profile_and_limitation = _ensure117  # type: ignore
+try:
+    _o117 = orders.create_order(_u117_id, _p117.id, "wallet", server_id=server_id,
+                                account_id=_acc117_id, idempotency_key="v117-switch-renew")
+    orders.mark_paid(_o117.id)
+    _r117 = provisioning.provision_order(_o117.id)
+finally:
+    um.renew_user = _orig_renew117  # type: ignore
+    um.ensure_profile_and_limitation = _orig_ensure117  # type: ignore
+with SessionLocal() as _db117b:
+    _acc117_after = _db117b.get(UserAccount, _acc117_id)
+check("تمدید با محصول دیگر: پروفایل محصول جدید روی سرور فعال و مصرف کامل صفر شد",
+      _r117["username"] == "renew117acc"
+      and _renew117_calls == [(server_id, "renew117acc", "prof117-RenewSwitch117", 3)]
+      and _ensure117_calls == [(server_id, "RenewSwitch117", 5 * 1024 ** 3, "60d")]
+      and _acc117_after.product_id == _p117.id
+      and _acc117_after.volume_limit_bytes == 5 * 1024 ** 3
+      and _acc117_after.volume_used_bytes == 0
+      and _acc117_after.download_used_bytes == 0
+      and _acc117_after.upload_used_bytes == 0
+      and _acc117_after.status == "active"
+      and ((_acc117_after.expires_at.replace(tzinfo=_dt117.timezone.utc)
+          if _acc117_after.expires_at.tzinfo is None else _acc117_after.expires_at)
+         > _exp117_old + _dt117.timedelta(days=40)))
+_upd117, _q117 = _fake_cb("renewacc:117", tg=8881171)
+_ctx117 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h._show_renew_products(_upd117, _ctx117, _acc117_id, 8881171))
+_txt117 = str(_q117.edit_message_text.call_args.args[0])
+check("صفحه انتخاب محصول تمدید به کاربر می‌گوید محصول دیگری هم می‌تواند بخرد و مصرفش صفر می‌شود",
+      "محصول دیگری هم انتخاب کنید" in _txt117 and "مصرف اکانت شما صفر می‌شود" in _txt117)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

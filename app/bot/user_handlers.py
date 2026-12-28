@@ -186,6 +186,8 @@ async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if _dp:
                 lines += (f"🎁 تخفیف معرف شما ({_dp:g}٪) پس از پرداخت موفق به کیف پول‌تان "
                           "واریز می‌شود و در خرید بعدی می‌توانید آن را از مبلغ کل کم کنید.\n")
+            if context.user_data.get("mode") == "renew":
+                lines += "🔄 با این تمدید، مصرف اکانت شما صفر می‌شود.\n"
             lines += "\n💳 روش پرداخت را انتخاب کنید:"
     # کسر اختیاری موجودی کیف پول از مبلغ کل (نسخه 1.3.94) — پیش‌فرض خاموش است.
     _balance = wallet_svc.get_balance(_uid) if _uid else 0
@@ -322,18 +324,21 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     _credit_note = (f"\n🎁 تخفیف معرف ({rial(_ref_credit)}) به کیف پول شما واریز شد و در "
                     "خرید بعدی قابل کسر است." if _ref_credit > 0 else "")
+    _renew_note = ("\n📊 مصرف شما صفر شد و با حجم و مدت محصول جدید از نو شروع می‌شود."
+                   if mode == "renew" else "")
     expiry = fmt_dt(result["expires_at"])
     if common.credentials_locked(result):
         # تمدید اکانت ایمپورت‌شده (قبل از تمدید دوم): کانفیگ/رمز تحویل نمی‌شود، فقط تمدید انجام شده است.
         await safe_edit(q, f"✅ تمدید انجام شد!\n👤 {result['username']}\n"
                            f"سرور: {result['server_name']}\nانقضا: {expiry}\n"
                            "🔒 کانفیگ و رمز عبور پس از تمدید دوم تحویل داده می‌شود؛ "
-                           "فعلاً فقط امکان تمدید فعال است." + _credit_note,
+                           "فعلاً فقط امکان تمدید فعال است. 📊 مصرف شما صفر شد." + _credit_note,
                         reply_markup=back_only("main"))
         await common.deliver_account(context.bot, tg_id, result, with_credentials=False)
         return
     await safe_edit(q, ACCOUNT_READY.format(username=result["username"],
-                                            server=result["server_name"], expiry=expiry) + _credit_note,
+                                            server=result["server_name"], expiry=expiry)
+                    + _renew_note + _credit_note,
                     reply_markup=back_only("main"))
     await common.deliver_account(context.bot, tg_id, result)
 
@@ -372,7 +377,9 @@ async def _show_renew_products(update: Update, context, acc_id: int, tg_id: int)
     context.user_data["mode"] = "renew"
     context.user_data["renew_acc_id"] = acc_id
     rows = [[(f"{p.name} — {rial(p.price)}", f"renewprod:{p.id}")] for p in products]
-    await safe_edit(update.callback_query, "بسته تمدید را انتخاب کنید:",
+    await safe_edit(update.callback_query,
+                    "بسته تمدید را انتخاب کنید؛ می‌توانید محصول دیگری هم انتخاب کنید.\n"
+                    "با تمدید، مصرف اکانت شما صفر می‌شود و حجم و مدت محصول جدید اعمال می‌گردد:",
                     reply_markup=menu(rows, "renew"))
 
 
