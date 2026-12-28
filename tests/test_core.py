@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.96")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.97")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.96" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.97" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.96" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.97" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5276,13 +5276,15 @@ _o96buy = orders.create_order(_buy96_id, product_id, "wallet", server_id=server_
                               idempotency_key="v196-firstbuy")
 orders.mark_paid(_o96buy.id)
 with SessionLocal() as db:
-    _comms96b = {c.type: c.amount for c in db.query(Commission).filter_by(order_id=_o96buy.id).all()}
-check("خرید اول: کل پاداش معرف به معرف می‌رسد و مدیر میانی چیزی نمی‌گیرد",
-      _comms96b.get("referrer") == 30000 and "support_renewal" not in _comms96b
-      and wallet.get_balance(_ref96_id) == _bal_ref96 + 30000
-      and wallet.get_balance(_ak_user96) == _bal_ak96
+    _comms96b = {c.type: (c.beneficiary_user_id, c.amount)
+                 for c in db.query(Commission).filter_by(order_id=_o96buy.id).all()}
+check("خرید اول با معرفِ غیر مدیر میانی: پاداش بین معرف و مدیر میانی نصف می‌شود",
+      _comms96b.get("referrer") == (_ref96_id, 15000)
+      and _comms96b.get("support_reward") == (_ak_user96, 15000)
+      and wallet.get_balance(_ref96_id) == _bal_ref96 + 15000
+      and wallet.get_balance(_ak_user96) == _bal_ak96 + 15000
       and wallet.get_balance(_buy96_id) == _bal_buy96 + 30000)
-_bal_ref96 += 30000; _bal_buy96 += 30000
+_bal_ref96 += 15000; _bal_ak96 += 15000; _bal_buy96 += 30000
 
 # تمدید اول با معرفِ غیر مدیر میانی: پاداش نصف‌نصف
 _o961 = orders.create_order(_buy96_id, product_id, "wallet", server_id=server_id,
@@ -5292,14 +5294,14 @@ with SessionLocal() as db:
     _comms961 = {c.type: (c.beneficiary_user_id, c.amount)
                  for c in db.query(Commission).filter_by(order_id=_o961.id).all()}
     _snap961 = db.get(Order, _o961.id).commission_snapshot or {}
-check("تمدید اول: پاداش معرف بین معرف و مدیر میانی نصف می‌شود (۱۵هزار + ۱۵هزار)",
+check("تمدید اول: معرف دیگر پاداشی نمی‌گیرد و کل درصد پاداش به مدیر میانی می‌رسد",
       _snap961.get("prior_paid_renewals") == 0
-      and _comms961.get("referrer") == (_ref96_id, 15000)
-      and _comms961.get("support_renewal") == (_ak_user96, 15000)
-      and wallet.get_balance(_ref96_id) == _bal_ref96 + 15000
-      and wallet.get_balance(_ak_user96) == _bal_ak96 + 15000
+      and "referrer" not in _comms961
+      and _comms961.get("support_renewal") == (_ak_user96, 30000)
+      and wallet.get_balance(_ref96_id) == _bal_ref96
+      and wallet.get_balance(_ak_user96) == _bal_ak96 + 30000
       and wallet.get_balance(_buy96_id) == _bal_buy96 + 30000)
-_bal_ref96 += 15000; _bal_ak96 += 15000; _bal_buy96 += 30000
+_bal_ak96 += 30000; _bal_buy96 += 30000
 
 # تمدید دوم و سوم: معرف دیگر پاداشی نمی‌گیرد، کل درصد برای مدیر میانی است
 for _n96, _key96 in ((2, "v196-renew2"), (3, "v196-renew3")):
@@ -5318,6 +5320,54 @@ for _n96, _key96 in ((2, "v196-renew2"), (3, "v196-renew3")):
           and wallet.get_balance(_ak_user96) == _bal_ak96 + 30000
           and wallet.get_balance(_buy96_id) == _bal_buy96 + 30000)
     _bal_ak96 += 30000; _bal_buy96 += 30000
+
+
+print("== تقسیم پاداش خرید اول هنگام تأیید پرداخت + تمدید بدون پاداش معرف (نسخه 1.3.97) ==")
+# خرید اول کارتی: پشتیبان (مدیر میانی) هنگام تأیید رسید مشخص می‌شود؛ پاداش باید نصف شود.
+with SessionLocal() as db:
+    _ref97 = User(telegram_id=97101, first_name="معرف۹۷")
+    db.add(_ref97); db.flush()
+    _buy97 = User(telegram_id=97102, first_name="خریدار۹۷", referrer_id=_ref97.id)
+    db.add(_buy97); db.commit()
+    _ref97_id, _buy97_id = _ref97.id, _buy97.id
+_ak_user97 = db.scalar(_sel94(User.id).where(User.telegram_id == 2001))
+_bal_ref97 = wallet.get_balance(_ref97_id)
+_bal_ak97 = wallet.get_balance(_ak_user97)
+_o97 = orders.create_order(_buy97_id, product_id, "card", server_id=server_id,
+                           idempotency_key="v197-first-card")
+with SessionLocal() as db:
+    _snap97pre = db.get(Order, _o97.id).commission_snapshot or {}
+    _comms97pre = {c.type: c.amount for c in db.query(Commission).filter_by(order_id=_o97.id).all()}
+check("قبل از پرداخت، پورسانت معرف خرید اول کامل ثبت شده (تقسیم در تسویه انجام می‌شود)",
+      _snap97pre.get("support_admin_id") is None
+      and _comms97pre.get("referrer") == 30000 and "support_reward" not in _comms97pre)
+orders.mark_paid(_o97.id, paid_by=2001)  # تأیید توسط مدیر میانی (اکبر)
+with SessionLocal() as db:
+    _comms97 = {c.type: (c.beneficiary_user_id, c.amount)
+                for c in db.query(Commission).filter_by(order_id=_o97.id).all()}
+check("با تأیید مدیر میانی، پاداش خرید اول بین معرف و مدیر میانی نصف می‌شود",
+      _comms97.get("referrer") == (_ref97_id, 15000)
+      and _comms97.get("support_reward") == (_ak_user97, 15000)
+      and wallet.get_balance(_ref97_id) == _bal_ref97 + 15000
+      and wallet.get_balance(_ak_user97) == _bal_ak97 + 15000
+      and wallet.get_balance(_buy97_id) == 30000)
+orders.mark_paid(_o97.id, paid_by=2001)
+check("تکرار تسویه، تقسیم پاداش خرید اول را دوباره انجام نمی‌دهد",
+      wallet.get_balance(_ref97_id) == _bal_ref97 + 15000
+      and wallet.get_balance(_ak_user97) == _bal_ak97 + 15000)
+# خرید اول بدون مدیر میانی: کل پاداش برای معرف می‌ماند (تقسیم انجام نمی‌شود)
+with SessionLocal() as db:
+    _buy97b = User(telegram_id=97103, first_name="خریدار۹۷ب", referrer_id=_ref97_id)
+    db.add(_buy97b); db.commit()
+    _buy97b_id = _buy97b.id
+_o97b = orders.create_order(_buy97b_id, product_id, "wallet", server_id=server_id,
+                            idempotency_key="v197-first-nomid")
+orders.mark_paid(_o97b.id)
+with SessionLocal() as db:
+    _comms97b = {c.type: c.amount for c in db.query(Commission).filter_by(order_id=_o97b.id).all()}
+check("خرید اول بدون مدیر میانی: کل پاداش به معرف می‌رسد",
+      _comms97b.get("referrer") == 30000 and "support_reward" not in _comms97b
+      and wallet.get_balance(_ref97_id) == _bal_ref97 + 15000 + 30000)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

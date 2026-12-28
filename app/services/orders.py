@@ -88,14 +88,15 @@ def create_order(
         ref_discount = int(amount * ref_discount_pct / 100) if ref_discount_pct else 0
         ref_discount = min(ref_discount, amount)
 
-        # پاداش مدیر میانی (پشتیبان فروش) و تقسیم آن با معرف روی تمدیدها
-        # (نسخه‌های 1.3.95 و 1.3.96):
-        # - خرید اول: کل درصد پاداش معرف به معرفِ کاربر می‌رسد (مثل قبل).
-        # - تمدید اول، وقتی معرف غیر از مدیر میانی است: پاداش معرف نصف‌نصف بین
-        #   معرف و مدیر میانی تقسیم می‌شود.
-        # - تمدیدهای بعدیِ همان اکانت: معرف دیگر پاداشی نمی‌گیرد و کل درصد
-        #   پاداش به مدیر میانی می‌رسد.
-        # - اگر مدیر میانی نباشد، معرف روی همه تمدیدها کل درصد را می‌گیرد؛ اگر
+        # پاداش مدیر میانی (پشتیبان فروش) و تقسیم آن با معرف (نسخه 1.3.97):
+        # - خرید اول: اگر معرف غیر از مدیر میانی باشد، پاداش بین معرف و مدیر
+        #   میانی نصف‌نصف تقسیم می‌شود. مدیر میانیِ خرید اول ممکن است هنگام
+        #   ساخت سفارش معلوم نباشد (با تأیید پرداخت کارت مشخص می‌شود)، پس
+        #   تقسیم خرید اول در زمان تسویه (settle_commissions) انجام می‌گردد و
+        #   اینجا پورسانت معرف کامل ثبت می‌شود.
+        # - همه تمدیدها: اگر مدیر میانی باشد و معرف کس دیگری باشد، معرف دیگر
+        #   پاداشی نمی‌گیرد و کل درصد پاداش به مدیر میانی می‌رسد.
+        # - اگر مدیر میانی نباشد، معرف روی تمدیدها هم کل درصد را می‌گیرد؛ اگر
         #   معرف نباشد ولی مدیر میانی باشد، کل درصد روی تمدید به مدیر میانی می‌رسد.
         # - اگر معرفِ کاربر همان مدیر میانی باشد، فقط یک پاداش کامل پرداخت می‌شود.
         _reward_pct = referral_svc.reward_percent()
@@ -115,14 +116,9 @@ def create_order(
                 if (_sa_user_id and _sa_user_id != user_id
                         and _sa_user_id != referrer_id):
                     support_reward_user_id = _sa_user_id
-                    if referrer_id and prior_paid_renewals >= 1:
+                    support_reward_pct = _reward_pct
+                    if referrer_id:
                         referrer_reward_pct = 0.0
-                        support_reward_pct = _reward_pct
-                    elif referrer_id:
-                        referrer_reward_pct = _reward_pct / 2
-                        support_reward_pct = _reward_pct / 2
-                    else:
-                        support_reward_pct = _reward_pct
         if seller_id is None and referrer_id:
             seller = db.scalar(select(Seller).where(
                 Seller.telegram_id == db.scalar(
@@ -308,6 +304,62 @@ def mark_paid(order_id: int, paid_by: Optional[int] = None) -> Order:
     return order
 
 
+def _split_first_purchase_reward(order_id: int) -> None:
+    """تقسیم نصف‌نصف پاداش خرید اول بین معرف و مدیر میانی (نسخه 1.3.97).
+
+    مدیر میانیِ خرید اول ممکن است هنگام ساخت سفارش معلوم نباشد (در پرداخت
+    کارت‌به‌کارت با تأیید مدیر مشخص می‌شود)، پس اینجا در زمان تسویه، اگر
+    پشتیبان فروش نهاییِ سفارش غیر از معرف و غیر از خریدار باشد، پورسانت
+    معرفِ در انتظار نصف می‌شود و نصف دیگر به‌عنوان پورسانت مدیر میانی ثبت
+    می‌گردد. یک‌بار انجام می‌شود (وجود رکورد support_reward یعنی انجام شده).
+    """
+    with SessionLocal() as db:
+        order = db.get(Order, order_id)
+        if not order or order.product_id is None or order.account_id is not None:
+            return  # فقط خرید اولِ محصول
+        snap = order.commission_snapshot or {}
+        referrer_id = snap.get("referrer_id") or order.referrer_id
+        if not referrer_id:
+            return
+        already = db.scalar(select(Commission.id).where(
+            Commission.order_id == order_id, Commission.type == "support_reward"))
+        if already:
+            return
+        ref_comm = db.scalar(select(Commission).where(
+            Commission.order_id == order_id, Commission.type == "referrer",
+            Commission.status == "pending"))
+        if not ref_comm:
+            return
+        support_admin_id = order.support_admin_id or snap.get("support_admin_id")
+        if not support_admin_id:
+            return
+        sa_tg = db.scalar(select(Admin.telegram_id).where(
+            Admin.id == support_admin_id, Admin.is_active.is_(True)))
+        sa_user_id = db.scalar(select(User.id).where(
+            User.telegram_id == sa_tg)) if sa_tg else None
+        if not sa_user_id or sa_user_id == referrer_id or sa_user_id == order.user_id:
+            return
+        full = int(ref_comm.amount)
+        half = full // 2
+        if half <= 0:
+            return
+        _full_rate = float(snap.get("full_reward_percent")
+                           or snap.get("referral_reward_percent") or 0.0)
+        ref_comm.amount = half
+        ref_comm.rate = float(ref_comm.rate or 0.0) / 2
+        db.add(Commission(
+            order_id=order_id, beneficiary_user_id=sa_user_id,
+            type="support_reward", rate=_full_rate / 2,
+            amount=full - half, status="pending"))
+        db.add(AuditLog(
+            actor_type="system", action="first_buy_reward_split",
+            entity="order", entity_id=order_id,
+            detail={"referrer_user_id": referrer_id, "support_user_id": sa_user_id,
+                    "full_amount": full, "referrer_amount": half,
+                    "support_amount": full - half}))
+        db.commit()
+
+
 def settle_commissions(order_id: int) -> None:
     """تسویه پورسانت‌های pending سفارش پرداخت‌شده (Idempotent).
 
@@ -334,6 +386,9 @@ def settle_commissions(order_id: int) -> None:
             wallet_credit(_buyer_id, _buyer_discount, "referral_discount", order_id,
                           note="تخفیف معرف — واریز به کیف پول برای خرید بعدی")
 
+    # تقسیم پاداش خرید اول بین معرف و مدیر میانی (نسخه 1.3.97) — قبل از خواندن پورسانت‌های در انتظار
+    _split_first_purchase_reward(order_id)
+
     with SessionLocal() as db:
         pending = db.scalars(select(Commission).where(
             Commission.order_id == order_id, Commission.status == "pending")).all()
@@ -350,9 +405,13 @@ def settle_commissions(order_id: int) -> None:
                     WalletTransaction.ref_type == "commission",
                     WalletTransaction.ref_id == order_id))
             if not already:
-                wallet_credit(uid, amount, "commission", order_id,
-                              note=("پاداش تمدید مشتری (پشتیبان فروش)"
-                                    if _ctype == "support_renewal" else "پورسانت معرفی دوست"))
+                if _ctype == "support_renewal":
+                    _note = "پاداش تمدید مشتری (پشتیبان فروش)"
+                elif _ctype == "support_reward":
+                    _note = "پاداش خرید اول مشتری (پشتیبان فروش)"
+                else:
+                    _note = "پورسانت معرفی دوست"
+                wallet_credit(uid, amount, "commission", order_id, note=_note)
     with SessionLocal() as db:
         for cid, uid, sid, amount, _ctype in items:
             c = db.get(Commission, cid)
