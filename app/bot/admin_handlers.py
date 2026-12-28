@@ -1529,7 +1529,8 @@ async def _show_settings_admin(update: Update, tg_id: int):
             f"🔄 تمدید خودکار سراسری: {await _fa_bool(auto)}\n"
             f"🎁 سیستم معرفی: {await _fa_bool(ref)}\n"
             f"💰 پاداش معرف (از مبلغ پرداختی خریدار): {_rw}٪\n"
-            f"🏷 تخفیف خریدارِ دارای معرف: {_dc}٪\n\n"
+            f"🏷 تخفیف خریدارِ دارای معرف: {_dc}٪\n"
+            f"💰 پاداش مدیر میانی در تمدید مشتریانش: همان {_rw}٪ (به کیف پول مدیر میانی)\n\n"
             f"📎 فایل خام کانفیگ پیش‌فرض: {_defovpn['file_name'] if _defovpn else '—'}\n"
             f"📣 کانال اطلاع‌رسانی: {_chan}\n\n"
             f"💳 کارت: {settings.card_number or '—'}\n👤 صاحب حساب: {settings.card_holder or '—'}")

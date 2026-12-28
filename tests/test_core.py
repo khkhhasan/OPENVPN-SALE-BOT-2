@@ -289,7 +289,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.94")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.95")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -420,7 +420,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.94" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.95" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -513,7 +513,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.94" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.95" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5184,6 +5184,74 @@ check("پس از حذف کارت اختصاصی، کارت مدیر اصلی ن�
       _card_akbar94b["source"] == "global"
       and "کارت مدیر اصلی" in str(_q94g.edit_message_text.call_args.args[0])
       and _rec94b_after.status == "pending")
+
+
+print("== پاداش/تخفیف تمدید: خریدار و مدیر میانی (نسخه 1.3.95) ==")
+admin_service.set_setting("referral_reward_percent", "10")
+admin_service.set_setting("referral_discount_percent", "10")
+admin_service.set_setting("referral_enabled", "true")
+with SessionLocal() as db:
+    _akbar_user95 = db.scalar(_sel94(User.id).where(User.telegram_id == 2001))
+    _any_acc95 = db.scalar(_sel94(UserAccount.id).order_by(UserAccount.id.asc()))
+    _b_akbar_ref95 = db.scalar(_sel94(User.referrer_id).where(User.id == _buyer_akbar_id))
+_bal_bak_pre95 = wallet.get_balance(_buyer_akbar_id)
+_bal_ak_pre95 = wallet.get_balance(_akbar_user95)
+_o95 = orders.create_order(_buyer_akbar_id, product_id, "wallet", server_id=server_id,
+                           account_id=_any_acc95, idempotency_key="v195-renew-mid")
+orders.mark_paid(_o95.id)
+with SessionLocal() as db:
+    _comms95 = {c.type: (c.beneficiary_user_id, c.amount)
+                for c in db.query(Commission).filter_by(order_id=_o95.id).all()}
+    _snap95 = db.get(Order, _o95.id).commission_snapshot or {}
+check("روی تمدید، تخفیف خریدارِ مشتری مدیر میانی (بدون معرف کاربر) به کیف پول خریدار واریز شد",
+      _b_akbar_ref95 is None and _snap95.get("is_renewal") is True
+      and _snap95.get("referral_discount_amount") == 30000
+      and wallet.get_balance(_buyer_akbar_id) == _bal_bak_pre95 + 30000)
+check("روی تمدید، پاداش مدیر میانی (پشتیبان فروش) به کیف پول او واریز شد",
+      _comms95.get("support_renewal") == (_akbar_user95, 30000)
+      and wallet.get_balance(_akbar_user95) == _bal_ak_pre95 + 30000)
+orders.mark_paid(_o95.id)
+check("تسویه دوباره، تخفیف و پاداش تمدید مدیر میانی را تکرار نمی‌کند",
+      wallet.get_balance(_buyer_akbar_id) == _bal_bak_pre95 + 30000
+      and wallet.get_balance(_akbar_user95) == _bal_ak_pre95 + 30000)
+_o95f = orders.create_order(_buyer_akbar_id, product_id, "wallet", server_id=server_id,
+                            idempotency_key="v195-first-mid")
+with SessionLocal() as db:
+    _snap95f = db.get(Order, _o95f.id).commission_snapshot or {}
+    _comms95f = [c.type for c in db.query(Commission).filter_by(order_id=_o95f.id).all()]
+check("خرید اول مشتری مدیر میانی بدون معرف: نه تخفیف خریدار، نه پاداش تمدید",
+      _snap95f.get("is_renewal") is False and _snap95f.get("referral_discount_amount") == 0
+      and _snap95f.get("support_renewal_reward_percent") == 0.0
+      and "support_renewal" not in _comms95f)
+
+# تمدید مشتری‌ای که معرفش خودِ مدیر میانی است: فقط یک پاداش (معرف)، نه دوباره‌کاری
+with SessionLocal() as db:
+    db.add(User(telegram_id=95101, first_name="مشتری۹۵", referrer_id=_akbar_user95,
+                support_admin_id=_akbar_id)); db.commit()
+    _buy95_id = db.scalar(_sel94(User.id).where(User.telegram_id == 95101))
+_bal_ak_pre95b = wallet.get_balance(_akbar_user95)
+_o95d = orders.create_order(_buy95_id, product_id, "wallet", server_id=server_id,
+                            account_id=_any_acc95, idempotency_key="v195-renew-dup")
+orders.mark_paid(_o95d.id)
+with SessionLocal() as db:
+    _comms95d = {c.type: c.amount for c in db.query(Commission).filter_by(order_id=_o95d.id).all()}
+check("اگر معرف کاربر همان مدیر میانی باشد، روی تمدید فقط یک پاداش پرداخت می‌شود",
+      _comms95d.get("referrer") == 30000 and "support_renewal" not in _comms95d
+      and wallet.get_balance(_akbar_user95) == _bal_ak_pre95b + 30000
+      and wallet.get_balance(_buy95_id) == 30000)
+
+# تمدید مشتری دارای معرف کاربر (بدون مدیر میانی): رفتار خرید حفظ می‌شود
+_bal_buy_pre95 = wallet.get_balance(_buy94_id)
+_bal_ref_pre95 = wallet.get_balance(_ref94_id)
+_o95r = orders.create_order(_buy94_id, product_id, "wallet", server_id=server_id,
+                            account_id=_any_acc95, idempotency_key="v195-renew-ref")
+orders.mark_paid(_o95r.id)
+with SessionLocal() as db:
+    _comms95r = {c.type: c.amount for c in db.query(Commission).filter_by(order_id=_o95r.id).all()}
+check("روی تمدیدِ مشتری دارای معرف، تخفیف خریدار و پاداش معرف مثل خرید اعمال می‌شود",
+      _comms95r.get("referrer") == 30000 and "support_renewal" not in _comms95r
+      and wallet.get_balance(_buy94_id) == _bal_buy_pre95 + 30000
+      and wallet.get_balance(_ref94_id) == _bal_ref_pre95 + 30000)
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

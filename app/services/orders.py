@@ -74,14 +74,37 @@ def create_order(
 
         # تعیین فروشنده (اولویت: پارامتر صریح، سپس معرف)
         referrer_id = db.scalar(select(User.referrer_id).where(User.id == user_id))
+        support_admin_id = db.scalar(select(User.support_admin_id).where(User.id == user_id))
+        is_renewal = account_id is not None
 
         # تخفیف معرف خریدار (سراسری — نسخه 1.3.94): از مبلغ همین خرید کم نمی‌شود؛
         # پس از پرداخت موفق، معادل آن به کیف پول خریدار واریز می‌گردد تا در خرید
         # بعدی (به اختیار خودش) از مبلغ کل کسر شود. مبلغ اینجا فقط برای اسنپ‌شات است.
+        # روی تمدید (نسخه 1.3.95) تخفیف علاوه بر خریدارِ دارای معرف، به خریدارِ
+        # دارای پشتیبان فروش (مدیر میانی) هم تعلق می‌گیرد.
         from app.services import referral as referral_svc
-        ref_discount_pct = referral_svc.discount_percent() if referrer_id else 0.0
+        _discount_eligible = bool(referrer_id) or (is_renewal and bool(support_admin_id))
+        ref_discount_pct = referral_svc.discount_percent() if _discount_eligible else 0.0
         ref_discount = int(amount * ref_discount_pct / 100) if ref_discount_pct else 0
         ref_discount = min(ref_discount, amount)
+
+        # پاداش مدیر میانی (پشتیبان فروش) به ازای تمدید (نسخه 1.3.95): روی تمدیدِ
+        # مشتریِ مدیر میانی، همان درصد «پاداش معرف» به کیف پولِ کاربرِ هم‌شماره با
+        # مدیر میانی واریز می‌شود. اگر معرفِ کاربر همان مدیر میانی باشد، پاداش
+        # معرف تکراری پرداخت نمی‌شود (یکی کافی است)؛ خریدار هم گیرنده خودش نمی‌شود.
+        support_reward_pct = 0.0
+        support_reward_user_id = None
+        if is_renewal and support_admin_id:
+            _sa_tg = db.scalar(select(Admin.telegram_id).where(
+                Admin.id == support_admin_id, Admin.is_active.is_(True)))
+            if _sa_tg:
+                support_reward_user_id = db.scalar(select(User.id).where(
+                    User.telegram_id == _sa_tg))
+            if (support_reward_user_id and support_reward_user_id != referrer_id
+                    and support_reward_user_id != user_id):
+                support_reward_pct = referral_svc.reward_percent()
+            else:
+                support_reward_user_id = None
         if seller_id is None and referrer_id:
             seller = db.scalar(select(Seller).where(
                 Seller.telegram_id == db.scalar(
@@ -98,6 +121,10 @@ def create_order(
             "referral_reward_percent": referral_svc.reward_percent() if referrer_id else 0.0,
             "referral_discount_percent": ref_discount_pct,
             "referral_discount_amount": ref_discount,
+            "is_renewal": is_renewal,
+            "support_admin_id": support_admin_id,
+            "support_renewal_reward_percent": support_reward_pct,
+            "support_reward_user_id": support_reward_user_id,
             "original_price": product.price,
             "discount": discount,
             "coupon_code": coupon_code,
@@ -176,6 +203,16 @@ def _record_commissions(db, order: Order, product: Product) -> None:
             order_id=order.id, beneficiary_user_id=snap["referrer_id"],
             type="referrer", rate=rate,
             amount=int(order.amount * rate / 100),
+            status="pending",
+        ))
+    # پاداش مدیر میانی (پشتیبان فروش) به ازای تمدید — نسخه 1.3.95
+    _srate = float(snap.get("support_renewal_reward_percent") or 0.0)
+    if (referral_on != "false" and snap.get("is_renewal")
+            and snap.get("support_reward_user_id") and _srate > 0):
+        db.add(Commission(
+            order_id=order.id, beneficiary_user_id=snap["support_reward_user_id"],
+            type="support_renewal", rate=_srate,
+            amount=int(order.amount * _srate / 100),
             status="pending",
         ))
 
@@ -281,10 +318,10 @@ def settle_commissions(order_id: int) -> None:
         pending = db.scalars(select(Commission).where(
             Commission.order_id == order_id, Commission.status == "pending")).all()
         items = [(c.id, c.beneficiary_user_id, c.beneficiary_seller_id,
-                  int(c.amount)) for c in pending]
+                  int(c.amount), c.type) for c in pending]
     if not items:
         return
-    for _cid, uid, _sid, amount in items:
+    for _cid, uid, _sid, amount, _ctype in items:
         if uid and amount > 0:
             with SessionLocal() as db:
                 already = db.scalar(select(WalletTransaction.id).where(
@@ -294,9 +331,10 @@ def settle_commissions(order_id: int) -> None:
                     WalletTransaction.ref_id == order_id))
             if not already:
                 wallet_credit(uid, amount, "commission", order_id,
-                              note="پورسانت معرفی دوست")
+                              note=("پاداش تمدید مشتری (پشتیبان فروش)"
+                                    if _ctype == "support_renewal" else "پورسانت معرفی دوست"))
     with SessionLocal() as db:
-        for cid, uid, sid, amount in items:
+        for cid, uid, sid, amount, _ctype in items:
             c = db.get(Commission, cid)
             if not c or c.status != "pending":
                 continue
