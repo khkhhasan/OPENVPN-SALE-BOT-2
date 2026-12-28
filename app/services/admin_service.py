@@ -185,7 +185,7 @@ def _normalize_card_number(raw) -> str:
 
 def _global_card(db) -> dict:
     def _g(key, fallback):
-        v = db.scalar(select(SystemSetting.value).where(SystemSetting.key == key))
+        v = get_setting(key)
         return ((v if v is not None else fallback) or "").strip()
 
     return {
@@ -324,10 +324,24 @@ def can_admin_see_user(user_id: int, support_admin_id: Optional[int] = None) -> 
 # ---------------------------------------------------------------------------
 # تنظیمات و متن‌ها و دکمه‌ها
 # ---------------------------------------------------------------------------
+# کش درون‌پردازه‌ای تنظیمات و متن‌های نمایشی (نسخه 1.3.107): این مقادیر در
+# تقریباً هر پیام/کالبک خوانده می‌شوند؛ کش با هر set_setting/set_message_text
+# به‌روز می‌شود تا رفتار دقیقاً مثل خواندن تازه از دیتابیس بماند. کلیدهای
+# پویای admin_msg_ids:* (آیدی پیام‌های ردیابی‌شده) کش نمی‌شوند چون جای دیگر
+# مستقیم در دیتابیس نوشته می‌شوند.
+_SETTING_CACHE: dict[str, Optional[str]] = {}
+_MSG_TEXT_CACHE: dict[str, Optional[str]] = {}
+
+
 def get_setting(key: str, default: Optional[str] = None) -> Optional[str]:
+    if not key.startswith("admin_msg_ids:") and key in _SETTING_CACHE:
+        v = _SETTING_CACHE[key]
+        return default if v is None else v
     with SessionLocal() as db:
         v = db.scalar(select(SystemSetting.value).where(SystemSetting.key == key))
-        return default if v is None else v
+    if not key.startswith("admin_msg_ids:"):
+        _SETTING_CACHE[key] = v
+    return default if v is None else v
 
 
 def set_setting(key: str, value: str, description: Optional[str] = None) -> None:
@@ -338,6 +352,8 @@ def set_setting(key: str, value: str, description: Optional[str] = None) -> None
         else:
             db.add(SystemSetting(key=key, value=value, description=description))
         db.commit()
+    if not key.startswith("admin_msg_ids:"):
+        _SETTING_CACHE[key] = value
 
 
 def toggle_setting(key: str) -> str:
@@ -442,8 +458,12 @@ def ensure_backup_defaults() -> None:
 
 
 def get_message_text(key: str) -> Optional[str]:
+    if key in _MSG_TEXT_CACHE:
+        return _MSG_TEXT_CACHE[key]
     with SessionLocal() as db:
-        return db.scalar(select(BotMessage.text).where(BotMessage.key == key))
+        v = db.scalar(select(BotMessage.text).where(BotMessage.key == key))
+    _MSG_TEXT_CACHE[key] = v
+    return v
 
 
 def set_message_text(key: str, text: str) -> None:
@@ -454,6 +474,7 @@ def set_message_text(key: str, text: str) -> None:
         else:
             db.add(BotMessage(key=key, text=text))
         db.commit()
+    _MSG_TEXT_CACHE[key] = text
 
 
 def list_buttons(parent: str = "main") -> list[BotButton]:
@@ -852,6 +873,8 @@ def clear_default_ovpn_file() -> None:
         db.execute(sa_delete(SystemSetting).where(
             SystemSetting.key.in_([DEFAULT_OVPN_NAME_KEY, DEFAULT_OVPN_B64_KEY])))
         db.commit()
+    _SETTING_CACHE.pop(DEFAULT_OVPN_NAME_KEY, None)
+    _SETTING_CACHE.pop(DEFAULT_OVPN_B64_KEY, None)
 
 
 def set_server_ovpn_file(server_id: int, filename: str, data: bytes) -> MikroTikServer:

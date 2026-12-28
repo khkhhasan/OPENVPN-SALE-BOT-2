@@ -20,9 +20,10 @@ ENABLED_KEY = "referral_enabled"
 
 
 def _setting(key: str, default: str) -> str:
-    with SessionLocal() as db:
-        v = db.scalar(select(SystemSetting.value).where(SystemSetting.key == key))
-        return default if v is None else v
+    # از کش تنظیمات admin_service خوانده می‌شود (نسخه 1.3.107)
+    from app.services.admin_service import get_setting
+    v = get_setting(key, None)
+    return default if v is None else v
 
 
 def referral_enabled() -> bool:

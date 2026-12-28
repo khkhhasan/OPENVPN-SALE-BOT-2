@@ -16,7 +16,7 @@ from app.database import SessionLocal, engine
 from app.models import Admin, Order, PaymentReceipt, User, WalletTransaction
 from app.version import APP_VERSION
 from app.services import admin_service, updater, wallet as wallet_svc
-from app.services import export as export_svc
+# export (openpyxl) تنبل import می‌شود تا استارت ربات سبک بماند (نسخه 1.3.107)
 from app.services.orders import archive_old_orders, mark_paid, refund_wallet_deduction
 from app.services.provisioning import (
     admin_account_config_result, delete_account_for_admin,
@@ -2964,6 +2964,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if await _deny(update, tg_id, "reports"):
             return True
         try:
+            from app.services import export as export_svc
             data = await asyncio.to_thread(
                 export_svc.build_excel, kind, _support_scope_id(tg_id))
         except ValueError as e:

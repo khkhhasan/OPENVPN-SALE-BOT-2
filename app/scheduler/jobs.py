@@ -53,19 +53,23 @@ def check_expiry_job():
     """غیرفعال‌سازی اکانت‌های منقضی‌شده روی میکروتیک."""
     now = _now()
     with SessionLocal() as db:
-        actives = db.query(UserAccount).filter(
-            UserAccount.status == "active",
-            UserAccount.expires_at.isnot(None),
-        ).all()
+        # فقط ستون‌های لازم (نسخه 1.3.107)
+        rows = db.execute(
+            select(UserAccount.id, UserAccount.server_id, UserAccount.username,
+                   UserAccount.expires_at)
+            .where(UserAccount.status == "active",
+                   UserAccount.expires_at.isnot(None))).all()
         # مقایسه در پایتون (سازگار با SQLite که دیتایم naive ذخیره می‌کند)
-        targets = [(a.id, a.server_id, a.username) for a in actives
-                   if _aware(a.expires_at) < now]
-    for acc_id, server_id, username in targets:
-        try:
-            um.disable_user(server_id, username)
-        except MikroTikClientError:
-            pass
-        with SessionLocal() as db:
+        targets = [(r.id, r.server_id, r.username) for r in rows
+                   if _aware(r.expires_at) < now]
+    if not targets:
+        return
+    with SessionLocal() as db:
+        for acc_id, server_id, username in targets:
+            try:
+                um.disable_user(server_id, username)
+            except MikroTikClientError:
+                pass
             acc = db.get(UserAccount, acc_id)
             if acc:
                 acc.status = "expired"
@@ -96,10 +100,12 @@ def sync_usage_job():
     اکانت‌های ایمپورت‌شده از پروفایل UM آن‌ها خوانده و به‌روز می‌شود.
     """
     with SessionLocal() as db:
-        active = [(a.id, a.server_id, a.username, a.volume_limit_bytes,
-                   bool(getattr(a, "is_imported", False)))
-                  for a in db.query(UserAccount).filter(
-                      UserAccount.status == "active").all()]
+        # فقط ستون‌های لازم خوانده می‌شود (سبک‌تر از لود کل Entityها — نسخه 1.3.107)
+        active = [tuple(r) for r in db.execute(
+            select(UserAccount.id, UserAccount.server_id, UserAccount.username,
+                   UserAccount.volume_limit_bytes, UserAccount.is_imported,
+                   UserAccount.download_used_bytes, UserAccount.upload_used_bytes)
+            .where(UserAccount.status == "active")).all()]
     by_server: dict[int, list] = {}
     for row in active:
         by_server.setdefault(row[1], []).append(row)
@@ -124,7 +130,9 @@ def sync_usage_job():
                 starts_map = um.get_all_starts(server_id) or {}
             except Exception:  # noqa: BLE001 - سینک شروع بی‌تاریخ ادامه یابد
                 starts_map = {}
-        for acc_id, _sid, username, limit, is_imported in items:
+        # محاسبه تغییرات در حافظه، اعمال گروهی با یک نشست برای هر سرور (نسخه 1.3.107)
+        _updates: list[tuple[int, dict, object]] = []
+        for acc_id, _sid, username, limit, is_imported, _cur_dl, _cur_ul in items:
             stats = stats_map.get(username)
             profile_limit = limits_map.get(username) if is_imported else None
             profile_expiry = expiries_map.get(username) if is_imported else None
@@ -133,44 +141,52 @@ def sync_usage_job():
                     and profile_start is None:
                 continue
             try:
-                session_only = bool(stats.get("_session_only")) if stats else False
-                with SessionLocal() as db:
+                changes: dict = {}
+                eff_limit = limit
+                if profile_limit is not None:
+                    eff_limit = int(profile_limit or 0)
+                    changes["volume_limit_bytes"] = eff_limit
+                if profile_expiry is not None:
+                    changes["expires_at"] = profile_expiry
+                if profile_start is not None:
+                    changes["created_at"] = profile_start
+                if not stats:
+                    _updates.append((acc_id, changes, None))
+                    continue
+                session_only = bool(stats.get("_session_only"))
+                dl = _stat_bytes(stats.get("total-download", 0))
+                ul = _stat_bytes(stats.get("total-upload", 0))
+                if session_only:
+                    dl = max(int(_cur_dl or 0), dl)
+                    ul = max(int(_cur_ul or 0), ul)
+                used = dl + ul
+                changes["volume_used_bytes"] = used
+                changes["download_used_bytes"] = dl
+                changes["upload_used_bytes"] = ul
+                audit = None
+                if eff_limit and used >= eff_limit:
+                    try:
+                        um.disable_user(server_id, username)
+                    except MikroTikClientError:
+                        pass
+                    changes["status"] = "suspended"
+                    audit = {"used": used, "limit": eff_limit}
+                _updates.append((acc_id, changes, audit))
+            except Exception:  # noqa: BLE001 - یک اکانت خراب کل سینک را نخواباند
+                continue
+        if _updates:
+            with SessionLocal() as db:
+                for acc_id, changes, audit in _updates:
                     acc = db.get(UserAccount, acc_id)
                     if not acc:
                         continue
-                    eff_limit = limit
-                    if profile_limit is not None:
-                        acc.volume_limit_bytes = int(profile_limit or 0)
-                        eff_limit = acc.volume_limit_bytes
-                    if profile_expiry is not None:
-                        acc.expires_at = profile_expiry
-                    if profile_start is not None:
-                        acc.created_at = profile_start
-                    if not stats:
-                        db.commit()
-                        continue
-                    dl = _stat_bytes(stats.get("total-download", 0))
-                    ul = _stat_bytes(stats.get("total-upload", 0))
-                    if session_only:
-                        dl = max(int(acc.download_used_bytes or 0), dl)
-                        ul = max(int(acc.upload_used_bytes or 0), ul)
-                    used = dl + ul
-                    acc.volume_used_bytes = used
-                    acc.download_used_bytes = dl
-                    acc.upload_used_bytes = ul
-                    limit = eff_limit
-                    if limit and used >= limit:
-                        try:
-                            um.disable_user(server_id, username)
-                        except MikroTikClientError:
-                            pass
-                        acc.status = "suspended"
+                    for _k, _v in changes.items():
+                        setattr(acc, _k, _v)
+                    if audit is not None:
                         db.add(AuditLog(actor_type="system", action="account_volume_exhausted",
                                         entity="user_account", entity_id=acc.id,
-                                        detail={"used": used, "limit": limit}))
-                    db.commit()
-            except Exception:  # noqa: BLE001 - یک اکانت خراب کل سینک را نخواباند
-                continue
+                                        detail=audit))
+                db.commit()
 
 
 def _backup_dir() -> Path:
@@ -193,6 +209,15 @@ def backup_job():
     try:
         if url.startswith("sqlite"):
             src = Path(url.replace("sqlite:///", ""))
+            # در حالت WAL داده‌های تازه ممکن است در فایل -wal باشند؛ قبل از کپی
+            # خام فایل، checkpoint تا همه‌چیز داخل فایل اصلی بنشیند (نسخه 1.3.107)
+            try:
+                import sqlite3 as _sqlite3
+                _chk = _sqlite3.connect(str(src))
+                _chk.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                _chk.close()
+            except Exception:  # noqa: BLE001
+                pass
             raw = src.read_bytes()
             suffix = ".db.enc"
         else:
@@ -321,17 +346,18 @@ async def send_expiry_reminders(bot):
     now = _now()
     soon = now + timedelta(days=3)
     with SessionLocal() as db:
+        # فقط ستون‌های لازم به‌جای کل Entity اکانت (نسخه 1.3.107)
         rows = db.execute(
-            select(UserAccount, User.telegram_id)
+            select(UserAccount.username, UserAccount.expires_at, User.telegram_id)
             .join(User, User.id == UserAccount.user_id)
             .where(UserAccount.status == "active",
                    UserAccount.expires_at.isnot(None))
         ).all()
         # یادآوری تمدید برای مدیر اصلی ارسال نمی‌شود (نسخه 1.3.106)
-        _owner_tgs = {tg for _a, tg in rows if _is_owner_tg_id(db, tg)}
-        targets = [(tg, a.username, _aware(a.expires_at)) for a, tg in rows
+        _owner_tgs = {tg for _un, _exp, tg in rows if _is_owner_tg_id(db, tg)}
+        targets = [(tg, un, _aware(exp)) for un, exp, tg in rows
                    if tg not in _owner_tgs
-                   and now <= _aware(a.expires_at) <= soon]
+                   and now <= _aware(exp) <= soon]
     from app.bot.common import (fmt_dt as _fmt_dt_jalali, result_keyboard as _result_keyboard,
                                 track_sent_message as _track_sent)
     for tg, username, expires_at in targets:
@@ -361,23 +387,25 @@ def auto_renew_job():
         now = _now()
         horizon = now + timedelta(days=1)
         floor = now - timedelta(days=7)
-        rows = db.query(UserAccount).filter(
-            UserAccount.user_id.isnot(None), UserAccount.status == "active",
-            UserAccount.expires_at.isnot(None),
-            UserAccount.product_id.isnot(None)).all()
+        # یک کوئری ستونی با join (به‌جای لود همه اکانت‌ها و get تکراری کاربر/محصول — نسخه 1.3.107)
+        rows = db.execute(
+            select(UserAccount.id, UserAccount.user_id, UserAccount.product_id,
+                   UserAccount.server_id, UserAccount.expires_at, Product.price)
+            .join(User, User.id == UserAccount.user_id)
+            .join(Product, Product.id == UserAccount.product_id)
+            .where(UserAccount.user_id.isnot(None), UserAccount.status == "active",
+                   UserAccount.expires_at.isnot(None),
+                   UserAccount.product_id.isnot(None),
+                   User.auto_renew.is_(True))).all()
         targets = []
-        for a in rows:
-            exp = _aware(a.expires_at)
+        for r in rows:
+            exp = _aware(r.expires_at)
             if not (floor <= exp <= horizon):
                 continue
-            u = db.get(User, a.user_id)
-            if u and u.auto_renew:
-                targets.append((a.id, a.user_id, a.product_id, a.server_id, exp))
-    for acc_id, user_id, product_id, server_id, exp in targets:
+            targets.append((r.id, r.user_id, r.product_id, r.server_id, exp,
+                            r.price or 0))
+    for acc_id, user_id, product_id, server_id, exp, price in targets:
         try:
-            with SessionLocal() as db:
-                product = db.get(Product, product_id)
-                price = product.price if product else 0
             if not price or get_balance(user_id) < price:
                 continue
             key = f"autorenew-{acc_id}-{int(exp.timestamp())}"

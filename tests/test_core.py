@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.106")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.107")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.106" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.107" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.106" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.107" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5681,6 +5681,56 @@ _asyncio.run(_jobs106.send_expiry_reminders(_bot106))
 _chats106 = [c.kwargs.get("chat_id") for c in _bot106.send_message.call_args_list]
 check("یادآوری تمدید سرویس برای مدیر اصلی نیامد ولی برای کاربر عادی آمد",
       111 not in _chats106 and 888106 in _chats106)
+
+
+print("== بهینه‌سازی: کش تنظیمات/متن‌ها + ایندکس مرکب + WAL + جاب انقضای ستونی (نسخه 1.3.107) ==")
+from app.models import SystemSetting as _SS107
+admin_service.set_setting("opt107_key", "a")
+_ck107a = admin_service.get_setting("opt107_key")
+admin_service.set_setting("opt107_key", "b")
+_ck107b = admin_service.get_setting("opt107_key")
+admin_service.set_setting("admin_msg_ids:107", "[1]")
+with SessionLocal() as _db107:
+    _row107 = _db107.query(_SS107).filter_by(key="admin_msg_ids:107").first()
+    _row107.value = "[2]"; _db107.commit()
+admin_service.set_message_text("opt107_msg", "متن اول")
+_m107a = admin_service.get_message_text("opt107_msg")
+admin_service.set_message_text("opt107_msg", "متن دوم")
+check("کش تنظیمات و متن‌های نمایشی با setter به‌روز می‌شوند و admin_msg_ids کش نمی‌شود",
+      _ck107a == "a" and _ck107b == "b"
+      and admin_service.get_setting("admin_msg_ids:107") == "[2]"
+      and _m107a == "متن اول"
+      and admin_service.get_message_text("opt107_msg") == "متن دوم")
+from sqlalchemy import inspect as _sa_inspect107, text as _sa_text107
+from app.database import engine as _engine107
+_idx107 = {ix["name"] for ix in _sa_inspect107(_engine107).get_indexes("user_accounts")}
+with _engine107.connect() as _conn107:
+    _jm107 = _conn107.execute(_sa_text107("PRAGMA journal_mode")).scalar()
+check("ایندکس مرکب مسیر داغ ساخته شده و حالت WAL روی SQLite فعال است",
+      "ix_opt_user_accounts_status_expires" in _idx107
+      and str(_jm107).lower() == "wal")
+from datetime import datetime as _dt107, timedelta as _td107, timezone as _tz107
+with SessionLocal() as _db107:
+    _u107 = _db107.query(User).filter_by(telegram_id=888107).first()
+    if not _u107:
+        _u107 = User(telegram_id=888107, first_name="Exp107")
+        _db107.add(_u107); _db107.flush()
+    _db107.add(UserAccount(user_id=_u107.id, username="expacc107", password_encrypted="",
+                           server_id=server_id, status="active",
+                           expires_at=_dt107.now(_tz107.utc) - _td107(days=1)))
+    _db107.commit()
+_dis107 = []
+_orig_dis107 = _jobs106.um.disable_user
+_jobs106.um.disable_user = lambda _sid, _uname: _dis107.append((_sid, _uname))
+try:
+    _jobs106.check_expiry_job()
+finally:
+    _jobs106.um.disable_user = _orig_dis107
+with SessionLocal() as _db107:
+    _acc107 = _db107.query(UserAccount).filter_by(username="expacc107").first()
+check("check_expiry_job اکانت منقضی را روی سرور غیرفعال و وضعیتش را expired می‌کند",
+      (server_id, "expacc107") in _dis107
+      and _acc107 is not None and _acc107.status == "expired")
 
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

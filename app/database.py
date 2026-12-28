@@ -17,9 +17,29 @@ if settings.database_url.startswith("sqlite"):
 engine = create_engine(
     settings.database_url,
     echo=False,
-    pool_pre_ping=True,
+    pool_pre_ping=not settings.database_url.startswith("sqlite"),
     connect_args=connect_args,
 )
+
+if settings.database_url.startswith("sqlite"):
+    # پرگماهای اتصال SQLite برای سبک‌تر و سریع‌تر شدن کار با دیتابیس (نسخه 1.3.107):
+    # WAL یعنی خواندن و نوشتن هم‌زمان قفل هم را نمی‌شکنند؛ بکاپ قبل از کپی فایل
+    # wal_checkpoint(TRUNCATE) می‌زند تا کپی خام کامل باشد.
+    from sqlalchemy import event as _sa_event
+
+    @_sa_event.listens_for(engine, "connect")
+    def _sqlite_pragmas(dbapi_connection, _record):  # noqa: ANN001
+        try:
+            _cur = dbapi_connection.cursor()
+            _cur.execute("PRAGMA journal_mode=WAL")
+            _cur.execute("PRAGMA synchronous=NORMAL")
+            _cur.execute("PRAGMA busy_timeout=5000")
+            _cur.execute("PRAGMA cache_size=-8000")
+            _cur.execute("PRAGMA temp_store=MEMORY")
+            _cur.execute("PRAGMA mmap_size=268435456")
+            _cur.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
@@ -185,7 +205,34 @@ def _ensure_added_columns() -> None:
     except Exception:  # noqa: BLE001 — مهاجرت نباید جلوی استارت ربات را بگیرد
         pass
 
+def _ensure_indexes() -> None:
+    """ایندکس‌های مرکب مسیرهای داغ روی دیتابیس موجود (نسخه 1.3.107).
+
+    idempotent است (IF NOT EXISTS) و روی SQLite و PostgreSQL هر دو کار می‌کند؛
+    جدول‌های موجود روی دیتابیس قدیمی ایندکس‌های جدید مدل را نمی‌گیرند، پس
+    ایندکس‌های پرکاربرد جاب‌ها و گزارش‌ها اینجا ساخته می‌شوند.
+    """
+    wanted = [
+        ("ix_opt_user_accounts_status_expires", "user_accounts", "status, expires_at"),
+        ("ix_opt_users_referrer_id", "users", "referrer_id"),
+        ("ix_opt_orders_status_created", "orders", "status, created_at"),
+        ("ix_opt_payment_receipts_status", "payment_receipts", "status"),
+        ("ix_opt_commissions_beneficiary_status", "commissions",
+         "beneficiary_user_id, status"),
+    ]
+    try:
+        _tables = set(inspect(engine).get_table_names())
+        with engine.begin() as conn:
+            for _name, _table, _cols in wanted:
+                if _table in _tables:
+                    conn.execute(text(
+                        f"CREATE INDEX IF NOT EXISTS {_name} ON {_table} ({_cols})"))
+    except Exception:  # noqa: BLE001 — مهاجرت نباید جلوی استارت ربات را بگیرد
+        pass
+
+
 _ensure_added_columns()
+_ensure_indexes()
 
 
 class Base(DeclarativeBase):

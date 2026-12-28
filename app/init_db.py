@@ -2,7 +2,7 @@
 from __future__ import annotations
 from sqlalchemy import select, func
 
-from app.database import engine, SessionLocal, Base
+from app.database import _ensure_indexes, engine, SessionLocal, Base
 from app.models import (
     Admin, BotMessage, ServerLocation, MikroTikServer, SystemSetting,
     TestAccountConfig, Product, BotButton,
@@ -15,6 +15,7 @@ from app.bot.i18n import HELP_TEXT, HELP_TITLE, WELCOME
 def init():
     print("🔧 ساخت جداول دیتابیس...")
     Base.metadata.create_all(bind=engine)
+    _ensure_indexes()  # ایندکس‌های مرکب مسیرهای داغ روی دیتابیس تازه (نسخه 1.3.107)
 
     with SessionLocal() as db:
         # ---------- لوکیشن‌های پیش‌فرض ----------

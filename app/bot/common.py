@@ -291,15 +291,17 @@ def method_fa(m: str) -> str:
 # تنظیمات / متن‌های پویا / حالت تعمیرات
 # ---------------------------------------------------------------------------
 def get_setting_value(key: str, default: str = "") -> str:
-    with SessionLocal() as db:
-        v = db.scalar(select(SystemSetting.value).where(SystemSetting.key == key))
-        return v if v else default
+    # از کش تنظیمات admin_service (نسخه 1.3.107)
+    from app.services.admin_service import get_setting
+    v = get_setting(key, None)
+    return v if v else default
 
 
 def get_text(key: str, fallback: str) -> str:
-    with SessionLocal() as db:
-        v = db.scalar(select(BotMessage.text).where(BotMessage.key == key))
-        return v if v else fallback
+    # از کش متن‌های نمایشی admin_service (نسخه 1.3.107)
+    from app.services.admin_service import get_message_text
+    v = get_message_text(key)
+    return v if v else fallback
 
 
 def is_maintenance() -> bool:
