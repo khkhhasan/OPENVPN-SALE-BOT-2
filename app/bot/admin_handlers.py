@@ -13,8 +13,8 @@ from telegram.ext import ContextTypes
 
 from app.config import settings
 from app.database import SessionLocal, engine
-from app.models import (Admin, BotButton, Order, PaymentReceipt, Product, User,
-                        UserAccount, WalletTransaction)
+from app.models import (Admin, BotButton, MikroTikServer, Order, PaymentReceipt,
+                        Product, User, UserAccount, WalletTransaction)
 from app.version import APP_VERSION
 from app.services import admin_service, updater, wallet as wallet_svc
 # export (openpyxl) تنبل import می‌شود تا استارت ربات سبک بماند (نسخه 1.3.107)
@@ -222,6 +222,8 @@ def _admin_home_content(tg_id: int):
     items = [("🔍 جستجوی تنظیمات", "adm:setsearch")]
     items += [(label, cb) for label, cb, perm in SECTIONS if has_perm(tg_id, perm)]
     items.append(("🧾 رسیدهای در انتظار بررسی", "adm_receipts"))
+    if has_perm(tg_id, "users"):
+        items.append(("📦 بسته‌های رزرو", "adm_reserves"))
     items.append(("💳 کارت پرداخت من", "adm:mycard"))
     if has_perm(tg_id, "users"):
         try:
@@ -320,6 +322,43 @@ async def _show_pending_receipts(update: Update, tg_id: int, notice: str | None 
     await safe_edit(update.callback_query,
                     _prefix + "🧾 رسیدهای در انتظار:\n\n" + "\n".join(lines),
                     reply_markup=menu(rows, "admin"))
+
+
+async def _show_reserve_accounts_admin(update: Update, tg_id: int):
+    """فهرست اکانت‌های دارای «بسته رزرو» (نسخه 1.3.129)؛ مدیر میانی فقط مال کاربران خودش."""
+    if await _deny(update, tg_id, "users"):
+        return
+    _scope = _support_scope_id(tg_id)
+    with SessionLocal() as db:
+        _servers129 = {s.id: s.name for s in db.query(MikroTikServer).all()}
+        _q129 = (db.query(UserAccount, User, Product)
+                 .outerjoin(User, User.id == UserAccount.user_id)
+                 .outerjoin(Product, Product.id == UserAccount.reserve_product_id)
+                 .filter(UserAccount.reserve_product_id.isnot(None)))
+        if _scope is not None:
+            _q129 = _q129.filter(User.support_admin_id == _scope)
+        _q129 = _q129.order_by(UserAccount.expires_at.asc(), UserAccount.id.desc()).limit(100)
+        _rows129 = _q129.all()
+        _lines129, _btns129 = [], []
+        for _a129, _u129, _rp129 in _rows129:
+            _owner129 = (f"@{_u129.username}" if _u129 and _u129.username
+                         else ((_u129.first_name or "") if _u129 else "بدون مالک"))
+            _lines129.append(
+                f"• {_a129.username} — {status_fa(_a129.status)} — مالک: {_owner129} — "
+                f"🖥 {_servers129.get(_a129.server_id, '—')} — "
+                f"📦 رزرو: {(_rp129.name if _rp129 else 'ثبت شده')} "
+                f"({int(_a129.reserve_duration_days or 0)} روزه) — انقضا: {fmt_dt(_a129.expires_at)}")
+            _btns129.append([(f"👤 {_a129.username} 📦", f"adm:acc:{_a129.id}")])
+            if len(_btns129) >= 20:
+                break
+    if not _btns129:
+        await safe_edit(update.callback_query,
+                        "✅ اکانتی با «بسته رزرو» ثبت نشده است.",
+                        reply_markup=back_only("admin"))
+        return
+    await safe_edit(update.callback_query,
+                    f"📦 اکانت‌های دارای بسته رزرو ({len(_btns129)}):\n\n" + "\n".join(_lines129),
+                    reply_markup=menu(_btns129, "admin"))
 
 
 async def _show_my_card(update: Update, tg_id: int, notice: str | None = None):
@@ -869,7 +908,12 @@ def _acc_admin_text(c: dict) -> str:
             f"📦 حجم باقی‌مانده: {fmt_bytes(max(int(c['volume_limit_bytes'] or 0) - int(c['volume_used_bytes'] or 0), 0), '0 B') if c['volume_limit_bytes'] else 'نامحدود'}\n"
             f"🔗 اتصال همزمان مجاز: {c['concurrent_limit']}\n"
             f"🏷️ نوع: {'اضافی' if c['is_extra'] else ('تست' if c['is_test'] else 'اصلی')}\n"
-            f"⏳ مدت باقی‌مانده: {common._remaining_time_label(c['expires_at'])}")
+            f"⏳ مدت باقی‌مانده: {common._remaining_time_label(c['expires_at'])}"
+            + (f"\n📦 بسته رزرو: {_html.escape(str(c.get('reserve_product_name') or 'ثبت شده'))} "
+               f"({int(c.get('reserve_duration_days') or 0)} روزه"
+               + (f"، حجم {fmt_bytes(c.get('reserve_volume_bytes') or 0)}" if c.get("reserve_volume_bytes") else "")
+               + ") — با تمام‌شدن بسته فعلی خودکار فعال می‌شود"
+               if c.get("reserve_product_id") else ""))
 
 
 async def _show_user_card(update: Update, tg_id: int, user_id: int, notice: str = ""):
@@ -892,7 +936,8 @@ async def _show_user_card(update: Update, tg_id: int, user_id: int, notice: str 
              f"🔄 تمدید خودکار: {'روشن' if card['auto_renew'] else 'خاموش'}", "",
              "👤 اکانت‌ها:"]
     for a in card["accounts"]:
-        lines.append(f"• {a['username']} — {status_fa(a['status'])} — "
+        lines.append(f"• {a['username']}" + (" 📦رزرو" if a.get("reserve_product_id") else "")
+                     + f" — {status_fa(a['status'])} — "
                      f"اتصال همزمان: {a['concurrent_limit']} — انقضا: {fmt_dt(a['expires_at'])}")
         _dl = int(a.get("download_used_bytes") or 0)
         _ul = int(a.get("upload_used_bytes") or 0)
@@ -905,7 +950,8 @@ async def _show_user_card(update: Update, tg_id: int, user_id: int, notice: str 
             f" | ⏳ مدت باقی‌مانده: {common._remaining_time_label(a['expires_at'])}")
     _acc_rows = []
     for a in card["accounts"]:
-        _row = [(f"👤 اکانت {a['username']}", f"adm:acc:{a['id']}")]
+        _row = [(f"👤 اکانت {a['username']}" + (" 📦" if a.get("reserve_product_id") else ""),
+                 f"adm:acc:{a['id']}")]
         if _is_super_admin(tg_id):
             # هرجا اکانت نشان داده می‌شود دکمه غیرفعال‌سازی/فعال‌سازی/تمدید هم باشد (نسخه 1.3.122)
             if str(a.get("status") or "") == "active":
@@ -1321,7 +1367,8 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
         _umst_vals = [str(x) for x in (it.get("um_states") or []) if str(x).strip()]
         _umst = f" | state: {','.join(_umst_vals)}" if _umst_vals else ""
         _line = (f"{'🟢' if _valid else '⏰'} {it['username']} — {it['server_name']}"
-                 f" — {_cat_word}{_sh}{_umst}" + (f" | {_badge}" if _badge else ""))
+                 f" — {_cat_word}{_sh}{_umst}" + (" | 📦رزرو" if it.get("has_reserve") else "")
+                 + (f" | {_badge}" if _badge else ""))
         if _text_len + len(_line) + 1 <= 3600:
             lines.append(_line)
             _text_len += len(_line) + 1
@@ -1334,7 +1381,8 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
             _tg_cb = f"adm:allmktset:{_flt}:{page}:1:{_start + _pos}"
         _row = [(_tg_label, _tg_cb)]
         if it.get("bot_account_id"):
-            _row.append((f"👤 {it['username']}", f"adm:acc:{it['bot_account_id']}"))
+            _row.append((f"👤 {it['username']}" + (" 📦" if it.get("has_reserve") else ""),
+                         f"adm:acc:{it['bot_account_id']}"))
         rows.append(_row)
     if not _page_items:
         lines.append("• کاربری برای نمایش نیست.")
@@ -2038,10 +2086,12 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
         _umst_vals = [str(x) for x in (it.get("um_states") or []) if str(x).strip()]
         _umst = f" | state: {','.join(_umst_vals)}" if _umst_vals else ""
         lines.append(f"• {it['username']} — {_st}{_expw}{_umst} — منبع: {src_fa}{_sh}"
+                     + (" | 📦رزرو" if it.get("has_reserve") else "")
                      + (f"\n   {_badge}" if _badge else ""))
         _row = []
         if it.get("bot_account_id"):
-            _row.append((f"👤 {it['username']}", f"adm:acc:{it['bot_account_id']}"))
+            _row.append((f"👤 {it['username']}" + (" 📦" if it.get("has_reserve") else ""),
+                         f"adm:acc:{it['bot_account_id']}"))
         if it.get("disabled"):
             _tg_label, _tg_cb = "▶️ فعال‌سازی/تمدید", f"adm:mktact:{sid}:{page}:{flt}:{fidx}"
         else:
@@ -2707,6 +2757,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return True
     if data == "adm_receipts" or data == "adm:receipts":
         await _show_pending_receipts(update, tg_id)
+        return True
+    if data == "adm_reserves" or data == "adm:reserves":
+        await _show_reserve_accounts_admin(update, tg_id)
         return True
     if data.startswith("receipt:"):
         _, rid, act = data.split(":")

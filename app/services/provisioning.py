@@ -917,7 +917,12 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
                 UserAccount.server_id == server_id)).all():
             _info = {"account_id": a.id, "user_id": a.user_id,
                      "owner_telegram_id": None,
-                     "bot_status": a.status, "bot_expires_at": a.expires_at}
+                     "bot_status": a.status, "bot_expires_at": a.expires_at,
+                     "has_reserve": bool(a.reserve_product_id),
+                     "reserve_product_name": None}
+            if a.reserve_product_id:
+                _rp129 = db.get(Product, a.reserve_product_id)
+                _info["reserve_product_name"] = _rp129.name if _rp129 else None
             if a.user_id:
                 _owner = db.get(User, a.user_id)
                 _info["owner_telegram_id"] = _owner.telegram_id if _owner else None
@@ -950,6 +955,8 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
             "owner_user_id": _bot["user_id"] if _bot else None,
             "owner_telegram_id": _bot["owner_telegram_id"] if _bot else None,
             "bot_status": _bot["bot_status"] if _bot else None,
+            "has_reserve": bool(_bot.get("has_reserve")) if _bot else False,
+            "reserve_product_name": _bot.get("reserve_product_name") if _bot else None,
             "expiry_category": _exp_cat,
             "um_states": m["um_states"], "um_profiles": m["um_profiles"],
         })

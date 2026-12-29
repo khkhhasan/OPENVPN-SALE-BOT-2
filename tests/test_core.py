@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.128")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.129")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.128" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.129" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.128" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.129" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -7408,5 +7408,140 @@ finally:
     um.renew_user = _orig_renew128  # type: ignore
     um.ensure_profile_and_limitation = _orig_ensure128  # type: ignore
     um.get_user_password = _orig_getpw128  # type: ignore
+
+
+
+print("== نمایش بسته رزرو همه‌جا: کاربر و مدیر (نسخه 1.3.129) ==")
+_p129_old = admin_service.create_product({
+    "name": "Prod129Old", "price": 100000, "duration_days": 30,
+    "volume_bytes": 1024 ** 3})
+_p129_res = admin_service.create_product({
+    "name": "Prod129Reserve", "price": 150000, "duration_days": 60,
+    "volume_bytes": 2 * 1024 ** 3})
+with SessionLocal() as _db129:
+    _u129a = User(telegram_id=8881291, first_name="ResA129", username="res129a",
+                  status="active", support_admin_id=_akbar_id)
+    _u129b = User(telegram_id=8881292, first_name="ResB129", username="res129b",
+                  status="active")
+    _db129.add(_u129a); _db129.add(_u129b); _db129.flush()
+    _acc129a = UserAccount(
+        user_id=_u129a.id, username="res129accA",
+        password_encrypted=encrypt("Pw129a"), server_id=server_id,
+        product_id=_p129_old.id, status="active", expires_at=_future126,
+        volume_limit_bytes=1024 ** 3, volume_used_bytes=10,
+        reserve_product_id=_p129_res.id, reserve_duration_days=60,
+        reserve_volume_bytes=2 * 1024 ** 3)
+    _acc129b = UserAccount(
+        user_id=_u129b.id, username="res129accB",
+        password_encrypted=encrypt("Pw129b"), server_id=server_id,
+        product_id=_p129_old.id, status="active", expires_at=_future126,
+        volume_limit_bytes=1024 ** 3, volume_used_bytes=10,
+        reserve_product_id=_p129_res.id, reserve_duration_days=60,
+        reserve_volume_bytes=2 * 1024 ** 3)
+    _acc129c = UserAccount(
+        user_id=_u129b.id, username="res129accC",
+        password_encrypted=encrypt("Pw129c"), server_id=server_id,
+        product_id=_p129_old.id, status="active", expires_at=_future126,
+        volume_limit_bytes=1024 ** 3, volume_used_bytes=10)
+    _db129.add(_acc129a); _db129.add(_acc129b); _db129.add(_acc129c)
+    _db129.commit()
+    _u129a_id, _u129b_id = _u129a.id, _u129b.id
+    _acc129a_id, _acc129b_id, _acc129c_id = _acc129a.id, _acc129b.id, _acc129c.id
+
+def _btn_labels129(_q):
+    _mk = _q.edit_message_text.call_args.kwargs.get("reply_markup")
+    return [b.text for _r in _mk.inline_keyboard for b in _r] if _mk else []
+
+# ۱) لیست اکانت‌های کاربر: نشان 📦رزرو فقط کنار اکانت دارای رزرو
+_upd129, _q129 = _fake_cb("accounts", tg=8881292)
+_asyncio.run(_usr_h.handle_callback(_upd129, _NS(user_data={}, bot=_AMock()), "accounts", 8881292))
+_labels129 = _btn_labels129(_q129)
+check("لیست «اکانت‌های من»: کنار اکانت دارای بسته رزرو نشان 📦رزرو هست و کنار بقیه نیست",
+      any("res129accB" in t and "📦رزرو" in t for t in _labels129)
+      and any("res129accC" in t and "📦رزرو" not in t for t in _labels129))
+
+# ۲) جزئیات اکانت کاربر: نام + مدت + حجم رزرو
+_upd129d, _q129d = _fake_cb(f"acc:{_acc129a_id}", tg=8881291)
+_asyncio.run(_usr_h.handle_callback(
+    _upd129d, _NS(user_data={}, bot=_AMock()), f"acc:{_acc129a_id}", 8881291))
+_txt129d = str(_q129d.edit_message_text.call_args.args[0])
+check("جزئیات اکانت کاربر: خط بسته رزرو با نام محصول، مدت و حجم نشان داده می‌شود",
+      "بسته رزرو: Prod129Reserve" in _txt129d and "60 روزه" in _txt129d and "2.0 GB" in _txt129d)
+
+# ۳) صفحه اکانت در پنل مدیریت: خط رزرو
+_upd129a2, _q129a2 = _fake_cb(f"adm:acc:{_acc129a_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd129a2, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_acc129a_id}", 111))
+_txt129a2 = str(_q129a2.edit_message_text.call_args.args[0])
+check("صفحه اکانت مدیر: بسته رزرو با نام محصول نمایش داده می‌شود",
+      "بسته رزرو" in _txt129a2 and "Prod129Reserve" in _txt129a2)
+
+# ۴) کارت کاربر مدیر: نشان رزرو در خط اکانت
+_upd129u, _q129u = _fake_cb(f"adm:user:{_u129a_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd129u, _NS(user_data={}, bot=_AMock()), f"adm:user:{_u129a_id}", 111))
+_txt129u = str(_q129u.edit_message_text.call_args.args[0])
+check("کارت کاربر در پنل مدیریت: کنار اکانت دارای رزرو نشان 📦رزرو هست",
+      "res129accA" in _txt129u and "📦رزرو" in _txt129u)
+
+# ۵) صفحه اختصاصی «بسته‌های رزرو»: مدیر اصلی همه، مدیر میانی فقط مال خودش
+_upd129r, _q129r = _fake_cb("adm_reserves", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd129r, _NS(user_data={}, bot=_AMock()), "adm_reserves", 111))
+_txt129r = str(_q129r.edit_message_text.call_args.args[0])
+_upd129r2, _q129r2 = _fake_cb("adm_reserves", tg=2001)
+_asyncio.run(_adm_h.handle_callback(
+    _upd129r2, _NS(user_data={}, bot=_AMock()), "adm_reserves", 2001))
+_txt129r2 = str(_q129r2.edit_message_text.call_args.args[0])
+check("صفحه «بسته‌های رزرو» مدیر: مدیر اصلی همه رزروها را می‌بیند، میانی فقط کاربران خودش را",
+      "res129accA" in _txt129r and "res129accB" in _txt129r and "Prod129Reserve" in _txt129r
+      and "res129accA" in _txt129r2 and "res129accB" not in _txt129r2)
+
+# ۶) دکمه صفحه رزروها در خانه پنل مدیریت
+_home129_txt, _home129_mk = _adm_h._admin_home_content(111)
+_home129_labels = [b.text for _r in _home129_mk.inline_keyboard for b in _r]
+check("خانه پنل مدیریت: دکمه «📦 بسته‌های رزرو» هست",
+      any("بسته‌های رزرو" in t for t in _home129_labels))
+
+# ۷) فهرست میکروتیک: فلگ has_reserve از پروویژنینگ + نشان در نمای «همه سرورها»
+_orig_fetch129 = _prov_exp.um.fetch_existing_users
+_orig_vol129 = _prov_exp.um.get_all_volume_limits
+_orig_exp129 = _prov_exp.um.get_all_expiries
+_orig_starts129 = _prov_exp.um.get_all_starts
+_prov_exp.um.fetch_existing_users = lambda _sid: (
+    [{"source": "user-manager", "username": "res129accA", "disabled": False, "shared_users": 1},
+     {"source": "user-manager", "username": "res129accC", "disabled": False, "shared_users": 1}], [])
+_prov_exp.um.get_all_volume_limits = lambda _sid: {}
+_prov_exp.um.get_all_expiries = lambda _sid: {}
+_prov_exp.um.get_all_starts = lambda _sid: {}
+try:
+    _d129 = _prov_exp.list_mikrotik_users_for_admin(server_id)
+finally:
+    _prov_exp.um.fetch_existing_users = _orig_fetch129
+    _prov_exp.um.get_all_volume_limits = _orig_vol129
+    _prov_exp.um.get_all_expiries = _orig_exp129
+    _prov_exp.um.get_all_starts = _orig_starts129
+_items129 = {i["username"]: i for i in _d129["items"]}
+check("فهرست میکروتیک (پروویژنینگ): اکانت دارای رزرو has_reserve و نام محصول رزرو دارد",
+      _items129["res129accA"].get("has_reserve") is True
+      and _items129["res129accA"].get("reserve_product_name") == "Prod129Reserve"
+      and _items129["res129accC"].get("has_reserve") is False)
+_orig_lmfa129 = _adm_h.list_mikrotik_users_for_admin
+_adm_h.list_mikrotik_users_for_admin = lambda _sid: {  # type: ignore
+    "items": [{"username": "res129accA", "in_bot": True, "bot_account_id": _acc129a_id,
+               "disabled": False, "shared_users": 1, "sources": ["user-manager"],
+               "expiry_category": "valid", "um_states": [], "um_profiles": [],
+               "owner_telegram_id": 8881291, "has_reserve": True,
+               "reserve_product_name": "Prod129Reserve"}],
+    "errors": [], "server_name": "Srv129"}
+try:
+    _upd129m, _q129m = _fake_cb("adm:allusersmkt", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd129m, _NS(user_data={}, bot=_AMock()), "adm:allusersmkt", 111))
+    _txt129m = str(_q129m.edit_message_text.call_args.args[0])
+finally:
+    _adm_h.list_mikrotik_users_for_admin = _orig_lmfa129  # type: ignore
+check("نمای «همه کاربران میکروتیک»: کنار کاربر دارای رزرو نشان 📦رزرو در متن فهرست هست",
+      "res129accA" in _txt129m and "📦رزرو" in _txt129m)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

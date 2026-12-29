@@ -459,7 +459,8 @@ async def _show_accounts(update: Update, tg_id: int):
     with SessionLocal() as db:
         uid = db.scalar(select(User.id).where(User.telegram_id == tg_id))
         accounts = db.query(UserAccount).filter(UserAccount.user_id == uid).all()
-        items = [(f"👤 {a.username} — {status_fa(a.status)}", f"acc:{a.id}")
+        items = [(f"👤 {a.username} — {status_fa(a.status)}"
+                  + (" 📦رزرو" if a.reserve_product_id else ""), f"acc:{a.id}")
                  for a in accounts]
     if not items:
         await safe_edit(update.callback_query, "شما هنوز اکانتی ندارید.",
@@ -545,7 +546,10 @@ async def _show_account_detail(update: Update, tg_id: int, acc_id: int):
             f"اتصال همزمان مجاز: {card['concurrent_limit']}\n"
             + ("نوع: اکانت اضافی\n" if card["is_extra"] else "")
             + ("نوع: اکانت تست\n" if card["is_test"] else "")
-            + (f"📦 بسته رزرو: {card.get('reserve_product_name') or 'ثبت شده'} — با تمام‌شدن بسته فعلی (حجم یا زمان) خودکار فعال می‌شود\n"
+            + (f"📦 بسته رزرو: {card.get('reserve_product_name') or 'ثبت شده'}"
+               f" ({card.get('reserve_duration_days') or 0} روزه"
+               + (f"، حجم {fmt_bytes(card.get('reserve_volume_bytes') or 0)}" if card.get("reserve_volume_bytes") else "")
+               + f") — با تمام‌شدن بسته فعلی (حجم یا زمان) خودکار فعال می‌شود\n"
                if card.get("reserve_product_id") else "")
             + (f"🔒 کانفیگ و رمز عبور پس از تمدید دوم فعال می‌شود "
                f"(تمدید انجام‌شده: {card.get('renewals_count', 0)} از ۲)\n"
