@@ -20,7 +20,8 @@ from app.services.orders import (
     refund_wallet_deduction,
 )
 from app.services.provisioning import (
-    account_config_result, add_extra_account, create_identity_request,
+    activate_reserve_package, account_config_result, add_extra_account,
+    create_identity_request,
     delete_extra_account, gen_account_username, get_pending_identity_request,
     provision_order, claim_account, claim_unclaimed_account,
 )
@@ -188,6 +189,8 @@ async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
                           "واریز می‌شود و در خرید بعدی می‌توانید آن را از مبلغ کل کم کنید.\n")
             if context.user_data.get("mode") == "renew":
                 lines += "🔄 با این تمدید، مصرف اکانت شما صفر می‌شود.\n"
+            if context.user_data.get("mode") == "reserve":
+                lines += "📦 این خرید «بسته رزرو» است: وقتی بسته فعلی تمام شود خودکار فعال می‌شود.\n"
             lines += "\n💳 روش پرداخت را انتخاب کنید:"
     # کسر اختیاری موجودی کیف پول از مبلغ کل (نسخه 1.3.94) — پیش‌فرض خاموش است.
     _balance = wallet_svc.get_balance(_uid) if _uid else 0
@@ -218,6 +221,7 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
     pid = context.user_data.get("buy_pid")
     sid = context.user_data.get("buy_sid")
     renew_acc_id = context.user_data.get("renew_acc_id")
+    reserve_acc_id = context.user_data.get("reserve_acc_id")
 
     with SessionLocal() as db:
         user = db.scalar(stmt_user(tg_id))
@@ -228,8 +232,9 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return
         user_id = user.id
         account_id = None
-        if mode == "renew":
-            acc = db.get(UserAccount, renew_acc_id) if renew_acc_id else None
+        if mode in ("renew", "reserve"):
+            _target_acc_id = reserve_acc_id if mode == "reserve" else renew_acc_id
+            acc = db.get(UserAccount, _target_acc_id) if _target_acc_id else None
             if not acc or acc.user_id != user_id:
                 await safe_edit(q, "⛔ این اکانت متعلق به شما نیست.",
                                 reply_markup=back_only("main"))
@@ -247,6 +252,14 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("main"))
         return
     order_id, order_amount = order.id, order.amount
+    if mode == "reserve" and account_id:
+        # علامت «بسته رزرو» روی سفارش تا پروویژنینگ (فوری یا پس از تأیید رسید) رزرو ثبت کند (نسخه 1.3.128)
+        with SessionLocal() as db:
+            _ord_r = db.get(Order, order_id)
+            _snap_r = dict(_ord_r.commission_snapshot or {})
+            _snap_r["reserve_account_id"] = account_id
+            _ord_r.commission_snapshot = _snap_r
+            db.commit()
     _ref_credit = int((order.commission_snapshot or {}).get("referral_discount_amount") or 0)
 
     if order.status == "paid":
@@ -332,6 +345,18 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _renew_note = ("\n🔑 رمز شما تغییر نکرد؛ چون رمز فعلی در ربات ثبت نبود و از سرور هم خوانده نشد، "
                        "مصرف روی سرور در این تمدید صفر نشد (کانفیگ فعلی‌تان همچنان معتبر است).")
     expiry = fmt_dt(result["expires_at"])
+    if mode == "reserve":
+        await safe_edit(q, f"✅ بسته رزرو ثبت شد!\n"
+                        f"📦 محصول رزرو: {product.name}\n"
+                        f"👤 اکانت: {result['username']}\n"
+                        f"📅 انقضای بسته فعلی: {fmt_dt(result['expires_at'])}\n"
+                        "وقتی بسته فعلی تمام شود (حجم یا زمان)، بسته رزرو خودکار فعال می‌شود "
+                        "و مصرف صفر می‌گردد. تا آن موقع اکانت فعلی‌تان بدون هیچ تغییری کار می‌کند."
+                        + _credit_note,
+                        reply_markup=back_only("accounts"))
+        if not common.credentials_locked(result):
+            await common.deliver_account(context.bot, tg_id, result, back="accounts")
+        return
     if common.credentials_locked(result):
         # تمدید اکانت ایمپورت‌شده (قبل از تمدید دوم): کانفیگ/رمز تحویل نمی‌شود، فقط تمدید انجام شده است.
         _lock_note = ("📊 مصرف شما صفر شد و رمزتان تغییر نکرد؛ کانفیگ و رمز عبور پس از تمدید دوم تحویل داده می‌شود و فعلاً فقط امکان تمدید فعال است."
@@ -444,6 +469,57 @@ async def _show_accounts(update: Update, tg_id: int):
                     reply_markup=list_keyboard(items, "main", cols=1))
 
 
+async def _show_reserve_products(update: Update, context, acc_id: int, tg_id: int):
+    """انتخاب محصول برای «بسته رزرو» اکانت فعلی (نسخه 1.3.128)."""
+    with SessionLocal() as db:
+        uid = db.scalar(select(User.id).where(User.telegram_id == tg_id))
+        acc = db.get(UserAccount, acc_id)
+        if not acc or acc.user_id != uid:
+            await safe_edit(update.callback_query, "⛔ این اکانت متعلق به شما نیست.",
+                            reply_markup=back_only("main"))
+            return
+        if acc.reserve_product_id:
+            await safe_edit(update.callback_query,
+                            "📦 شما همین حالا روی این اکانت «بسته رزرو» دارید؛ "
+                            "با تمام‌شدن بسته فعلی خودکار فعال می‌شود.",
+                            reply_markup=back_only("accounts"))
+            return
+        products = db.query(Product).filter(
+            Product.is_active.is_(True), Product.is_hidden.is_(False)
+        ).order_by(Product.sort).all()
+        db.expunge_all()
+    context.user_data["mode"] = "reserve"
+    context.user_data["reserve_acc_id"] = acc_id
+    context.user_data.pop("renew_acc_id", None)
+    rows = [[(f"{p.name} — {rial(p.price)}", f"reserveprod:{p.id}")] for p in products]
+    await safe_edit(update.callback_query,
+                    "📦 محصول «بسته رزرو» را انتخاب کنید:\n"
+                    "این بسته الان روی اکانت‌تان اعمال نمی‌شود؛ وقتی بسته فعلی تمام شود "
+                    "(حجم یا زمان)، خودکار فعال می‌شود و مصرف صفر می‌گردد:",
+                    reply_markup=menu(rows, "accounts"))
+
+
+async def _show_reserve_activate_confirm(update: Update, tg_id: int, acc_id: int):
+    """صفحه تأیید فعال‌سازی دستی بسته رزرو (نسخه 1.3.128)."""
+    uid = user_id_by_tg(tg_id)
+    card = admin_service.get_account_card(acc_id)
+    if not card or card["user_id"] != uid:
+        await safe_edit(update.callback_query, "⛔ این اکانت متعلق به شما نیست.",
+                        reply_markup=back_only("accounts"))
+        return
+    if not card.get("reserve_product_id"):
+        await safe_edit(update.callback_query, "⚠️ برای این اکانت بسته رزروی ثبت نشده است.",
+                        reply_markup=back_only(f"acc:{acc_id}"))
+        return
+    await safe_edit(
+        update.callback_query,
+        f"🔄 بسته رزرو «{card.get('reserve_product_name') or ''}» همین حالا روی اکانت "
+        f"«{card['username']}» فعال شود؟\n\n"
+        "با تأیید، باقی‌مانده حجم و مدت بسته فعلی می‌سوزد و بسته رزرو از همین لحظه "
+        "شروع می‌شود (مصرف صفر و رمزتان بدون تغییر).",
+        reply_markup=menu([[("✅ بله، فعال کن", f"resactok:{acc_id}")]], f"acc:{acc_id}"))
+
+
 async def _show_account_detail(update: Update, tg_id: int, acc_id: int):
     uid = user_id_by_tg(tg_id)
     card = admin_service.get_account_card(acc_id)
@@ -469,6 +545,8 @@ async def _show_account_detail(update: Update, tg_id: int, acc_id: int):
             f"اتصال همزمان مجاز: {card['concurrent_limit']}\n"
             + ("نوع: اکانت اضافی\n" if card["is_extra"] else "")
             + ("نوع: اکانت تست\n" if card["is_test"] else "")
+            + (f"📦 بسته رزرو: {card.get('reserve_product_name') or 'ثبت شده'} — با تمام‌شدن بسته فعلی (حجم یا زمان) خودکار فعال می‌شود\n"
+               if card.get("reserve_product_id") else "")
             + (f"🔒 کانفیگ و رمز عبور پس از تمدید دوم فعال می‌شود "
                f"(تمدید انجام‌شده: {card.get('renewals_count', 0)} از ۲)\n"
                if common.credentials_locked(card) else ""))
@@ -480,6 +558,10 @@ async def _show_account_detail(update: Update, tg_id: int, acc_id: int):
         rows.append([("⏳ درخواست تأیید هویت ارسال شد" if _pending_idv
                       else "🪪 درخواست تأیید هویت از مدیر", f"idvreq:{acc_id}")])
     rows.append([("🔄 تمدید", f"renewacc:{acc_id}")])
+    if card.get("reserve_product_id"):
+        rows.append([("🔄 فعال‌سازی بسته رزرو", f"resact:{acc_id}")])
+    else:
+        rows.append([("📦 خرید بسته رزرو", f"resacc:{acc_id}")])
     if card["is_extra"]:
         rows.append([("🗑 حذف اکانت اضافی", f"accextradel:{acc_id}")])
     elif not card["is_test"]:
@@ -1007,6 +1089,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     elif data.startswith("renewprod:"):
         context.user_data["buy_pid"] = int(data.split(":")[1])
         await _show_confirm(update, context)
+    elif data.startswith("reserveprod:"):
+        context.user_data["buy_pid"] = int(data.split(":")[1])
+        await _show_confirm(update, context)
     elif data.startswith("server:"):
         context.user_data["buy_sid"] = int(data.split(":")[1])
         await _show_confirm(update, context)
@@ -1027,6 +1112,23 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _show_renew_accounts(update, tg_id)
     elif data.startswith("renewacc:"):
         await _show_renew_products(update, context, int(data.split(":")[1]), tg_id)
+    elif data.startswith("resacc:"):
+        await _show_reserve_products(update, context, int(data.split(":")[1]), tg_id)
+    elif data.startswith("resactok:"):
+        _acc_id_r = int(data.split(":")[1])
+        try:
+            _res_r = await asyncio.to_thread(activate_reserve_package, _acc_id_r, "user", tg_id)
+        except (ValueError, MikroTikClientError) as _e_r:
+            await safe_edit(q, f"⚠️ فعال‌سازی بسته رزرو انجام نشد: {_e_r}",
+                            reply_markup=back_only(f"acc:{_acc_id_r}"))
+        else:
+            await safe_edit(q, f"✅ بسته رزرو فعال شد!\n"
+                            f"📦 محصول جدید: {_res_r.get('activated_product')}\n"
+                            f"📅 انقضا: {fmt_dt(_res_r['expires_at'])}\n"
+                            "📊 مصرف شما صفر شد و رمزتان تغییر نکرد؛ کافی است یک‌بار وصل مجدد کنید.",
+                            reply_markup=back_only(f"acc:{_acc_id_r}"))
+    elif data.startswith("resact:"):
+        await _show_reserve_activate_confirm(update, tg_id, int(data.split(":")[1]))
     elif data == "wallet":
         await _show_wallet(update, tg_id)
     elif data == "wallet_tx":

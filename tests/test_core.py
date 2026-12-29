@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.127")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.128")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.127" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.128" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.127" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.128" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -7162,5 +7162,251 @@ check("اعلان رسید به مدیر: نام محصول، مبلغ سفار�
       _rc127.status == "pending"
       and any("Receipt127ProdB" in t and _common.rial(222000) in t
               and _common.rial(200000) in t for t in _sent_texts127))
+
+
+
+print("== هشدار ۹۰٪ حجم + بسته رزرو (نسخه 1.3.128) ==")
+from app.scheduler.jobs import volume_reserve_job as _vrj128
+_renew128_calls = []
+_ensure128_calls = []
+def _renew128(_sid, _uname, _prof, _conc=None, concurrent_connections=None, password=None):
+    _renew128_calls.append((_sid, _uname, _prof,
+                            _conc if _conc is not None else concurrent_connections,
+                            password))
+def _ensure128(_sid, _pname, _vol, _val="30d"):
+    _ensure128_calls.append((_sid, _pname, _vol, _val))
+    return f"prof128-{_pname}"
+_pw128_by_user = {}
+_orig_renew128 = um.renew_user
+_orig_ensure128 = um.ensure_profile_and_limitation
+_orig_getpw128 = um.get_user_password
+um.renew_user = _renew128  # type: ignore
+um.ensure_profile_and_limitation = _ensure128  # type: ignore
+um.get_user_password = lambda _sid, _u: _pw128_by_user.get(_u)  # type: ignore
+try:
+    _p128_old = admin_service.create_product({
+        "name": "Prod128Old", "price": 100000, "duration_days": 30,
+        "volume_bytes": 1024 ** 3})
+    _p128_res = admin_service.create_product({
+        "name": "Prod128Reserve", "price": 200000, "duration_days": 45,
+        "volume_bytes": 5 * 1024 ** 3})
+    # --- الف) هشدار ۹۰٪: زیر ۹۰ هیچ، روی ۹۰ یک‌بار، تکرار نمی‌شود ---
+    with SessionLocal() as _db128:
+        _u128 = User(telegram_id=8881281, first_name="Warn128", status="active")
+        _db128.add(_u128); _db128.flush()
+        _acc128 = UserAccount(
+            user_id=_u128.id, username="warn128acc",
+            password_encrypted=encrypt("Warn128pw"), server_id=server_id,
+            product_id=_p128_old.id, status="active", expires_at=_future126,
+            volume_limit_bytes=1000, volume_used_bytes=899,
+            download_used_bytes=899, upload_used_bytes=0)
+        _db128.add(_acc128); _db128.commit()
+        _u128_id, _acc128_id = _u128.id, _acc128.id
+    _bot128 = _AMock()
+    _asyncio.run(_vrj128(_bot128))
+    _sent128 = [c for c in _bot128.send_message.await_args_list
+                if c.kwargs.get("chat_id") == 8881281]
+    check("هشدار حجم: زیر ۹۰٪ هیچ پیامی نمی‌آید", len(_sent128) == 0)
+    with SessionLocal() as _db128b:
+        _db128b.query(UserAccount).filter_by(id=_acc128_id).update(
+            {"volume_used_bytes": 900, "download_used_bytes": 900})
+        _db128b.commit()
+    _bot128 = _AMock()
+    _asyncio.run(_vrj128(_bot128))
+    _sent128 = [c for c in _bot128.send_message.await_args_list
+                if c.kwargs.get("chat_id") == 8881281]
+    _txt128w = _sent128[0].kwargs.get("text", "") if _sent128 else ""
+    _cbs128w = _markup_cbs(_sent128[0].kwargs.get("reply_markup")) if _sent128 else []
+    with SessionLocal() as _db128c:
+        _flag128 = _db128c.query(UserAccount.volume_warned_90).filter_by(id=_acc128_id).scalar()
+    check("هشدار حجم: روی ۹۰٪ پیام با دکمه تمدید و خرید بسته رزرو می‌آید و علامت می‌خورد",
+          len(_sent128) == 1 and "90٪" in _txt128w
+          and f"renewacc:{_acc128_id}" in _cbs128w and f"resacc:{_acc128_id}" in _cbs128w
+          and _flag128 is True)
+    _bot128 = _AMock()
+    _asyncio.run(_vrj128(_bot128))
+    _sent128b = [c for c in _bot128.send_message.await_args_list
+                 if c.kwargs.get("chat_id") == 8881281]
+    check("هشدار حجم: در همان دوره دوباره ارسال نمی‌شود", len(_sent128b) == 0)
+
+    # --- ب) تمدید، علامت هشدار را ریست می‌کند ---
+    _o128b = orders.create_order(_u128_id, _p128_old.id, "wallet", server_id=server_id,
+                                 account_id=_acc128_id, idempotency_key="v128-renew-reset-warn")
+    orders.mark_paid(_o128b.id)
+    _r128b = provisioning.provision_order(_o128b.id)
+    with SessionLocal() as _db128d:
+        _flag128b = _db128d.query(UserAccount.volume_warned_90).filter_by(id=_acc128_id).scalar()
+    check("تمدید اکانت: علامت هشدار ۹۰٪ ریست و مصرف صفر می‌شود",
+          _flag128b is False and _r128b.get("usage_zeroed"))
+
+    # --- ج) ثبت بسته رزرو با سفارش (پروویژنینگ): اکانت فعلی دست نمی‌خورد ---
+    _renew128_calls.clear()
+    _o128c = orders.create_order(_u128_id, _p128_res.id, "wallet", server_id=server_id,
+                                 account_id=_acc128_id, idempotency_key="v128-reserve-attach")
+    orders.mark_paid(_o128c.id)
+    with SessionLocal() as _db128e:
+        _o128c_db = _db128e.get(Order, _o128c.id)
+        _snap128 = dict(_o128c_db.commission_snapshot or {})
+        _snap128["reserve_account_id"] = _acc128_id
+        _o128c_db.commission_snapshot = _snap128
+        _db128e.commit()
+    _r128c = provisioning.provision_order(_o128c.id)
+    with SessionLocal() as _db128f:
+        _acc128c = _db128f.get(UserAccount, _acc128_id)
+    check("خرید بسته رزرو: روی اکانت ثبت شد و بسته فعلی/مصرف/سرور دست نخورد",
+          _acc128c.reserve_product_id == _p128_res.id
+          and _acc128c.reserve_duration_days == 45
+          and _acc128c.reserve_volume_bytes == 5 * 1024 ** 3
+          and _acc128c.product_id == _p128_old.id
+          and _renew128_calls == [])
+
+    # --- د) فعال‌سازی خودکار با پرشدن حجم ---
+    with SessionLocal() as _db128g:
+        _a128d = _db128g.get(UserAccount, _acc128_id)
+        _a128d.volume_limit_bytes = 1000; _a128d.volume_used_bytes = 1000
+        _a128d.download_used_bytes = 1000; _a128d.upload_used_bytes = 0
+        _a128d.volume_warned_90 = True
+        _db128g.commit()
+    _renew128_calls.clear(); _ensure128_calls.clear()
+    _bot128 = _AMock()
+    _asyncio.run(_vrj128(_bot128))
+    with SessionLocal() as _db128h:
+        _acc128d = _db128h.get(UserAccount, _acc128_id)
+    _exp128d = _acc128d.expires_at
+    if _exp128d is not None and _exp128d.tzinfo is None:
+        _exp128d = _exp128d.replace(tzinfo=_dt126.timezone.utc)
+    _sent128d = [c.kwargs.get("text", "") for c in _bot128.send_message.await_args_list
+                 if c.kwargs.get("chat_id") == 8881281]
+    check("فعال‌سازی خودکار رزرو با پرشدن حجم: محصول رزرو جایگزین، مصرف صفر، انقضا از الان",
+          _acc128d.product_id == _p128_res.id
+          and _acc128d.volume_limit_bytes == 5 * 1024 ** 3
+          and _acc128d.volume_used_bytes == 0
+          and _acc128d.reserve_product_id is None
+          and _acc128d.volume_warned_90 is False
+          and _acc128d.status == "active"
+          and 44 <= (_exp128d - _dt126.datetime.now(_dt126.timezone.utc)).days <= 45)
+    check("فعال‌سازی خودکار رزرو: روی سرور با پروفایل بسته رزرو و همان رمز بازسازی شد و به کاربر خبر رفت",
+          _renew128_calls[-1] == (server_id, "warn128acc", "prof128-Prod128Reserve", 3, "Warn128pw")
+          and any("بسته رزرو" in t and "Prod128Reserve" in t for t in _sent128d))
+
+    # --- هـ) فعال‌سازی خودکار با انقضای زمانی + عدم فعال‌سازی برای اکانت معلق ---
+    with SessionLocal() as _db128i:
+        _u128e = User(telegram_id=8881282, first_name="Exp128", status="active")
+        _db128i.add(_u128e); _db128i.flush()
+        _acc128e = UserAccount(
+            user_id=_u128e.id, username="exp128acc",
+            password_encrypted=encrypt("Exp128pw"), server_id=server_id,
+            product_id=_p128_old.id, status="active", expires_at=_past126,
+            volume_limit_bytes=1024 ** 3, volume_used_bytes=10,
+            reserve_product_id=_p128_res.id, reserve_duration_days=45,
+            reserve_volume_bytes=5 * 1024 ** 3)
+        _acc128f = UserAccount(
+            user_id=_u128e.id, username="susp128acc",
+            password_encrypted=encrypt("Susp128pw"), server_id=server_id,
+            product_id=_p128_old.id, status="suspended", expires_at=_past126,
+            volume_limit_bytes=1000, volume_used_bytes=1000,
+            reserve_product_id=_p128_res.id, reserve_duration_days=45,
+            reserve_volume_bytes=5 * 1024 ** 3)
+        _db128i.add(_acc128e); _db128i.add(_acc128f); _db128i.commit()
+        _acc128e_id, _acc128f_id = _acc128e.id, _acc128f.id
+    _renew128_calls.clear()
+    _bot128 = _AMock()
+    _asyncio.run(_vrj128(_bot128))
+    with SessionLocal() as _db128j:
+        _acc128e_after = _db128j.get(UserAccount, _acc128e_id)
+        _acc128f_after = _db128j.get(UserAccount, _acc128f_id)
+    check("فعال‌سازی خودکار رزرو با انقضای زمان انجام شد ولی برای اکانت معلق نه",
+          _acc128e_after.product_id == _p128_res.id and _acc128e_after.status == "active"
+          and _acc128f_after.product_id == _p128_old.id
+          and _acc128f_after.reserve_product_id == _p128_res.id
+          and all(c[1] != "susp128acc" for c in _renew128_calls))
+
+    # --- و) رمز ناشناخته و غیرقابل خواندن: فعال‌سازی انجام نمی‌شود (رمز عوض نمی‌شود) ---
+    with SessionLocal() as _db128k:
+        _u128g = User(telegram_id=8881283, first_name="NoPw128", status="active")
+        _db128k.add(_u128g); _db128k.flush()
+        _acc128g = UserAccount(
+            user_id=_u128g.id, username="nopw128acc", password_encrypted="",
+            server_id=server_id, product_id=_p128_res.id, status="active",
+            expires_at=_future126, volume_limit_bytes=1000, volume_used_bytes=1000,
+            reserve_product_id=_p128_old.id, reserve_duration_days=30,
+            reserve_volume_bytes=1024 ** 3)
+        _db128k.add(_acc128g); _db128k.commit()
+        _acc128g_id = _acc128g.id
+    _renew128_calls.clear()
+    _bot128 = _AMock()
+    _asyncio.run(_vrj128(_bot128))
+    with SessionLocal() as _db128l:
+        _acc128g_after = _db128l.get(UserAccount, _acc128g_id)
+    check("رزرو با رمز ناشناخته: فعال‌سازی به تعویق افتاد، رمز تازه ساخته نشد و رزرو سر جایش ماند",
+          _acc128g_after.reserve_product_id == _p128_old.id
+          and _acc128g_after.product_id == _p128_res.id
+          and not _acc128g_after.password_encrypted
+          and _renew128_calls == [])
+
+    # --- ز) خرید رزرو از داخل ربات (دکمه اکانت → انتخاب محصول → پرداخت کیف پول) ---
+    with SessionLocal() as _db128m:
+        _u128h = User(telegram_id=8881284, first_name="BuyRes128", status="active")
+        _db128m.add(_u128h); _db128m.flush()
+        _acc128h = UserAccount(
+            user_id=_u128h.id, username="buyres128acc",
+            password_encrypted=encrypt("BuyRes128pw"), server_id=server_id,
+            product_id=_p128_old.id, status="active", expires_at=_future126,
+            volume_limit_bytes=1024 ** 3, volume_used_bytes=123)
+        _db128m.add(_acc128h); _db128m.commit()
+        _u128h_id, _acc128h_id = _u128h.id, _acc128h.id
+    wallet.credit(_u128h_id, 10_000_000, "gift", note="تست رزرو 128")
+    _ctx128 = _NS(user_data={}, bot=_AMock())
+    _d128 = f"resacc:{_acc128h_id}"
+    _upd128, _q128 = _fake_cb(_d128, tg=8881284)
+    _asyncio.run(_usr_h.handle_callback(_upd128, _ctx128, _d128, 8881284))
+    _args128, _kwargs128 = _q128.edit_message_text.call_args
+    _mk128 = _kwargs128.get("reply_markup") or (_args128[1] if len(_args128) > 1 else None)
+    _cbs128 = _markup_cbs(_mk128) if _mk128 else []
+    _d128b = f"reserveprod:{_p128_res.id}"
+    _upd128b, _q128b = _fake_cb(_d128b, tg=8881284)
+    _asyncio.run(_usr_h.handle_callback(_upd128b, _ctx128, _d128b, 8881284))
+    _d128c = "pay_wallet"
+    _upd128c, _q128c = _fake_cb(_d128c, tg=8881284)
+    _asyncio.run(_usr_h.handle_callback(_upd128c, _ctx128, _d128c, 8881284))
+    _txt128c = str(_q128c.edit_message_text.call_args.args[0])
+    with SessionLocal() as _db128n:
+        _acc128h_after = _db128n.get(UserAccount, _acc128h_id)
+    check("خرید رزرو از ربات: با پرداخت کیف پول روی همان اکانت ثبت شد و پیام «بسته رزرو ثبت شد» آمد",
+          f"reserveprod:{_p128_res.id}" in _cbs128
+          and "بسته رزرو ثبت شد" in _txt128c
+          and _acc128h_after.reserve_product_id == _p128_res.id
+          and _acc128h_after.product_id == _p128_old.id)
+
+    # --- ح) صفحه اکانت: نمایش رزرو + فعال‌سازی دستی از ربات ---
+    _upd128d, _q128d = _fake_cb(f"acc:{_acc128h_id}", tg=8881284)
+    _asyncio.run(_usr_h.handle_callback(
+        _upd128d, _NS(user_data={}, bot=_AMock()), f"acc:{_acc128h_id}", 8881284))
+    _txt128d = str(_q128d.edit_message_text.call_args.args[0])
+    _cbs128d = _markup_cbs(_q128d.edit_message_text.call_args.kwargs["reply_markup"])
+    _d128e = f"resact:{_acc128h_id}"
+    _upd128e, _q128e = _fake_cb(_d128e, tg=8881284)
+    _asyncio.run(_usr_h.handle_callback(
+        _upd128e, _NS(user_data={}, bot=_AMock()), _d128e, 8881284))
+    _txt128e = str(_q128e.edit_message_text.call_args.args[0])
+    _renew128_calls.clear()
+    _d128f = f"resactok:{_acc128h_id}"
+    _upd128f, _q128f = _fake_cb(_d128f, tg=8881284)
+    _asyncio.run(_usr_h.handle_callback(
+        _upd128f, _NS(user_data={}, bot=_AMock()), _d128f, 8881284))
+    _txt128f = str(_q128f.edit_message_text.call_args.args[0])
+    with SessionLocal() as _db128o:
+        _acc128h_after2 = _db128o.get(UserAccount, _acc128h_id)
+    check("صفحه اکانت: بسته رزرو و دکمه فعال‌سازی دستی نشان داده می‌شود و با تأیید همان لحظه فعال می‌شود",
+          "Prod128Reserve" in _txt128d and f"resact:{_acc128h_id}" in _cbs128d
+          and "Prod128Reserve" in _txt128e
+          and "بسته رزرو فعال شد" in _txt128f
+          and _acc128h_after2.product_id == _p128_res.id
+          and _acc128h_after2.reserve_product_id is None
+          and _renew128_calls[-1] == (server_id, "buyres128acc", "prof128-Prod128Reserve", 3, "BuyRes128pw"))
+finally:
+    um.renew_user = _orig_renew128  # type: ignore
+    um.ensure_profile_and_limitation = _orig_ensure128  # type: ignore
+    um.get_user_password = _orig_getpw128  # type: ignore
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

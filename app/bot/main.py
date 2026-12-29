@@ -31,7 +31,8 @@ from app.bot.common import build_ovpn_config, get_or_create_user  # re-export (�
 from app.bot.i18n import PAYMENT_RECEIPT_SENT
 from app.services import admin_service
 from app.services import referral as referral_svc
-from app.scheduler.jobs import schedule_daily_backup, send_expiry_reminders, start_scheduler
+from app.scheduler.jobs import (schedule_daily_backup, send_expiry_reminders,
+                                  start_scheduler, volume_reserve_job)
 
 __all__ = ["build_application", "build_ovpn_config", "get_or_create_user", "main"]
 
@@ -270,6 +271,10 @@ async def _reminder_callback(context: ContextTypes.DEFAULT_TYPE):
     await send_expiry_reminders(context.bot)
 
 
+async def _volume_reserve_callback(context: ContextTypes.DEFAULT_TYPE):
+    await volume_reserve_job(context.bot)
+
+
 class _TrackingExtBot(ExtBot):
     """بات PTB که همه پیام‌های ارسالی را در چت مدیران برای پاک‌سازی سابقه ردیابی می‌کند.
 
@@ -381,6 +386,8 @@ def build_application() -> Application:
     if app.job_queue:
         app.job_queue.run_repeating(_reminder_callback, interval=6 * 3600, first=60,
                                     name="expiry_reminders")
+        app.job_queue.run_repeating(_volume_reserve_callback, interval=300, first=90,
+                                    name="volume_reserve")
         # بکاپ روزانه: ساعت از تنظیمات پنل (به وقت ایران)؛ ارسال فایل فقط به کانال مقصد
         schedule_daily_backup(app.job_queue)
     return app

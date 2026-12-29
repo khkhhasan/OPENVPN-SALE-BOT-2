@@ -683,7 +683,9 @@ def delete_product(product_id: int) -> bool:
         if not p:
             raise ValueError("محصول یافت نشد")
         acc_count = db.scalar(
-            select(func.count(UserAccount.id)).where(UserAccount.product_id == product_id)) or 0
+            select(func.count(UserAccount.id)).where(
+                or_(UserAccount.product_id == product_id,
+                    UserAccount.reserve_product_id == product_id))) or 0
         ord_count = db.scalar(
             select(func.count(Order.id)).where(Order.product_id == product_id)) or 0
         if acc_count or ord_count:
@@ -1113,7 +1115,7 @@ def search_accounts_for_claim(query: str, telegram_id: int, limit: int = 20) -> 
 
 def _account_dict(db, a: UserAccount) -> dict:
     srv = db.get(MikroTikServer, a.server_id)
-    return {
+    d = {
         "id": a.id, "username": a.username, "status": a.status,
         "server_id": a.server_id, "server_name": srv.name if srv else "—",
         "product_id": a.product_id, "expires_at": _aware(a.expires_at),
@@ -1130,7 +1132,16 @@ def _account_dict(db, a: UserAccount) -> dict:
         "has_password": bool(a.password_encrypted),
         "user_id": a.user_id, "created_at": _aware(a.created_at),
         "last_connected_at": _aware(a.last_connected_at),
+        "reserve_product_id": a.reserve_product_id,
+        "reserve_product_name": None,
+        "reserve_duration_days": int(getattr(a, "reserve_duration_days", 0) or 0),
+        "reserve_volume_bytes": int(getattr(a, "reserve_volume_bytes", 0) or 0),
+        "volume_warned_90": bool(getattr(a, "volume_warned_90", False)),
     }
+    if a.reserve_product_id:
+        _rp = db.get(Product, a.reserve_product_id)
+        d["reserve_product_name"] = _rp.name if _rp else None
+    return d
 
 
 def list_users(page: int = 1, per_page: int = 10,

@@ -203,6 +203,23 @@ def provision_order(order_id: int) -> dict:
             acc = db.get(UserAccount, order.account_id)
             if not acc:
                 raise MikroTikClientError("اکانت موردنظر برای تمدید یافت نشد")
+            # خرید «بسته رزرو» (نسخه 1.3.128): سفارش روی اکانت ثبت می‌شود ولی تا
+            # تمام‌شدن بسته فعلی دست نمی‌خورد؛ فعال‌سازی خودکار/دستی جداگانه انجام می‌شود.
+            if dict(order.commission_snapshot or {}).get("reserve_account_id"):
+                _done_r = db.scalar(
+                    select(AuditLog.id).where(
+                        AuditLog.action == "reserve_attached",
+                        AuditLog.entity_id == acc.id,
+                        AuditLog.detail["order_id"].as_integer() == order.id,
+                    )
+                )
+                if _done_r:
+                    server = db.get(MikroTikServer, acc.server_id)
+                    return _result(acc, server, decrypt(acc.password_encrypted))
+                if acc.reserve_product_id:
+                    # اسلات رزرو پر است: خرید تازه به‌صورت تمدید فوری اعمال می‌شود تا پول کاربر نسوزد.
+                    return _renew_account_db(db, order, acc, product)
+                return _attach_reserve_db(db, order, acc, product)
             # Idempotency تمدید: اگر این سفارش قبلاً همین اکانت را تمدید کرده، تکرار نکن
             done = db.scalar(
                 select(AuditLog.id).where(
@@ -287,6 +304,19 @@ def _server_password(server_id: int, username: str) -> Optional[str]:
         return None
 
 
+def _recreate_password(acc: UserAccount, server_id: int) -> tuple[Optional[str], bool]:
+    """رمز بازسازی کاربر UM بدون عوض‌کردن رمز (نسخه 1.3.127+1.3.128).
+
+    اول رمز ذخیره‌شده در ربات، وگرنه رمز فعلی خوانده‌شده از سرور. خروجی:
+    (رمز یا None، آیا از سرور خوانده شد).
+    """
+    _pw = decrypt(acc.password_encrypted) if acc.password_encrypted else None
+    if _pw:
+        return _pw, False
+    _srv_pw = _server_password(server_id, acc.username)
+    return _srv_pw, bool(_srv_pw)
+
+
 def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> dict:
     """تمدید اکانت موجود (داخل یک Session)."""
     server = db.get(MikroTikServer, acc.server_id)
@@ -339,6 +369,7 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
         acc.download_used_bytes = 0
         acc.upload_used_bytes = 0
     acc.renewals_count = _renewals_new
+    acc.volume_warned_90 = False  # دوره جدید: هشدار ۹۰٪ دوباره می‌تواند ارسال شود (نسخه 1.3.128)
     if _pw_from_server:
         # رمز فعلی از سرور خوانده شد (بدون هیچ تغییری روی سرور) و در ربات ذخیره می‌شود
         # تا تحویل کانفیگ و تمدیدهای بعدی با همان رمز (بدون تغییر) انجام شود.
@@ -356,6 +387,109 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
     db.commit()
     db.refresh(acc)
     return _result(acc, server, decrypt(acc.password_encrypted), usage_zeroed=bool(_pw))
+
+
+def _attach_reserve_db(db, order: Order, acc: UserAccount, product: Product) -> dict:
+    """ثبت بسته رزرو روی اکانت (نسخه 1.3.128): خرید جدید روی سرور اثر نمی‌گذارد؛
+    با تمام‌شدن بسته فعلی (حجم یا زمان) یا به‌صورت دستی فعال می‌شود."""
+    server = db.get(MikroTikServer, acc.server_id)
+    if not server:
+        raise MikroTikClientError("سرور اکانت یافت نشد")
+    acc.reserve_product_id = product.id
+    acc.reserve_duration_days = int(product.duration_days or 0)
+    acc.reserve_volume_bytes = int(product.volume_bytes or 0)
+    acc.reserve_order_id = order.id
+    db.add(AuditLog(
+        actor_type="user", actor_id=order.user_id, action="reserve_attached",
+        entity="user_account", entity_id=acc.id,
+        detail={"order_id": order.id, "username": acc.username,
+                "product": product.name, "duration_days": product.duration_days,
+                "volume_bytes": product.volume_bytes},
+    ))
+    db.commit()
+    db.refresh(acc)
+    return _result(acc, server, decrypt(acc.password_encrypted))
+
+
+def activate_reserve_package(account_id: int, actor_type: str = "system",
+                             actor_id: Optional[int] = None) -> dict:
+    """فعال‌کردن بسته رزروِ ثبت‌شده روی اکانت (نسخه 1.3.128).
+
+    بسته فعلی تمام می‌شود و بسته رزرو جای آن می‌نشیند: کاربر UM با همان رمز (ذخیره‌شده
+    یا خوانده‌شده از سرور — رمز هرگز عوض نمی‌شود) بازسازی، مصرف صفر و پروفایل/حجم/مدت
+    بسته رزرو از همین لحظه اعمال می‌شود. اگر رمز معلوم نباشد، فعال‌سازی انجام نمی‌شود
+    (MikroTikClientError) تا هم رمز کاربر عوض نشود و هم مصرف واقعاً صفر شود.
+    برمی‌گرداند: _result با usage_zeroed=True و کلید activated_product.
+    """
+    with SessionLocal() as db:
+        acc = db.get(UserAccount, int(account_id))
+        if not acc:
+            raise ValueError("اکانت یافت نشد")
+        if not acc.reserve_product_id:
+            raise ValueError("بسته رزروی برای این اکانت ثبت نشده است")
+        server = db.get(MikroTikServer, acc.server_id)
+        if not server:
+            raise MikroTikClientError("سرور اکانت یافت نشد")
+        product = db.get(Product, acc.reserve_product_id)
+        _duration = int(product.duration_days or 0) if product else int(acc.reserve_duration_days or 0)
+        _volume = int(product.volume_bytes or 0) if product else int(acc.reserve_volume_bytes or 0)
+        _pname = product.name if product else "بسته رزرو"
+        _reserve_order_id = acc.reserve_order_id
+        _pw, _pw_from_server = _recreate_password(acc, server.id)
+        if not _pw:
+            raise MikroTikClientError(
+                "رمز فعلی این اکانت نه در ربات ذخیره شده و نه از سرور خوانده شد؛ "
+                "برای اینکه رمز کاربر عوض نشود، فعال‌سازی بسته رزرو انجام نشد.")
+        _uname, _sid = acc.username, server.id
+    # --- عملیات روی سرور (خارج از تراکنش خواندن) ---
+    bound = _bound_profile(product) if product else None
+    try:
+        if bound:
+            _assert_bound_profile_exists(_sid, bound)
+            um.renew_user(_sid, _uname, bound, _BOT_CREATED_SHARED_USERS, password=_pw)
+        else:
+            profile = um.ensure_profile_and_limitation(_sid, _pname, _volume, f"{_duration}d")
+            um.renew_user(_sid, _uname, profile, _BOT_CREATED_SHARED_USERS, password=_pw)
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(
+            f"فعال‌سازی بسته رزرو روی MikroTik ناموفق بود: {e}") from e
+    with SessionLocal() as db:
+        acc = db.get(UserAccount, int(account_id))
+        acc.product_id = acc.reserve_product_id
+        acc.volume_limit_bytes = _volume
+        acc.expires_at = _now() + timedelta(days=_duration)
+        acc.volume_used_bytes = 0
+        acc.download_used_bytes = 0
+        acc.upload_used_bytes = 0
+        acc.renewals_count = int(acc.renewals_count or 0) + 1
+        acc.concurrent_limit = _BOT_CREATED_SHARED_USERS
+        acc.is_test = False
+        acc.status = "active"
+        acc.volume_warned_90 = False
+        if _pw_from_server:
+            acc.password_encrypted = encrypt(_pw)
+        if _reserve_order_id:
+            _rord = db.get(Order, _reserve_order_id)
+            if _rord is not None and _rord.seller_id:
+                acc.seller_id = _rord.seller_id
+        acc.reserve_product_id = None
+        acc.reserve_duration_days = 0
+        acc.reserve_volume_bytes = 0
+        acc.reserve_order_id = None
+        db.add(AuditLog(
+            actor_type=actor_type, actor_id=actor_id, action="reserve_activated",
+            entity="user_account", entity_id=acc.id,
+            detail={"username": acc.username, "product": _pname,
+                    "duration_days": _duration, "volume_bytes": _volume,
+                    "reserve_order_id": _reserve_order_id},
+        ))
+        db.commit()
+        db.refresh(acc)
+        _res = _result(acc, server, decrypt(acc.password_encrypted), usage_zeroed=True)
+    _res["activated_product"] = _pname
+    return _res
 
 
 def renew_account(account_id: int, product_id: int, order_id: int) -> dict:

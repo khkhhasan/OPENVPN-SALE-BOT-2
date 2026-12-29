@@ -92,6 +92,11 @@ def _ensure_added_columns() -> None:
             "renewals_count": "INTEGER",
             "search_claimed": "BOOLEAN",
             "identity_verified": "BOOLEAN",
+            "reserve_product_id": "INTEGER",
+            "reserve_duration_days": "INTEGER",
+            "reserve_volume_bytes": "BIGINT",
+            "reserve_order_id": "INTEGER",
+            "volume_warned_90": "BOOLEAN",
         },
     }
     wanted_pg = {
@@ -130,6 +135,11 @@ def _ensure_added_columns() -> None:
             "renewals_count": "INTEGER",
             "search_claimed": "BOOLEAN",
             "identity_verified": "BOOLEAN",
+            "reserve_product_id": "INTEGER",
+            "reserve_duration_days": "INTEGER",
+            "reserve_volume_bytes": "BIGINT",
+            "reserve_order_id": "INTEGER",
+            "volume_warned_90": "BOOLEAN",
         },
     }
     try:

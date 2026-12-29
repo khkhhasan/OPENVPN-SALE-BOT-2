@@ -217,6 +217,12 @@ class UserAccount(Base):
     is_test: Mapped[bool] = mapped_column(Boolean, default=False)
     is_extra: Mapped[bool] = mapped_column(Boolean, default=False)     # اکانت اضافی
     claim_code: Mapped[Optional[str]] = mapped_column(String(32))     # کد ثبت مالکیت (Claim) اکانت قدیمی
+    # بسته رزرو (نسخه 1.3.128): محصول ازپیش‌خریداری‌شده که با تمام‌شدن بسته فعلی خودکار فعال می‌شود
+    reserve_product_id: Mapped[Optional[int]] = mapped_column(ForeignKey("products.id"))
+    reserve_duration_days: Mapped[int] = mapped_column(Integer, default=0)
+    reserve_volume_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    reserve_order_id: Mapped[Optional[int]] = mapped_column(ForeignKey("orders.id"))
+    volume_warned_90: Mapped[bool] = mapped_column(Boolean, default=False)  # هشدار ۹۰٪ حجم در دوره جاری ارسال شده است
 
     __table_args__ = (
         UniqueConstraint("server_id", "username", name="uq_account_server_username"),

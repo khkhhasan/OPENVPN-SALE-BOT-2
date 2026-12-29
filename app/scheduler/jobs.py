@@ -23,7 +23,7 @@ except Exception:  # noqa: BLE001
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.database import SessionLocal
 from app.models import UserAccount, User, AuditLog, Backup
@@ -370,6 +370,100 @@ async def send_expiry_reminders(bot):
                 reply_markup=_result_keyboard(tg, "main"),
             ))
         except Exception:  # noqa: BLE001 - کاربر ربات را بلاک کرده و... 
+            continue
+
+
+async def volume_reserve_job(bot):
+    """هشدار ۹۰٪ حجم + فعال‌سازی خودکار بسته رزرو (نسخه 1.3.128؛ هر ۵ دقیقه با JobQueue).
+
+    ۱) اکانت‌هایی که بسته رزرو دارند و بسته فعلی‌شان تمام شده (حجم پر یا منقضی) فعال
+    می‌شوند (روی سرور با رمز موجود بازسازی و مصرف صفر). ۲) اکانت‌هایی که از ۹۰٪ حجم‌شان
+    گذشته‌اند، یک‌بار در هر دوره هشدار تمدید/رزرو می‌گیرند.
+    """
+    from app.bot import common as _common_j
+    from app.bot.keyboards import menu as _menu_j
+    from app.services import provisioning as _prov_j
+    now = _now()
+    # ---------- ۱) فعال‌سازی خودکار بسته رزرو ----------
+    with SessionLocal() as db:
+        _rows = db.execute(
+            select(UserAccount.id, UserAccount.username, UserAccount.expires_at,
+                   UserAccount.volume_limit_bytes, UserAccount.volume_used_bytes,
+                   User.telegram_id)
+            .join(User, User.id == UserAccount.user_id)
+            .where(UserAccount.reserve_product_id.isnot(None),
+                   UserAccount.user_id.isnot(None),
+                   UserAccount.status.in_(["active", "expired"]))
+        ).all()
+        _cands = []
+        for _aid, _uname, _exp, _lim, _used, _tg in _rows:
+            _exp_aw = _aware(_exp)
+            _by_volume = bool(_lim and int(_used or 0) >= int(_lim))
+            _by_time = bool(_exp_aw and _exp_aw <= now)
+            if _by_volume or _by_time:
+                _cands.append((_aid, _tg, _uname))
+    for _aid, _tg, _uname in _cands:
+        try:
+            _res = await asyncio.to_thread(_prov_j.activate_reserve_package,
+                                           _aid, "system", None)
+        except Exception:  # noqa: BLE001 — رمز معلوم نیست/خطای سرور: دور بعد دوباره تلاش می‌شود
+            continue
+        try:
+            with SessionLocal() as _dbchk:
+                if _is_owner_tg_id(_dbchk, _tg):
+                    continue
+            _common_j.track_sent_message(_tg, await bot.send_message(
+                chat_id=_tg,
+                text=(f"✅ بسته رزرو اکانت «{_uname}» فعال شد!\n"
+                      f"📦 محصول جدید: {_res.get('activated_product')}\n"
+                      f"📅 انقضای جدید: {_common_j.fmt_dt(_res.get('expires_at'))}\n"
+                      "📊 مصرف شما صفر شد؛ کافی است یک‌بار قطع و وصل کنید."),
+                reply_markup=_common_j.result_keyboard(_tg, "main")))
+        except Exception:  # noqa: BLE001
+            continue
+    # ---------- ۲) هشدار ۹۰٪ حجم ----------
+    with SessionLocal() as db:
+        _rows2 = db.execute(
+            select(UserAccount.id, UserAccount.username, UserAccount.volume_limit_bytes,
+                   UserAccount.volume_used_bytes, UserAccount.reserve_product_id,
+                   User.telegram_id)
+            .join(User, User.id == UserAccount.user_id)
+            .where(UserAccount.user_id.isnot(None),
+                   UserAccount.status == "active",
+                   UserAccount.volume_limit_bytes > 0,
+                   UserAccount.volume_warned_90.is_(False))
+        ).all()
+        _targets = []
+        for _aid, _uname, _lim, _used, _has_res, _tg in _rows2:
+            _lim = int(_lim or 0); _used = int(_used or 0)
+            if _lim and _used * 100 >= _lim * 90:
+                _targets.append((_aid, _uname, _lim, _used, bool(_has_res), _tg))
+        # علامت‌گذاری قبل از ارسال تا در خطای ارسال هم تکرار نشود
+        if _targets:
+            db.execute(update(UserAccount).where(UserAccount.id.in_([_t[0] for _t in _targets]))
+                       .values(volume_warned_90=True))
+            db.commit()
+    for _aid, _uname, _lim, _used, _has_res, _tg in _targets:
+        try:
+            with SessionLocal() as _dbchk2:
+                if _is_owner_tg_id(_dbchk2, _tg):
+                    continue
+            _pct = int(_used * 100 / _lim) if _lim else 0
+            if _has_res:
+                _txt = (f"⚠️ اکانت «{_uname}» به {_pct}٪ از حجم بسته رسیده است\n"
+                        f"📊 مصرف: {_common_j.fmt_bytes(_used)} از {_common_j.fmt_bytes(_lim)}\n"
+                        "📦 بسته رزرو دارید: با تمام‌شدن بسته فعلی خودکار فعال می‌شود؛ "
+                        "یا همین حالا با دکمه زیر فعالش کنید:")
+                _kb = _menu_j([[("🔄 فعال‌سازی بسته رزرو", f"resact:{_aid}")]], "main")
+            else:
+                _txt = (f"⚠️ حجم اکانت «{_uname}» رو به پایان است! ({_pct}٪ مصرف شده)\n"
+                        f"📊 مصرف: {_common_j.fmt_bytes(_used)} از {_common_j.fmt_bytes(_lim)}\n"
+                        "برای جلوگیری از قطعی، سرویس را تمدید کنید یا بسته رزرو بخرید:")
+                _kb = _menu_j([[("🔄 تمدید سرویس", f"renewacc:{_aid}")],
+                               [("📦 خرید بسته رزرو", f"resacc:{_aid}")]], "main")
+            _common_j.track_sent_message(_tg, await bot.send_message(
+                chat_id=_tg, text=_txt, reply_markup=_kb))
+        except Exception:  # noqa: BLE001
             continue
 
 
