@@ -99,7 +99,8 @@ def main_menu(is_admin: bool = False, is_seller: bool = False) -> InlineKeyboard
 
 
 def product_list(products: list, back: str = "main") -> InlineKeyboardMarkup:
-    rows = [[(f"{p.name} — {p.price:,} {p.duration_days}روز", f"buy:{p.id}")] for p in products]
+    from app.bot.common import toman
+    rows = [[(f"{p.name} — {toman(p.price)} — {p.duration_days} روز", f"buy:{p.id}")] for p in products]
     return menu(rows, back)
 
 

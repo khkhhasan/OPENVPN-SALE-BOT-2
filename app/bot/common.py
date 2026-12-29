@@ -250,8 +250,16 @@ def fmt_dt(dt, date_only: bool = False, with_seconds: bool = True) -> str:
     return out
 
 
+def toman(n) -> str:
+    """نمایش مبلغ داخلی (ریال) به تومان (نسخه 1.3.131)."""
+    v = int(n or 0)
+    t = v / 10
+    return f"{int(t):,} تومان" if t == int(t) else f"{t:,.1f} تومان"
+
+
 def rial(n) -> str:
-    return f"{int(n or 0):,} ریال"
+    """نام قدیمی تابع نمایش مبلغ؛ از این نسخه مبالغ در ربات به تومان نشان داده می‌شوند."""
+    return toman(n)
 
 
 def fmt_bytes(n, zero_label: str = "نامحدود") -> str:
@@ -443,7 +451,7 @@ def card_payment_lines(amount: int, tg_id: Optional[int] = None) -> str:
     number = _html.escape(card.get("number") or "")
     holder = _html.escape(card.get("holder") or "")
     note = _html.escape(card.get("note") or "")
-    return (f"🏦 مبلغ {amount:,} ریال را به کارت زیر واریز و سپس تصویر رسید را ارسال کنید:\n\n"
+    return (f"🏦 مبلغ {toman(amount)} را به کارت زیر واریز و سپس تصویر رسید را ارسال کنید:\n\n"
             f"💳 شماره کارت (برای کپی، روی شماره ضربه بزنید):\n<code>{number}</code>\n"
             f"👤 صاحب حساب: {holder}\n{note}")
 

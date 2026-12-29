@@ -252,7 +252,7 @@ new_prod = admin_service.create_product({
     "volume_bytes": 0, "concurrent_connections": 2, "allowed_accounts": 2,
     "commission_rate": 7.0})
 ok_edit, _msg = admin_service.update_product_field(new_prod.id, "price", "99999")
-check("ویرایش محصول از سرویس مدیریت", ok_edit and admin_service.get_product(new_prod.id).price == 99999)
+check("ویرایش محصول از سرویس مدیریت", ok_edit and admin_service.get_product(new_prod.id).price == 999990)
 new_srv = admin_service.create_server({
     "name": "SVC-1", "host": "10.0.0.2", "api_port": 8728, "api_ssl_port": 8729,
     "use_ssl": True, "username": "admin", "password": "pw123456",
@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.130")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.131")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.130" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.131" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.130" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.131" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -6374,10 +6374,10 @@ finally:
 
 print("== تغییر دسته‌جمعی قیمت همه محصولات (نسخه 1.3.121) ==")
 check("پارس مبلغ تغییر قیمت: با علامت، بدون علامت و ارقام فارسی",
-      admin_service.parse_price_delta("+100000") == 100000
-      and admin_service.parse_price_delta("100000") == 100000
-      and admin_service.parse_price_delta("-50000") == -50000
-      and admin_service.parse_price_delta("۵۰٬۰۰۰") == 50000)
+      admin_service.parse_price_delta("+100000") == 1000000
+      and admin_service.parse_price_delta("100000") == 1000000
+      and admin_service.parse_price_delta("-50000") == -500000
+      and admin_service.parse_price_delta("۵۰٬۰۰۰") == 500000)
 _bad_ok121 = True
 for _bad121 in ("0", "abc", ""):
     try:
@@ -6417,8 +6417,8 @@ check("مبلغ نامعتبر رد می‌شود و حالت دریافت مب�
       "⚠️" in str(_txt121bad.message.reply_text.call_args.args[0])
       and (_ctx121.user_data.get("state") or {}).get("kind") == "adm_prod_bulk_price")
 _txt121 = _NS(effective_user=_NS(id=111),
-              message=_NS(text="-20000", reply_text=_AMock()))
-_asyncio.run(_adm_h.handle_text(_txt121, _ctx121, _ctx121.user_data["state"], "-20000"))
+              message=_NS(text="-2000", reply_text=_AMock()))
+_asyncio.run(_adm_h.handle_text(_txt121, _ctx121, _ctx121.user_data["state"], "-2000"))
 _conf121_cbs = _markup_cbs(_txt121.message.reply_text.call_args.kwargs["reply_markup"])
 check("پس از ارسال مبلغ، صفحه تأیید با دکمه اعمال همان مبلغ نشان داده می‌شود",
       "adm:prodpricebulkdo:-20000" in _conf121_cbs
@@ -6748,7 +6748,7 @@ _asyncio.run(_adm_h.handle_callback(
     _upd125pr, _NS(user_data={}, bot=_AMock()), f"adm:prodedit:{_p125.id}:price", 111))
 _txt125pr = str(_q125pr.edit_message_text.call_args.args[0])
 check("ویرایش قیمت محصول: قیمت فعلی در پیام ویرایش نشان داده می‌شود",
-      "123,000 ریال" in _txt125pr and "قیمت (ریال) فعلی" in _txt125pr)
+      "12,300 تومان" in _txt125pr and "قیمت (تومان) فعلی" in _txt125pr)
 _orig_my125 = admin_service.get_own_card(111)
 admin_service.set_own_card(111, "number", "6219860000000002")
 _upd125m, _q125m = _fake_cb("adm:mycardnum", tg=111)
@@ -6782,7 +6782,7 @@ _asyncio.run(_adm_h.handle_callback(
     _upd125c, _NS(user_data={}, bot=_AMock()), f"adm:accconc:{_a125_id}", 111))
 _txt125c = str(_q125c.edit_message_text.call_args.args[0])
 check("ویرایش موجودی کیف پول و اتصال همزمان: مقدار فعلی در پیام ویرایش نشان داده می‌شود",
-      "45,000 ریال" in _txt125w and "موجودی کیف پول فعلی" in _txt125w
+      "4,500 تومان" in _txt125w and "موجودی کیف پول فعلی" in _txt125w
       and "تعداد اتصال همزمان فعلی" in _txt125c and "3" in _txt125c.split("فعلی:")[-1].split("\n")[0])
 _cfg125_now = admin_service.get_test_config().duration_hours
 _upd125t, _q125t = _fake_cb("adm:testcfg_hours", tg=111)
@@ -7552,5 +7552,20 @@ check("README: دو پاراگراف «پرداخت و کیف پول» و «اص
       and "**اصل معماری:**" not in _readme130
       and "دیتابیس منبع حقیقت تجاری" not in _readme130
       and _readme130.index("## ۱) نصب و اجرا") > _readme130.index("زمان‌بند انقضا/مصرف/بکاپ/یادآوری."))
+
+
+print("== نمایش و ورودی مبالغ به تومان + قیمت تومان روی دکمه محصول (نسخه 1.3.131) ==")
+check("تومان: تبدیل ریال به تومان و نام قدیمی rial",
+      _common.toman(150000) == "15,000 تومان"
+      and _common.toman(12345) == "1,234.5 تومان"
+      and _common.rial(150000) == "15,000 تومان")
+from app.bot.keyboards import product_list as _product_list131
+check("دکمه‌های محصول: قیمت تومان روی دکمه خرید هست",
+      "12,300 تومان" in _product_list131([_p125]).inline_keyboard[0][0].text)
+check("ورودی تومان ذخیره ریال می‌شود: تغییر دسته‌جمعی قیمت",
+      admin_service.parse_price_delta("10000") == 100000
+      and admin_service.parse_price_delta("-5000") == -50000)
+check("کارت‌به‌کارت: مبلغ راهنما به تومان نمایش داده می‌شود",
+      "15,000 تومان" in _common.card_payment_lines(150000))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

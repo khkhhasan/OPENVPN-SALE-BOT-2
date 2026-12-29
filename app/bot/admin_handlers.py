@@ -37,7 +37,7 @@ from app.scheduler.jobs import (apply_restored_backup, backup_job,
                                 send_backup_to_channel)
 from app.bot import common
 from app.bot.common import (
-    clear_state, method_fa, fmt_bytes, fmt_dt, has_perm, is_admin, rial,
+    clear_state, method_fa, fmt_bytes, fmt_dt, has_perm, is_admin, rial, toman,
     safe_edit, set_state, status_fa,
 )
 from app.bot.i18n import HELP_TEXT, HELP_TITLE, NOT_AUTHORIZED, PAYMENT_APPROVED, WELCOME
@@ -586,14 +586,14 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
 # محصولات
 # ---------------------------------------------------------------------------
 PROD_FIELD_FA = {
-    "name": "نام محصول", "price": "قیمت (ریال)", "duration_days": "مدت (روز)",
+    "name": "نام محصول", "price": "قیمت (تومان)", "duration_days": "مدت (روز)",
     "volume_gb": "حجم (گیگابایت، 0=نامحدود)",
     "um_profile_name": "پروفایل MikroTik (نام دقیق در UM)",
     "description": "توضیحات", "sort": "ترتیب نمایش",
 }
 PROD_NEW_STEPS = [
     ("name", "📦 نام محصول را ارسال کنید:"),
-    ("price", "💰 قیمت به ریال را ارسال کنید:"),
+    ("price", "💰 قیمت به تومان را ارسال کنید:"),
     ("duration_days", "⏱ مدت اعتبار به روز را ارسال کنید:"),
     ("volume_gb", "📶 حجم به گیگابایت را ارسال کنید (0 = نامحدود):"),
     ("um_profile_name",
@@ -633,7 +633,7 @@ async def _prod_new_initial_profile_markup():
 def _create_product_from_new_buf(buf: dict, profile_name):
     _prof = (profile_name or "").strip()
     data = {
-        "name": buf["name"], "price": _num(buf["price"], "قیمت"),
+        "name": buf["name"], "price": _num(buf["price"], "قیمت") * 10,
         "duration_days": _num(buf["duration_days"], "مدت"),
         "volume_bytes": int(_float(buf["volume_gb"], "حجم") * 1024**3),
         "um_profile_name": None if _prof in ("-", "") else _prof,
@@ -2991,9 +2991,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await safe_edit(q,
                         "💰 تغییر دسته‌جمعی قیمت همه محصولات\n\n"
                         f"همه {_n_bulk} محصول (فعال و غیرفعال) تغییر می‌کنند.\n"
-                        "مبلغ را به ریال ارسال کنید:\n"
-                        "• افزایش: عدد مثبت (مثلاً 100000 یا +100000)\n"
-                        "• کاهش: عدد منفی (مثلاً -50000)\n"
+                        "مبلغ را به تومان ارسال کنید:\n"
+                        "• افزایش: عدد مثبت (مثلاً 10000 یا +10000)\n"
+                        "• کاهش: عدد منفی (مثلاً -5000)\n"
                         "• بدون علامت، افزایش حساب می‌شود.\n\n"
                         "قیمت هیچ محصولی کمتر از صفر نمی‌شود.",
                         reply_markup=back_only("adm:products"))
@@ -3443,7 +3443,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         set_state(context, "adm_user_wallet1", user_id=_uid)
         await safe_edit(q, _cur_line("موجودی کیف پول", rial(wallet_svc.get_balance(_uid)))
-                        + "💰 موجودی جدید کیف پول (ریال) را ارسال کنید:",
+                        + "💰 موجودی جدید کیف پول (تومان) را ارسال کنید:",
                         reply_markup=back_only("admin"))
     elif route.startswith("usersend:"):
         if await _deny(update, tg_id, "users"):
@@ -4434,7 +4434,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if kind == "adm_user_wallet1":
         try:
-            new_bal = _num(text, "موجودی جدید")
+            new_bal = _num(text, "موجودی جدید") * 10
         except ValueError as e:
             await update.message.reply_text(
                 f"⚠️ {e}",
@@ -4789,14 +4789,14 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return True
 
     if kind == "adm_expense_new":
-        steps = [("category", ""), ("amount", "💰 مبلغ هزینه (ریال) را ارسال کنید:"),
+        steps = [("category", ""), ("amount", "💰 مبلغ هزینه (تومان) را ارسال کنید:"),
                  ("note", "📝 توضیح کوتاه را ارسال کنید («-» یعنی بدون توضیح):")]
         buf = await _finish_step(update, context, steps, state, text, None)
         if buf is None:
             return True
         try:
             admin_service.add_expense(buf["category"],
-                                      _num(buf["amount"], "مبلغ هزینه"),
+                                      _num(buf["amount"], "مبلغ هزینه") * 10,
                                       "" if buf["note"].strip() == "-" else buf["note"],
                                       tg_id)
         except ValueError as e:

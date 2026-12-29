@@ -32,11 +32,11 @@ from app.bot import common
 from app.bot.common import (
     card_payment_lines, clear_state, config_text, ovpn_document_bytes, fmt_bytes, fmt_dt, gen_password,
     get_seller_row, get_setting_value, is_admin, is_maintenance,
-    maintenance_text, result_keyboard, rial, safe_edit, set_state, stmt_user,
+    maintenance_text, result_keyboard, rial, safe_edit, set_state, stmt_user, toman,
     status_fa, user_id_by_tg,
 )
 from app.bot.i18n import (
-    ACCOUNT_READY, BUY_TITLE, CURRENCY, INSUFFICIENT_BALANCE, MY_ACCOUNTS_TITLE,
+    ACCOUNT_READY, BUY_TITLE, INSUFFICIENT_BALANCE, MY_ACCOUNTS_TITLE,
     PAYMENT_APPROVED, PAYMENT_RECEIPT_SENT, REFERRAL_TITLE, WALLET_TITLE,
 )
 from app.bot.keyboards import (back_only, list_keyboard, menu, product_list,
@@ -423,8 +423,8 @@ async def _show_wallet(update: Update, tg_id: int):
         u = db.scalar(stmt_user(tg_id))
         bal = wallet_svc.get_balance(u.id)
         total, auto = u.total_purchases, bool(u.auto_renew)
-    text = (f"{WALLET_TITLE}\n\n💰 موجودی: {bal:,} {CURRENCY}\n"
-            f"📈 مجموع خرید: {total:,} {CURRENCY}\n"
+    text = (f"{WALLET_TITLE}\n\n💰 موجودی: {toman(bal)}\n"
+            f"📈 مجموع خرید: {toman(total)}\n"
             f"🔄 تمدید خودکار: {'روشن' if auto else 'خاموش'}")
     kb = menu([
         [("💳 شارژ کیف پول (کارت‌به‌کارت)", "charge_card")],
@@ -444,8 +444,8 @@ async def _show_wallet_tx(update: Update, tg_id: int):
     lines = []
     for tx in txs:
         sign = "+" if tx["type"] in ("credit",) else ("-" if tx["type"] == "debit" else "±")
-        lines.append(f"• {TX_FA.get(tx['type'], tx['type'])} {sign}{tx['amount']:,} | "
-                     f"موجودی: {tx['balance_after']:,} | {fmt_dt(tx['created_at'], False)}"
+        lines.append(f"• {TX_FA.get(tx['type'], tx['type'])} {sign}{toman(tx['amount'])} | "
+                     f"موجودی: {toman(tx['balance_after'])} | {fmt_dt(tx['created_at'], False)}"
                      + (f"\n  {tx['note']}" if tx["note"] else ""))
     await safe_edit(update.callback_query,
                     "🧾 آخرین تراکنش‌های کیف پول:\n\n" + "\n".join(lines),
@@ -1148,8 +1148,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     elif data == "charge_card":
         set_state(context, "charge_amount")
         await safe_edit(q,
-                        "💳 مبلغ شارژ کیف پول (به ریال) را ارسال کنید:\n"
-                        f"حداقل: {settings.wallet_min_charge:,} — حداکثر: {settings.wallet_max_charge:,}",
+                        "💳 مبلغ شارژ کیف پول (به تومان) را ارسال کنید:\n"
+                        f"حداقل: {toman(settings.wallet_min_charge)} — حداکثر: {toman(settings.wallet_max_charge)}",
                         reply_markup=back_only("wallet"))
     elif data == "copycard":
         # fallback نسخه‌های قدیمی کتابخانه تلگرام بدون دکمه copy_text:
@@ -1363,15 +1363,15 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         clear_state(context)
         raw = text.replace(",", "").replace("٬", "").strip()
         try:
-            amount = int(raw)
+            amount = int(raw) * 10
         except ValueError:
             await update.message.reply_text("⚠️ مبلغ باید عدد باشد.",
                                             reply_markup=result_keyboard(tg_id, "wallet"))
             return True
         if not (settings.wallet_min_charge <= amount <= settings.wallet_max_charge):
             await update.message.reply_text(
-                f"⚠️ مبلغ باید بین {settings.wallet_min_charge:,} و "
-                f"{settings.wallet_max_charge:,} ریال باشد.",
+                f"⚠️ مبلغ باید بین {toman(settings.wallet_min_charge)} و "
+                f"{toman(settings.wallet_max_charge)} باشد.",
                 reply_markup=result_keyboard(tg_id, "wallet"))
             return True
         order = create_wallet_charge_order(uid, amount)

@@ -17,7 +17,7 @@ TEST_TITLE = "🎁 اکانت تست رایگان"
 HELP_TITLE = "📘 راهنما و قوانین"
 
 INSUFFICIENT_BALANCE = "⚠️ موجودی کیف پول کافی نیست. لطفاً ابتدا شارژ کنید."
-ORDER_CREATED = "✅ سفارش شما ثبت شد.\nشماره سفارش: {order_id}\nمبلغ: {amount:,} ریال"
+ORDER_CREATED = "✅ سفارش شما ثبت شد.\nشماره سفارش: {order_id}\nمبلغ: {amount} تومان"
 ACCOUNT_READY = "✅ اکانت شما آماده شد!\n\nنام کاربری: {username}\nسرور: {server}\nانقضا: {expiry}\nفایل کانفیگ را از دکمه زیر دریافت کنید."
 PAYMENT_RECEIPT_SENT = "✅ رسید شما ثبت شد و در انتظار تایید مدیر است."
 PAYMENT_APPROVED = "✅ پرداخت شما تایید شد و سرویس فعال گردید!\n\nنام کاربری: {username}\nانقضا: {expiry}"
@@ -33,4 +33,4 @@ HELP_TEXT = (
 ADMIN_TITLE = "🛠 پنل مدیریت"
 NOT_AUTHORIZED = "⛔ دسترسی مجاز نیست."
 
-CURRENCY = "ریال"
+CURRENCY = "تومان"

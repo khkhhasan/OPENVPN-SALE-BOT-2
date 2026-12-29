@@ -597,16 +597,17 @@ def _parse_int(raw: str, field_fa: str) -> int:
 
 
 def parse_price_delta(raw: str) -> int:
-    """پارس مبلغ تغییر دسته‌جمعی قیمت (نسخه 1.3.121): علامت‌دار؛ بدون علامت = افزایش."""
+    """پارس مبلغ تغییر دسته‌جمعی قیمت (نسخه 1.3.121): علامت‌دار؛ بدون علامت = افزایش.
+    ورودی به تومان است و به ریال برگردانده می‌شود (نسخه 1.3.131)."""
     t = (str(raw or "").strip().replace(",", "").replace("٬", "")
          .replace(" ", "").replace("−", "-"))
     try:
         v = int(t)
     except (TypeError, ValueError):
-        raise ValueError("مبلغ باید عدد باشد؛ مثلاً 100000 برای افزایش یا -50000 برای کاهش")
+        raise ValueError("مبلغ باید عدد باشد؛ مثلاً 10000 برای افزایش یا -5000 برای کاهش")
     if v == 0:
         raise ValueError("مبلغ صفر تغییری ایجاد نمی‌کند")
-    return v
+    return v * 10
 
 
 def bulk_adjust_product_prices(delta_rial: int) -> dict:
@@ -642,7 +643,7 @@ def update_product_field(product_id: int, field: str, raw: str) -> tuple[bool, s
             if field == "name":
                 p.name = raw.strip()
             elif field == "price":
-                p.price = _parse_int(raw, "قیمت")
+                p.price = _parse_int(raw, "قیمت") * 10
             elif field == "duration_days":
                 p.duration_days = _parse_int(raw, "مدت (روز)")
             elif field == "volume_gb":
