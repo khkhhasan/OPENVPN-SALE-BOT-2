@@ -99,7 +99,7 @@ def main_menu(is_admin: bool = False, is_seller: bool = False) -> InlineKeyboard
 
 
 def product_list(products: list, back: str = "main") -> InlineKeyboardMarkup:
-    from app.bot.common import toman
+    from app.bot.common import fmt_duration_days, toman
     try:
         from app.services.admin_service import (
             canonical_product_name as _canon139,
@@ -112,8 +112,8 @@ def product_list(products: list, back: str = "main") -> InlineKeyboardMarkup:
     for p in _vis140(products):
         _nm = _canon139(p.name, p.duration_days, p.volume_bytes) or p.name
         _lbl = (f"{_nm} — {toman(p.price)}"
-                + ("" if ("روز" in str(_nm) or "ساعت" in str(_nm))
-                   else f" — {p.duration_days} روز"))
+                + ("" if any(_w in str(_nm) for _w in ("روز", "ماه", "ساعت"))
+                   else f" — {fmt_duration_days(p.duration_days)}"))
         rows.append([(_lbl, f"buy:{p.id}")])
     return menu(rows, back)
 

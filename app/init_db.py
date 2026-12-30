@@ -84,10 +84,10 @@ def init():
         # ---------- محصول نمونه (قابل ویرایش از پنل مدیریت) ----------
         if not db.scalar(select(func.count(Product.id))):
             db.add(Product(
-                name="بسته ۳۰ روزه ۳۰ گیگ", volume_bytes=30 * 1024**3,
+                name="بسته ۱ ماهه ۳۰ گیگ", volume_bytes=30 * 1024**3,
                 duration_days=30, price=300000, concurrent_connections=3,
                 allowed_accounts=1, server_ids=[],
-                description="۳۰ روز اعتبار، ۳۰ گیگابایت، ۳ اتصال همزمان",
+                description="۱ ماه اعتبار، ۳۰ گیگابایت، ۳ اتصال همزمان",
                 is_active=True, commission_rate=5.0, sort=1))
 
         # ---------- سرور میکروتیک پیش‌فرض از متغیرهای محیطی ----------

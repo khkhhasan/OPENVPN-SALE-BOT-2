@@ -543,7 +543,7 @@ PRODUCT_UNLIMITED_DURATION_DAYS = 3650
 def is_user_visible_product(p) -> bool:
     """آیا محصول باید در لیست محصولات کاربر نمایش داده شود؟ (نسخه 1.3.140)
 
-    محصول زیر ۳۰ روز، یا با حجم نامحدود (volume_bytes=0)، یا با مدت عملاً
+    محصول زیر ۱ ماه (۳۰ روز)، یا با حجم نامحدود (volume_bytes=0)، یا با مدت عملاً
     نامحدود به کاربر نمایش داده نمی‌شود؛ در پنل مدیریت همچنان هست.
     """
     d = int(getattr(p, "duration_days", 0) or 0)
@@ -574,7 +574,7 @@ def user_visible_products(products) -> list:
 def admin_visible_products(products) -> list:
     """محصولات قابل نمایش در پنل مدیریت (نسخه 1.3.141).
 
-    زیر ۳۰ روز و نامحدود (حجم یا زمان) در خودِ پنل مدیریت هم نمایش داده
+    زیر ۱ ماه و نامحدود (حجم یا زمان) در خودِ پنل مدیریت هم نمایش داده
     نمی‌شوند؛ در دیتابیس می‌مانند ولی در لیست‌ها/انتخابگرهای مدیریتی نیستند.
     """
     return user_visible_products(products)
@@ -772,12 +772,46 @@ def _is_raw_um_name(name: str) -> bool:
     return True
 
 
+def duration_days_label(duration_days) -> str:
+    """برچسب مدت با قاعدهٔ هر ماه = ۳۰ روز (نسخه 1.3.145).
+
+    ۳۰ روز ← «1 ماه»، ۱۲۰ روز ← «4 ماه»، ۴۵ روز ← «1 ماه و 15 روز»؛
+    مدت زیر یک ماه همان روز نمایش داده می‌شود.
+    """
+    try:
+        d = int(duration_days or 0)
+    except (TypeError, ValueError):
+        d = 0
+    if d <= 0:
+        return "0 روز"
+    if d % 30 == 0:
+        return f"{d // 30} ماه"
+    if d > 30:
+        return f"{d // 30} ماه و {d % 30} روز"
+    return f"{d} روز"
+
+
+def duration_days_e_label(duration_days) -> str:
+    """فرم صفتی برچسب مدت (…روزه/…ماهه)؛ مثل duration_days_label با پسوند ه."""
+    try:
+        d = int(duration_days or 0)
+    except (TypeError, ValueError):
+        d = 0
+    if d <= 0:
+        return "0 روزه"
+    if d % 30 == 0:
+        return f"{d // 30} ماهه"
+    if d > 30:
+        return f"{d // 30} ماه و {d % 30} روزه"
+    return f"{d} روزه"
+
+
 def um_profile_display_name(duration_days: int, volume_bytes: int,
                             validity_seconds=None, parsed=None) -> str:
     """نام نمایشی فارسی محصول همگام‌شده از پروفایل UM (نسخه 1.3.138).
 
-    مثال: پروفایل 30g-30d می‌شود «30 روز - 30 گیگ»؛ مدت کمتر از یک روز به
-    ساعت (1hour-1g ← «1 ساعت - 1 گیگ») و حجم نامحدود «نامحدود» نمایش داده می‌شود.
+    مثال: پروفایل 30g-30d می‌شود «1 ماه - 30 گیگ» (هر ماه = ۳۰ روز)؛ مدت کمتر
+    از یک روز به ساعت (1hour-1g ← «1 ساعت - 1 گیگ») و حجم نامحدود «نامحدود».
     اسم خام پروفایل همچنان در um_profile_name برای اتصال به MikroTik می‌ماند.
     """
     parsed = parsed or {}
@@ -789,7 +823,7 @@ def um_profile_display_name(duration_days: int, volume_bytes: int,
     if dur is None and parsed.get("days") is not None and float(parsed["days"]) < 1:
         dur = f"{max(1, round(float(parsed['days']) * 24))} ساعت"
     if dur is None:
-        dur = f"{int(duration_days or 30)} روز"
+        dur = duration_days_label(duration_days or 30)
     vol_bytes = int(volume_bytes or 0)
     if vol_bytes:
         gb = vol_bytes / 1024**3
@@ -813,34 +847,42 @@ def _fa_to_en_digits(s) -> str:
 
 
 def parse_persian_volume_name(name: str) -> Optional[dict]:
-    """پارس نام فارسی مدت/حجم مثل «20گیگ-30روز» یا «30 روز - 20 گیگ» (نسخه 1.3.139).
+    """پارس نام فارسی مدت/حجم مثل «20گیگ-30روز» یا «1 ماه - 20 گیگ» (نسخه 1.3.139).
 
-    برمی‌گرداند: {"days": float|None, "hours": float|None, "gb": float|None,
-    "unlimited": bool} یا None اگر کل اسم دقیقاً همین فرم نباشد (اسم‌های
-    بازاری مثل «بسته 30 روزه» دست نمی‌خورند).
+    واحد ماه هم پذیرفته می‌شود و به روز تبدیل می‌شود (هر ماه = ۳۰ روز،
+    نسخه 1.3.145). برمی‌گرداند: {"days": float|None, "hours": float|None,
+    "gb": float|None, "unlimited": bool} یا None اگر کل اسم دقیقاً همین فرم
+    نباشد (اسم‌های بازاری مثل «بسته 30 روزه» دست نمی‌خورند).
     """
     s = _fa_to_en_digits(name).lower()
     if not s:
         return None
     num = r"(\d+(?:\.\d+)?)"
-    m = re.fullmatch(num + r"\s*(روز|ساعت)\s*-\s*" + num + r"\s*گیگ", s)
+    unit = r"(روز|ساعت|ماهه|ماه)"
+
+    def _days(unit_s: str, val: float):
+        if unit_s in ("ماه", "ماهه"):
+            return val * 30
+        return val if unit_s == "روز" else None
+
+    m = re.fullmatch(num + r"\s*" + unit + r"\s*-\s*" + num + r"\s*گیگ", s)
     if m:
-        return {"days": float(m.group(1)) if m.group(2) == "روز" else None,
+        return {"days": _days(m.group(2), float(m.group(1))),
                 "hours": float(m.group(1)) if m.group(2) == "ساعت" else None,
                 "gb": float(m.group(3)), "unlimited": False}
-    m = re.fullmatch(num + r"\s*گیگ\s*-\s*" + num + r"\s*(روز|ساعت)", s)
+    m = re.fullmatch(num + r"\s*گیگ\s*-\s*" + num + r"\s*" + unit, s)
     if m:
-        return {"days": float(m.group(2)) if m.group(3) == "روز" else None,
+        return {"days": _days(m.group(3), float(m.group(2))),
                 "hours": float(m.group(2)) if m.group(3) == "ساعت" else None,
                 "gb": float(m.group(1)), "unlimited": False}
-    m = re.fullmatch(num + r"\s*(روز|ساعت)\s*-\s*نامحدود", s)
+    m = re.fullmatch(num + r"\s*" + unit + r"\s*-\s*نامحدود", s)
     if m:
-        return {"days": float(m.group(1)) if m.group(2) == "روز" else None,
+        return {"days": _days(m.group(2), float(m.group(1))),
                 "hours": float(m.group(1)) if m.group(2) == "ساعت" else None,
                 "gb": None, "unlimited": True}
-    m = re.fullmatch(r"نامحدود\s*-\s*" + num + r"\s*(روز|ساعت)", s)
+    m = re.fullmatch(r"نامحدود\s*-\s*" + num + r"\s*" + unit, s)
     if m:
-        return {"days": float(m.group(1)) if m.group(2) == "روز" else None,
+        return {"days": _days(m.group(2), float(m.group(1))),
                 "hours": float(m.group(1)) if m.group(2) == "ساعت" else None,
                 "gb": None, "unlimited": True}
     return None
@@ -853,7 +895,7 @@ def _is_measurement_name(name: str) -> bool:
 
 def canonical_product_name(name: str, duration_days=None,
                            volume_bytes=None) -> Optional[str]:
-    """فرم یکدست نام محصول «30 روز - 20 گیگ» (نسخه 1.3.139).
+    """فرم یکدست نام محصول «1 ماه - 20 گیگ» (هر ماه = ۳۰ روز؛ نسخه 1.3.145).
 
     اگر اسم فعلی فرم مدت/حجم داشته باشد (هر ترتیب و فاصله‌ای، فارسی یا لاتین)
     نام یکدست برمی‌گرداند وگرنه None. مدت/حجم ذخیره‌شده محصول معتبرتر از
@@ -881,7 +923,7 @@ def canonical_product_name(name: str, duration_days=None,
 def normalize_product_names() -> dict:
     """یکدست‌سازی نام همه محصولات با فرمت مدت/حجم (نسخه 1.3.139).
 
-    اسم‌هایی مثل «20گیگ-30روز» به «30 روز - 20 گیگ» تبدیل می‌شوند؛ اسم‌های
+    اسم‌هایی مثل «20گیگ-30روز» به «1 ماه - 20 گیگ» تبدیل می‌شوند؛ اسم‌های
     سفارشی غیرمدت/حجم دست نمی‌خورند. برمی‌گرداند: {renamed: [{id, from, to}], total}
     """
     renamed = []
@@ -915,7 +957,7 @@ def preview_um_profiles(server_id: int) -> list[dict]:
     مدت از validity پروفایل و حجم از transfer-limit لیمیتیشن لینک‌شده خوانده
     می‌شود؛ نام پروفایل فقط جای خالی‌ها را پر می‌کند. پروفایل‌هایی که از نظر
     مدت+حجم یکی‌اند (مثل 30d-30g و 30g-30d) یک مورد یکتا شمرده می‌شوند و
-    بقیه «تکراری» اعلام می‌شوند. نام نمایشی محصول فارسی است (30 روز - 30 گیگ).
+    بقیه «تکراری» اعلام می‌شوند. نام نمایشی محصول فارسی و ماهانه است (1 ماه - 30 گیگ).
     exists یعنی محصول همگام‌شده‌ای با اتصال به همین پروفایل از قبل در ربات هست.
     """
     from app.mikrotik import user_manager as um
@@ -1106,6 +1148,23 @@ def import_um_profiles(server_id: int, names: Optional[list] = None) -> dict:
             "merged": merged, "server_id": int(server_id)}
 
 
+def duration_months_to_days(raw, field_fa: str = "مدت (ماه)") -> int:
+    """تبدیل تعداد ماهِ ورودی مدیر به روز ذخیره‌شده (هر ماه = ۳۰ روز؛ نسخه 1.3.145).
+
+    عدد اعشاری هم پذیرفته است (1.5 ← ۴۵ روز) و ارقام فارسی/فاصله/ویرگول حذف می‌شوند.
+    """
+    _t = (_fa_to_en_digits(raw).replace(",", "").replace("٬", "")
+          .replace(" ", "").replace("_", ""))
+    try:
+        _m = float(_t)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"مقدار «{field_fa}» باید تعداد ماه باشد؛ مثلاً 4 یعنی 120 روز") from None
+    if _m < 0:
+        raise ValueError(f"مقدار «{field_fa}» نمی‌تواند منفی باشد")
+    return int(_m * 30 + 0.5)
+
+
 def _parse_int(raw: str, field_fa: str) -> int:
     try:
         return int(str(raw).replace(",", "").replace("٬", "").strip())
@@ -1162,7 +1221,8 @@ def update_product_field(product_id: int, field: str, raw: str) -> tuple[bool, s
             elif field == "price":
                 p.price = _parse_int(raw, "قیمت") * 10
             elif field == "duration_days":
-                p.duration_days = _parse_int(raw, "مدت (روز)")
+                # مدت در پنل به ماه گرفته می‌شود و به روز ذخیره می‌شود (1.3.145)
+                p.duration_days = duration_months_to_days(raw, "مدت (ماه)")
             elif field == "volume_gb":
                 gb = float(str(raw).replace(",", "").strip())
                 p.volume_bytes = int(gb * 1024**3)
@@ -1186,6 +1246,12 @@ def update_product_field(product_id: int, field: str, raw: str) -> tuple[bool, s
                 return False, "فیلد ناشناخته است"
         except ValueError as e:
             return False, str(e)
+        if field in ("name", "duration_days", "volume_gb"):
+            # اسم مدت/حجم با مدت/حجم جدید دوباره یکدست و ماهانه می‌شود (1.3.145)
+            _canon_upd = canonical_product_name(
+                p.name, p.duration_days, p.volume_bytes)
+            if _canon_upd:
+                p.name = _canon_upd
         db.commit()
         return True, "ذخیره شد"
 

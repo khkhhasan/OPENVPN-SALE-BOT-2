@@ -397,6 +397,11 @@ def main():
     if not settings.telegram_bot_token:
         print("⚠️ TELEGRAM_BOT_TOKEN تنظیم نشده است. ربات اجرا نمی‌شود.")
         return
+    try:
+        # نام‌های مدت/حجم قدیمی (مثل «30 روز - 20 گیگ») با فرم ماهانه یکدست می‌شوند (1.3.145)
+        admin_service.normalize_product_names()
+    except Exception:  # noqa: BLE001 — مهاجرت نام‌ها نباید جلوی استارت ربات را بگیرد
+        pass
     app = build_application()
     start_scheduler(schedule_backup=app.job_queue is None)
     print(f"🤖 ربات در حال اجراست... (نسخه {APP_VERSION})")

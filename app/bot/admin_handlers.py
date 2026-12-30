@@ -353,7 +353,7 @@ async def _show_reserve_accounts_admin(update: Update, tg_id: int):
                 f"• {_a129.username} — {status_fa(_a129.status)} — مالک: {_owner129} — "
                 f"🖥 {_servers129.get(_a129.server_id, '—')} — "
                 f"📦 رزرو: {(_rp129.name if _rp129 else 'ثبت شده')} "
-                f"({int(_a129.reserve_duration_days or 0)} روزه) — انقضا: {fmt_dt(_a129.expires_at)}")
+                f"({common.fmt_duration_days_e(_a129.reserve_duration_days or 0)}) — انقضا: {fmt_dt(_a129.expires_at)}")
             _btns129.append([(f"👤 {_a129.username} 📦", f"adm:acc:{_a129.id}")])
             if len(_btns129) >= 20:
                 break
@@ -592,14 +592,14 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
 # محصولات
 # ---------------------------------------------------------------------------
 PROD_FIELD_FA = {
-    "name": "نام محصول", "price": "قیمت (تومان)", "duration_days": "مدت (روز)",
+    "name": "نام محصول", "price": "قیمت (تومان)", "duration_days": "مدت (ماه)",
     "volume_gb": "حجم (گیگابایت، 0=نامحدود)",
     "um_profile_name": "پروفایل MikroTik (نام دقیق در UM)",
     "description": "توضیحات", "sort": "ترتیب نمایش",
 }
 PROD_NEW_STEPS = [
-    ("duration_days",
-     "⏱ مدت اعتبار به روز را ارسال کنید:\n\n"
+    ("duration_months",
+     "⏱ تعداد ماه اعتبار را ارسال کنید (هر ماه = ۳۰ روز؛ مثلاً 4 یعنی 120 روز):\n\n"
      "نام و قیمت محصول خودکار از روی مدت/حجم و فرمول قیمت (هر گیگ + هزینه "
      "ماهانه سرور) ساخته می‌شود و از شما پرسیده نمی‌شود."),
     ("volume_gb",
@@ -639,11 +639,13 @@ async def _prod_new_initial_profile_markup():
 def _create_product_from_new_buf(buf: dict, profile_name):
     """ساخت محصول از بافر مراحل ساخت؛ نام و قیمت خودکار (نسخه 1.3.142).
 
-    نام از مدت/حجم («120 روز - 30 گیگ») و قیمت از فرمول پنل مدیریت
+    نام از مدت/حجم («4 ماه - 30 گیگ») و قیمت از فرمول پنل مدیریت
     (هر گیگ + هزینه ماهانه سرور) ساخته می‌شود؛ از مدیر پرسیده نمی‌شود.
+    مدت ورودی به ماه است و روز ذخیره می‌شود (هر ماه = ۳۰ روز؛ نسخه 1.3.145).
     """
     _prof = (profile_name or "").strip()
-    _duration = _num(buf["duration_days"], "مدت")
+    _duration = admin_service.duration_months_to_days(
+        buf.get("duration_months", buf.get("duration_days")), "مدت (ماه)")
     _vol_bytes = int(_float(buf["volume_gb"], "حجم") * 1024**3)
     if _prof in ("-", ""):
         # ساخت خودکار ربات: نام توکنی از روی مدت/حجم (مثل 120d-30g)؛ پروفایل و
@@ -698,7 +700,8 @@ async def _resolve_product_profile_for_new(buf: dict) -> str:
     در خطای خواندن سرور، نام توکنی برمی‌گردد و موقع اولین فروش ساخته می‌شود.
     """
     try:
-        _duration = _num(buf.get("duration_days"), "مدت")
+        _duration = admin_service.duration_months_to_days(
+            buf.get("duration_months", buf.get("duration_days")), "مدت (ماه)")
         _vol = int(_float(buf.get("volume_gb"), "حجم") * 1024**3)
     except Exception:  # noqa: BLE001 — اعتبارسنجی عددی در ساخت محصول انجام می‌شود
         return ""
@@ -873,7 +876,7 @@ async def _prodsync_server_picker_admin(update: Update, tg_id: int):
         "🛰 همگام‌سازی خودکار محصولات از پروفایل‌های MikroTik\n\n"
         "سرور را انتخاب کنید؛ پروفایل‌های User Manager خوانده می‌شوند، برای هر پروفایلی "
         "که هنوز در ربات نیست محصول ساخته می‌شود و قیمت محصولات موجودِ اشتباه اصلاح می‌شود.\n"
-        f"فرمول قیمت فعلی: هر گیگ {int(_per_gb):,} تومان + هر ماه (۳۰ روز) {int(_monthly):,} تومان.",
+        f"فرمول قیمت فعلی: هر گیگ {int(_per_gb):,} تومان + هر ماه {int(_monthly):,} تومان.",
         reply_markup=menu(_rows, "adm:products"))
 
 
@@ -925,7 +928,7 @@ async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
                         + "، ".join(str(_d.get("name") or "") for _d in _it["duplicate_products"]))
         _hidden_note = ""
         if not _it.get("user_visible", True):
-            _hidden_note = " — 👁‍🗨 به کاربر نمایش داده نمی‌شود (زیر ۳۰ روز یا نامحدود)"
+            _hidden_note = " — 👁‍🗨 به کاربر نمایش داده نمی‌شود (زیر ۱ ماه یا نامحدود)"
         _lines.append(f"{_st} {_disp}{_prof} — {int(_it['price_toman']):,} تومان{_rate}{_fix}{_merged}{_dupprod}{_hidden_note}")
     _txt = "\n".join(_lines)
     if len(_txt) > 3400:
@@ -1010,7 +1013,7 @@ async def _show_products_admin(update: Update, tg_id: int):
 
 
 async def _prod_names_norm_admin(update: Update, tg_id: int):
-    """یکدست‌سازی نام همه محصولات به فرم «30 روز - 20 گیگ» (نسخه 1.3.139)."""
+    """یکدست‌سازی نام همه محصولات به فرم «1 ماه - 20 گیگ» (نسخه 1.3.139)."""
     q = update.callback_query
     if await _deny(update, tg_id, "products"):
         return
@@ -1023,7 +1026,7 @@ async def _prod_names_norm_admin(update: Update, tg_id: int):
         if len(_txt) > 3400:
             _txt = _txt[:3400] + "\n…"
     else:
-        _txt = "✅ همه نام محصولات از قبل یکدست‌اند («30 روز - 20 گیگ»)."
+        _txt = "✅ همه نام محصولات از قبل یکدست‌اند («1 ماه - 20 گیگ»)."
     await safe_edit(q, _txt, reply_markup=back_only("adm:products"))
 
 
@@ -1035,7 +1038,7 @@ async def _show_product_detail(update: Update, tg_id: int, pid: int):
         await safe_edit(update.callback_query, "⚠️ محصول یافت نشد.",
                         reply_markup=back_only("adm:products"))
         return
-    text = (f"📦 {p.name}\n\n💰 قیمت: {rial(p.price)}\n⏱ مدت: {p.duration_days} روز\n"
+    text = (f"📦 {common.product_display_name(p)}\n\n💰 قیمت: {rial(p.price)}\n⏱ مدت: {common.fmt_duration_days(p.duration_days)}\n"
             f"📶 حجم: {fmt_bytes(p.volume_bytes)}\n"
             f"🔗 پروفایل MikroTik: {p.um_profile_name or '— (ساخت خودکار توسط ربات)'}\n"
             f"وضعیت: {'فعال' if p.is_active else 'غیرفعال'}\n📝 {p.description or '—'}")
@@ -1205,7 +1208,7 @@ def _acc_admin_text(c: dict) -> str:
             f"🏷️ نوع: {'اضافی' if c['is_extra'] else ('تست' if c['is_test'] else 'اصلی')}\n"
             f"⏳ مدت باقی‌مانده: {common._remaining_time_label(c['expires_at'])}"
             + (f"\n📦 بسته رزرو: {_html.escape(str(c.get('reserve_product_name') or 'ثبت شده'))} "
-               f"({int(c.get('reserve_duration_days') or 0)} روزه"
+               f"({common.fmt_duration_days_e(c.get('reserve_duration_days') or 0)}"
                + (f"، حجم {fmt_bytes(c.get('reserve_volume_bytes') or 0)}" if c.get("reserve_volume_bytes") else "")
                + ") — با تمام‌شدن بسته فعلی خودکار فعال می‌شود"
                if c.get("reserve_product_id") else ""))
@@ -1743,8 +1746,8 @@ async def _newuser_product_picker_admin(update: Update, tg_id: int):
         await safe_edit(q, "⚠️ محصول فعالی برای انتخاب وجود ندارد؛ اول از بخش محصولات بسازید.",
                         reply_markup=back_only("adm:userssplit"))
         return
-    _items = [(f"📦 {p.name} — {rial(p.price)}"
-               + ("" if "روز" in str(p.name) else f" — {p.duration_days} روز")
+    _items = [(f"📦 {common.product_display_name(p)} — {rial(p.price)}"
+               + ("" if any(_w in str(p.name) for _w in ("روز", "ماه", "ساعت")) else f" — {common.fmt_duration_days(p.duration_days)}")
                + (f" — {fmt_bytes(p.volume_bytes)}"
                   if p.volume_bytes and "گیگ" not in str(p.name) else ""),
                f"adm:newuserprod:{p.id}") for p in _products]
@@ -2139,7 +2142,7 @@ async def _acc_reserve_picker_admin(update: Update, tg_id: int, acc_id: int):
     if _card.get("reserve_product_id"):
         _txt = ("📦 این اکانت همین حالا بسته رزرو دارد:\n\n"
                 f"📦 محصول: {_html.escape(str(_card.get('reserve_product_name') or 'ثبت شده'))}\n"
-                f"⏱ مدت: {int(_card.get('reserve_duration_days') or 0)} روز"
+                f"⏱ مدت: {common.fmt_duration_days(_card.get('reserve_duration_days') or 0)}"
                 + (f"\n📊 حجم: {fmt_bytes(_card.get('reserve_volume_bytes') or 0)}"
                    if _card.get("reserve_volume_bytes") else "")
                 + "\n\nهر اکانت فقط یک بسته رزرو هم‌زمان دارد؛ پس از فعال‌شدن آن می‌توانید رزرو جدید بسازید.")
@@ -2150,8 +2153,8 @@ async def _acc_reserve_picker_admin(update: Update, tg_id: int, acc_id: int):
         await safe_edit(q, "⚠️ محصول فعالی برای رزرو وجود ندارد.",
                         reply_markup=back_only(_back_acc))
         return
-    _items = [(f"📦 {p.name} — {rial(p.price)}"
-               + ("" if "روز" in str(p.name) else f" — {p.duration_days} روز")
+    _items = [(f"📦 {common.product_display_name(p)} — {rial(p.price)}"
+               + ("" if any(_w in str(p.name) for _w in ("روز", "ماه", "ساعت")) else f" — {common.fmt_duration_days(p.duration_days)}")
                + (f" — {fmt_bytes(p.volume_bytes)}"
                   if p.volume_bytes and "گیگ" not in str(p.name) else ""),
                f"adm:accnewreserveprod:{acc_id}:{p.id}") for p in _products]
@@ -2189,7 +2192,7 @@ async def _acc_reserve_confirm_admin(update: Update, tg_id: int, acc_id: int, pi
     _txt = (f"📦 ایجاد بسته رزرو برای اکانت «{_html.escape(str(_card.get('username') or ''))}»\n\n"
             f"📦 محصول رزرو: {_html.escape(str(_prod.name))}\n"
             f"💰 قیمت: {rial(_prod.price)}\n"
-            f"⏱ مدت: {_prod.duration_days} روز"
+            f"⏱ مدت: {common.fmt_duration_days(_prod.duration_days)}"
             + (f"\n📊 حجم: {fmt_bytes(_prod.volume_bytes)}" if _prod.volume_bytes else "")
             + "\n\nبسته فعلی تغییری نمی‌کند و هزینه‌ای هم دریافت نمی‌شود؛ رزرو هنگام "
               "تمام‌شدن بسته فعلی یا با فعال‌سازی دستی اعمال می‌شود. مطمئن هستید؟")
@@ -2802,7 +2805,7 @@ async def _show_orders_admin(update: Update, tg_id: int, flt: str = "all"):
                      f"{method_fa(o['method'])} — {status_fa(o['status'])} — کاربر #{o['user_tg']}")
     filters = [[(ORDER_FILTER_FA[f], f"adm:ord:{f}")] for f in
                ("all", "pending", "awaiting_receipt", "reviewing", "paid", "rejected", "canceled")]
-    filters.append([("🗄 آرشیو سفارش‌های بالای ۹۰ روز", "adm:ordarchive")])
+    filters.append([("🗄 آرشیو سفارش‌های بالای ۳ ماه", "adm:ordarchive")])
     rows = []
     if _is_super_admin(tg_id):
         # حذف سفارش فقط مدیر اصلی؛ بعد از حذف مستقیم به همین فهرست برمی‌گردد
@@ -3057,7 +3060,7 @@ async def _show_reports_admin(update: Update, tg_id: int):
              f"👥 کاربران: {r['users_total']} | اکانت فعال: {r['active_accounts']}",
              f"💰 فروش امروز: {rial(r['revenue_today'])}",
              f"💰 فروش ۷ روز: {rial(r['revenue_week'])}",
-             f"💰 فروش ۳۰ روز: {rial(r['revenue_month'])}",
+             f"💰 فروش ۱ ماه: {rial(r['revenue_month'])}",
              f"💰 فروش کل: {rial(r['revenue_total'])}",
              f"🏦 بدهی کیف پول‌ها: {rial(r['wallet_liability'])}",
              f"🎁 پورسانت معرف‌ها: {rial(r['commissions_referrer'])}",
@@ -3507,7 +3510,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if _p_cur125:
             _p_val125 = {
                 "name": _p_cur125.name, "price": rial(_p_cur125.price),
-                "duration_days": _p_cur125.duration_days,
+                "duration_days": common.fmt_duration_days(_p_cur125.duration_days),
                 "volume_gb": fmt_bytes(_p_cur125.volume_bytes),
                 "um_profile_name": _p_cur125.um_profile_name or "— (ساخت خودکار ربات)",
                 "description": _p_cur125.description, "sort": _p_cur125.sort,

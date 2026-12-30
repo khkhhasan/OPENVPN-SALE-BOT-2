@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.144")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.145")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.144" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.145" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.144" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.145" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -530,7 +530,7 @@ check("سؤالات اتصال همزمان/اکانت مجاز/پورسانت �
       and "commission_rate" not in PROD_FIELD_FA)
 check("نام و قیمت محصول جدید از مدیر پرسیده نمی‌شود (خودکار از مدت/حجم و فرمول)",
       "name" not in _step_keys and "price" not in _step_keys
-      and _step_keys[0] == "duration_days")
+      and _step_keys[0] == "duration_months")
 check("محصول به پروفایل MikroTik وصل می‌شود (خودکار در ساخت + فیلد ویرایش)",
       "um_profile_name" not in _step_keys and "um_profile_name" in PROD_FIELD_FA)
 
@@ -1382,7 +1382,7 @@ def _prod_by_name(_pname):
 
 
 _fake_detailed144 = [
-    {"name": "VIP30", "validity": "10d", "validity_seconds": 10 * 86400,
+    {"name": "VIP30", "validity": "30d", "validity_seconds": 30 * 86400,
      "starts_when": "first auth", "transfer_limit": 5 * 1024**3,
      "limitations": [{"name": "VIP30", "transfer_limit": 5 * 1024**3,
                       "rate_rx": "", "rate_tx": ""}]},
@@ -1407,29 +1407,29 @@ _adm_h.um.ensure_profile_exact = _fake_ensure144  # type: ignore
 _adm_h.um.list_um_profiles = lambda _sid: ["VIP30", "OTHER"]  # type: ignore
 try:
     _ctx_p1 = _NS(user_data={}, bot=_AMock())
-    _last_p1 = _fill_prod_new(_ctx_p1, 10, 5)
+    _last_p1 = _fill_prod_new(_ctx_p1, 1, 5)
     _ctx_p2 = _NS(user_data={}, bot=_AMock())
-    _fill_prod_new(_ctx_p2, 20, 7)
+    _fill_prod_new(_ctx_p2, 2, 7)
     _ctx_p3 = _NS(user_data={}, bot=_AMock())
-    _fill_prod_new(_ctx_p3, 30, 9)
+    _fill_prod_new(_ctx_p3, 3, 9)
 finally:
     _adm_h.um.list_um_profiles_detailed = _orig_ld144  # type: ignore
     _adm_h.um.ensure_profile_exact = _orig_ex144  # type: ignore
     _adm_h.um.list_um_profiles = _orig_lp144  # type: ignore
-_prod_listed = _prod_by_name("10 روز - 5 گیگ")
+_prod_listed = _prod_by_name("1 ماه - 5 گیگ")
 check("بعد از حجم، پروفایل هم‌مدت/هم‌حجم موجود خودکار انتخاب می‌شود (بدون پرسیدن از مدیر)",
       _prod_listed is not None and _prod_listed.um_profile_name == "VIP30"
       and _prod_listed.price == 550000
       and not _ctx_p1.user_data.get("state")
       and "از لیست انتخاب کنید" not in str(_last_p1.message.reply_text.call_args.args[0]))
-_prod_manual = _prod_by_name("20 روز - 7 گیگ")
+_prod_manual = _prod_by_name("2 ماه - 7 گیگ")
 check("اگر پروفایل هم‌مشخصات در لیست نبود، توکنی ساخته و به محصول وصل می‌شود",
-      _prod_manual is not None and _prod_manual.um_profile_name == "20d-7g"
-      and any(c[1] == "20d-7g" and c[2] == 7 * 1024**3 and c[3] == "20d" for c in _ens144))
-_prod_auto = _prod_by_name("30 روز - 9 گیگ")
+      _prod_manual is not None and _prod_manual.um_profile_name == "60d-7g"
+      and any(c[1] == "60d-7g" and c[2] == 7 * 1024**3 and c[3] == "60d" for c in _ens144))
+_prod_auto = _prod_by_name("3 ماه - 9 گیگ")
 check("ساخت خودکار ربات محصول بدون پروفایل اختصاصی می‌سازد",
-      _prod_auto is not None and _prod_auto.um_profile_name == "30d-9g")
-for _pn in ("10 روز - 5 گیگ", "20 روز - 7 گیگ", "30 روز - 9 گیگ"):
+      _prod_auto is not None and _prod_auto.um_profile_name == "90d-9g")
+for _pn in ("1 ماه - 5 گیگ", "2 ماه - 7 گیگ", "3 ماه - 9 گیگ"):
     _pp = _prod_by_name(_pn)
     if _pp:
         admin_service.delete_product(_pp.id)
@@ -7476,7 +7476,7 @@ _asyncio.run(_usr_h.handle_callback(
     _upd129d, _NS(user_data={}, bot=_AMock()), f"acc:{_acc129a_id}", 8881291))
 _txt129d = str(_q129d.edit_message_text.call_args.args[0])
 check("جزئیات اکانت کاربر: خط بسته رزرو با نام محصول، مدت و حجم نشان داده می‌شود",
-      "بسته رزرو: Prod129Reserve" in _txt129d and "60 روزه" in _txt129d and "2.0 GB" in _txt129d)
+      "بسته رزرو: Prod129Reserve" in _txt129d and "2 ماهه" in _txt129d and "2.0 GB" in _txt129d)
 
 # ۳) صفحه اکانت در پنل مدیریت: خط رزرو
 _upd129a2, _q129a2 = _fake_cb(f"adm:acc:{_acc129a_id}", tg=111)
@@ -7803,10 +7803,10 @@ check("پیش‌نمایش همگام‌سازی: پروفایل موجود از
       and "180,000 تومان" in str(_q137v.edit_message_text.call_args.args[0])
       and "قیمت فعلی" in str(_q137v.edit_message_text.call_args.args[0]))
 check("همگام‌سازی: محصولات جدید با پروفایل متصل و قیمت فرمول ساخته می‌شوند؛ موجود رد می‌شود",
-      _prods137["30 روز - 30 گیگ"].price == 1800000
-      and _prods137["30 روز - 30 گیگ"].um_profile_name == "30d-30g"
-      and server_id in _prods137["30 روز - 30 گیگ"].server_ids
-      and _prods137["45 روز - 20 گیگ"].price == 1600000
+      _prods137["1 ماه - 30 گیگ"].price == 1800000
+      and _prods137["1 ماه - 30 گیگ"].um_profile_name == "30d-30g"
+      and server_id in _prods137["1 ماه - 30 گیگ"].server_ids
+      and _prods137["1 ماه و 15 روز - 20 گیگ"].price == 1600000
       and "محصول جدیدی ساخته نشد" in str(_q137a2.edit_message_text.call_args.args[0]))
 check("اصلاح قیمت محصول موجود: قیمت اشتباه محصول متصل به پروفایل با فرمول درست شد",
       _prods137["Sync137Existing"].price == 3600000
@@ -7827,9 +7827,9 @@ check("تغییر نرخ از پنل: قیمت هر گیگ ذخیره می‌ش�
               for c in _msg137r.message.reply_text.call_args_list))
 
 print("== نام فارسی پروفایل همگام‌شده، حذف تکراری‌ها و قیمت روی دکمه محصول (نسخه 1.3.138) ==")
-check("نام نمایشی پروفایل UM: 30g-30d به «30 روز - 30 گیگ» تبدیل می‌شود",
-      admin_service.um_profile_display_name(30, 30 * 1024**3) == "30 روز - 30 گیگ"
-      and admin_service.um_profile_display_name(30, 0, parsed={"unlimited": True}) == "30 روز - نامحدود"
+check("نام نمایشی پروفایل UM: 30g-30d به «1 ماه - 30 گیگ» تبدیل می‌شود",
+      admin_service.um_profile_display_name(30, 30 * 1024**3) == "1 ماه - 30 گیگ"
+      and admin_service.um_profile_display_name(30, 0, parsed={"unlimited": True}) == "1 ماه - نامحدود"
       and admin_service.um_profile_display_name(1, 1 * 1024**3, validity_seconds=3600) == "1 ساعت - 1 گیگ"
       and admin_service._is_raw_um_name("30g-30d") is True
       and admin_service._is_raw_um_name("بسته اقتصادی") is False)
@@ -7887,15 +7887,15 @@ _kept138 = [p for p in admin_service.list_products()
 _raw138_after = admin_service.get_product(_raw138.id)
 _btn138 = _product_list131(_kept138).inline_keyboard[0][0].text if _kept138 else ""
 check("پیش‌نمایش همگام‌سازی: پروفایل‌های تکراری معنایی یکی می‌شوند و محصول تکراری مشخص است",
-      _prev138["30 روز - 30 گیگ"]["duplicate_profiles"] != []
-      and _prev138["30 روز - 30 گیگ"]["exists"] is True
-      and any(d["name"] == "30g-30d" for d in _prev138["30 روز - 30 گیگ"]["duplicate_products"])
+      _prev138["1 ماه - 30 گیگ"]["duplicate_profiles"] != []
+      and _prev138["1 ماه - 30 گیگ"]["exists"] is True
+      and any(d["name"] == "30g-30d" for d in _prev138["1 ماه - 30 گیگ"]["duplicate_products"])
       and _prev138["1 ساعت - 1 گیگ"]["price_toman"] == 35000
-      and _prev138["90 روز - 30 گیگ"]["rename_needed"] is True
-      and _prev138["90 روز - 30 گیگ"]["fix_needed"] is True
+      and _prev138["3 ماه - 30 گیگ"]["rename_needed"] is True
+      and _prev138["3 ماه - 30 گیگ"]["fix_needed"] is True
       and _prev138["7 روز - 5 گیگ"]["rename_needed"] is True
       and _prev138["7 روز - 5 گیگ"]["fix_needed"] is False
-      and _txt138v.count("30 روز - 30 گیگ") == 1
+      and _txt138v.count("1 ماه - 30 گیگ") == 1
       and "محصول تکراری حذف می‌شود" in _txt138v
       and any("حذف تکراری‌ها" in b.text
               for row in _q138v.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard
@@ -7904,7 +7904,7 @@ check("همگام‌سازی 1.3.138: تکراری حذف، اسم خام فار
       len(_kept138) == 1
       and admin_service.get_product(_dup138.id) is None
       and _raw138_after is not None
-      and _raw138_after.name == "90 روز - 30 گیگ"
+      and _raw138_after.name == "3 ماه - 30 گیگ"
       and _raw138_after.price == 2400000
       and admin_service.get_product(_only138_id).name == "7 روز - 5 گیگ"
       and admin_service.get_product(_only138_id).price == 550000
@@ -7913,17 +7913,19 @@ check("همگام‌سازی 1.3.138: تکراری حذف، اسم خام فار
       and "90d-30g" in _txt138a)
 check("دکمه خرید محصول همگام‌شده: نام فارسی + قیمت تومان روی دکمه است",
       bool(_kept138)
-      and "30 روز - 30 گیگ" in _btn138
+      and "1 ماه - 30 گیگ" in _btn138
       and "180,000 تومان" in _btn138
-      and _btn138.count("روز") == 1)
+      and _btn138.count("ماه") == 1 and "روز" not in _btn138)
 
 print("== یکدست‌سازی فرمت نمایش همه محصولات (نسخه 1.3.139) ==")
-check("نام یکدست محصول: گیگ-روز بی‌فاصله و برعکس هم به «30 روز - 20 گیگ» تبدیل می‌شود",
-      admin_service.canonical_product_name("20گیگ-30روز", 30, 20 * 1024**3) == "30 روز - 20 گیگ"
-      and admin_service.canonical_product_name("30 گیگ - 30 روز", 30, 30 * 1024**3) == "30 روز - 30 گیگ"
+check("نام یکدست محصول: گیگ-روز بی‌فاصله و برعکس هم به «1 ماه - 20 گیگ» تبدیل می‌شود",
+      admin_service.canonical_product_name("20گیگ-30روز", 30, 20 * 1024**3) == "1 ماه - 20 گیگ"
+      and admin_service.canonical_product_name("30 گیگ - 30 روز", 30, 30 * 1024**3) == "1 ماه - 30 گیگ"
       and admin_service.canonical_product_name("نامحدود - 3 روز", 3, 0) == "3 روز - نامحدود"
       and admin_service.canonical_product_name("1گیگ-1ساعت", 1, 1 * 1024**3) == "1 ساعت - 1 گیگ"
-      and admin_service.canonical_product_name("۲۰گیگ-۳۰روز", 30, 20 * 1024**3) == "30 روز - 20 گیگ"
+      and admin_service.canonical_product_name("۲۰گیگ-۳۰روز", 30, 20 * 1024**3) == "1 ماه - 20 گیگ"
+      and admin_service.canonical_product_name("20گیگ-1ماه", 30, 20 * 1024**3) == "1 ماه - 20 گیگ"
+      and admin_service.canonical_product_name("4 ماه - 30 گیگ", 120, 30 * 1024**3) == "4 ماه - 30 گیگ"
       and admin_service.canonical_product_name("بسته اقتصادی", 30, 0) is None
       and admin_service.canonical_product_name("بسته 30 روزه ویژه", 30, 0) is None)
 _norm139a = admin_service.create_product({
@@ -7939,12 +7941,12 @@ _res139 = admin_service.normalize_product_names()
 _ren139 = {r["id"]: r for r in _res139["renamed"]}
 check("یکدست‌سازی نام‌ها در DB: فرم‌های گیگ-روز اصلاح و اسم سفارشی دست‌نخورده می‌ماند",
       _norm139a.id in _ren139
-      and admin_service.get_product(_norm139a.id).name == "30 روز - 20 گیگ"
+      and admin_service.get_product(_norm139a.id).name == "1 ماه - 20 گیگ"
       and admin_service.get_product(_norm139b.id).name == "بسته اقتصادی 139"
-      and admin_service.get_product(_norm139c.id).name == "30 روز - 50 گیگ")
+      and admin_service.get_product(_norm139c.id).name == "1 ماه - 50 گیگ")
 _btn139 = _product_list131([_norm139c]).inline_keyboard[0][0].text
 check("دکمه خرید حتی قبل از یکدست‌سازی DB هم نام یکدست و قیمت نشان می‌دهد",
-      "30 روز - 50 گیگ" in _btn139 and "280,000 تومان" in _btn139)
+      "1 ماه - 50 گیگ" in _btn139 and "280,000 تومان" in _btn139)
 _fake_prof139 = [
     {"name": "30d-40g", "validity": "30d", "validity_seconds": 30 * 86400,
      "starts_when": "first auth", "transfer_limit": 40 * 1024**3,
@@ -7964,7 +7966,7 @@ finally:
     _adm_h.um.list_um_profiles_detailed = _orig_prof139  # type: ignore
 check("همگام‌سازی: اسم فارسی گیگ-روز محصول وصل به پروفایل هم یکدست می‌شود",
       _prev139["30d-40g"]["rename_needed"] is True
-      and admin_service.get_product(_sync139.id).name == "30 روز - 40 گیگ"
+      and admin_service.get_product(_sync139.id).name == "1 ماه - 40 گیگ"
       and any(r["from"] == "40گیگ-30روز" for r in _res139s["renamed"]))
 _upd139p, _q139p = _fake_cb("adm:products", tg=111)
 _asyncio.run(_adm_h.handle_callback(
@@ -7979,7 +7981,7 @@ _txt139n = str(_q139n.edit_message_text.call_args.args[0])
 check("صفحه محصولات: دکمه یکدست‌سازی نام‌ها هست و با زدنش اسم‌ها در DB یکدست می‌شوند",
       "adm:prodnamesnorm" in _markup_cbs(
           _q139p.edit_message_text.call_args.kwargs["reply_markup"])
-      and admin_service.get_product(_norm139d.id).name == "30 روز - 10 گیگ"
+      and admin_service.get_product(_norm139d.id).name == "1 ماه - 10 گیگ"
       and "یکدست شد" in _txt139n
       and "adm:products" in _markup_cbs(
           _q139n.edit_message_text.call_args.kwargs["reply_markup"]))
@@ -8194,19 +8196,19 @@ _adm_h.um.list_um_profiles = lambda _sid: []  # type: ignore
 _adm_h.um.list_um_profiles_detailed = lambda _sid: []  # type: ignore
 _adm_h.um.ensure_profile_exact = lambda _sid, _n, _v, _val="30d": _n  # type: ignore
 try:
-    _last142 = _fill_prod_new(_ctx142, 120, 30)
+    _last142 = _fill_prod_new(_ctx142, 4, 30)
 finally:
     _adm_h.um.list_um_profiles = _orig_lp142  # type: ignore
     _adm_h.um.list_um_profiles_detailed = _orig_ld142  # type: ignore
     _adm_h.um.ensure_profile_exact = _orig_ex142  # type: ignore
 _txt142 = "\n".join(str(c.args[0]) for c in _last142.message.reply_text.call_args_list)
-_p142 = _prod_by_name("120 روز - 30 گیگ")
-check("محصول ۱۲۰ روزه ۳۰ گیگ: اسم خودکار «120 روز - 30 گیگ» و قیمت با فرمول ساخته می‌شود",
+_p142 = _prod_by_name("4 ماه - 30 گیگ")
+check("محصول ۴ ماهه ۳۰ گیگ: اسم خودکار «4 ماه - 30 گیگ» و قیمت با فرمول ساخته می‌شود",
       _p142 is not None
       and _p142.duration_days == 120
       and _p142.volume_bytes == 30 * 1024**3
       and _p142.price == 2700000
-      and "120 روز - 30 گیگ" in _txt142
+      and "4 ماه - 30 گیگ" in _txt142
       and "270,000 تومان" in _txt142)
 
 print("== ساخت خودکار پروفایل/لیمیت/لینک وقتی پروفایل روی MikroTik نیست (نسخه 1.3.143) ==")
@@ -8235,15 +8237,15 @@ try:
         "server_ids": [server_id]})
     _got143 = provisioning._ensure_bound_profile(server_id, _miss143)  # noqa: SLF001
     _ctx143 = _NS(user_data={}, bot=_AMock())
-    _fill_prod_new(_ctx143, 120, 30)
+    _fill_prod_new(_ctx143, 4, 30)
     _ctx143m = _NS(user_data={}, bot=_AMock())
-    _fill_prod_new(_ctx143m, 10, 5)
+    _fill_prod_new(_ctx143m, 1, 5)
 finally:
     _adm_h.um.ensure_profile_exact = _orig_ex143  # type: ignore
     _adm_h.um.list_um_profiles = _orig_lp143b  # type: ignore
     _adm_h.um.list_um_profiles_detailed = _orig_ld143  # type: ignore
-_p143auto = _prod_by_name("120 روز - 30 گیگ")
-_p143man = _prod_by_name("10 روز - 5 گیگ")
+_p143auto = _prod_by_name("4 ماه - 30 گیگ")
+_p143man = _prod_by_name("1 ماه - 5 گیگ")
 check("پروفایل وصل‌شده غایب موقع ساخت/تمدید اکانت خودکار با حجم/مدت محصول ساخته می‌شود",
       _got143 == "MissProf143"
       and _ens143[0]["name"] == "MissProf143"
@@ -8253,8 +8255,41 @@ check("ساخت محصول جدید: پروفایل هم‌مشخصات نبود
       _p143auto is not None and _p143auto.um_profile_name == "120d-30g"
       and any(c["name"] == "120d-30g" and c["volume"] == 30 * 1024**3
               and c["validity"] == "120d" for c in _ens143)
-      and _p143man is not None and _p143man.um_profile_name == "10d-5g"
-      and any(c["name"] == "10d-5g" and c["volume"] == 5 * 1024**3
-              and c["validity"] == "10d" for c in _ens143))
+      and _p143man is not None and _p143man.um_profile_name == "30d-5g"
+      and any(c["name"] == "30d-5g" and c["volume"] == 5 * 1024**3
+              and c["validity"] == "30d" for c in _ens143))
+
+
+print("== مدت ماهانه در کل ربات: هر ماه ۳۰ روز (نسخه 1.3.145) ==")
+check("برچسب مدت: 30 روز ← 1 ماه، 120 روز ← 4 ماه، 45 روز ← 1 ماه و 15 روز",
+      admin_service.duration_days_label(30) == "1 ماه"
+      and admin_service.duration_days_label(120) == "4 ماه"
+      and admin_service.duration_days_label(45) == "1 ماه و 15 روز"
+      and admin_service.duration_days_label(10) == "10 روز"
+      and admin_service.duration_days_e_label(60) == "2 ماهه"
+      and _common.fmt_duration_days(90) == "3 ماه"
+      and _common.fmt_duration_days_e(30) == "1 ماهه")
+check("ورودی مدت ماه است: 4 ← 120 روز، 1.5 ← 45 روز، رقم فارسی هم پذیرفته می‌شود",
+      admin_service.duration_months_to_days("4") == 120
+      and admin_service.duration_months_to_days("1.5") == 45
+      and admin_service.duration_months_to_days("۴") == 120
+      and PROD_FIELD_FA.get("duration_days") == "مدت (ماه)"
+      and "تعداد ماه" in PROD_NEW_STEPS[0][1]
+      and "4 یعنی 120 روز" in PROD_NEW_STEPS[0][1])
+_dur145 = admin_service.create_product({
+    "name": "Dur145Prod", "price": 1000, "duration_days": 30,
+    "volume_bytes": 5 * 1024**3})
+_ok145, _msg145 = admin_service.update_product_field(_dur145.id, "duration_days", "4")
+_bad145, _bmsg145 = admin_service.update_product_field(_dur145.id, "duration_days", "x")
+check("ویرایش مدت محصول: عدد ماه به روز ذخیره و نام مدت/حجم ماهانه یکدست می‌شود",
+      _ok145 and admin_service.get_product(_dur145.id).duration_days == 120
+      and not _bad145 and "ماه" in _bmsg145)
+_name145 = admin_service.create_product({
+    "name": "20گیگ-30روز", "price": 1000, "duration_days": 30,
+    "volume_bytes": 20 * 1024**3})
+admin_service.update_product_field(_name145.id, "duration_days", "2")
+check("با تغییر مدت به ۲ ماه، اسم محصول هم «2 ماه - 20 گیگ» می‌شود",
+      admin_service.get_product(_name145.id).duration_days == 60
+      and admin_service.get_product(_name145.id).name == "2 ماه - 20 گیگ")
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

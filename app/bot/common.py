@@ -262,6 +262,52 @@ def rial(n) -> str:
     return toman(n)
 
 
+def fmt_duration_days(days) -> str:
+    """برچسب مدت بر حسب روز ذخیره‌شده با قاعدهٔ هر ماه = ۳۰ روز (نسخه 1.3.145).
+
+    ۳۰ روز ← «1 ماه»، ۹۰ روز ← «3 ماه»، ۴۵ روز ← «1 ماه و 15 روز»؛
+    مدت‌های زیر یک ماه همان روز می‌مانند.
+    """
+    try:
+        d = int(days or 0)
+    except (TypeError, ValueError):
+        d = 0
+    if d <= 0:
+        return "0 روز"
+    if d % 30 == 0:
+        return f"{d // 30} ماه"
+    if d > 30:
+        return f"{d // 30} ماه و {d % 30} روز"
+    return f"{d} روز"
+
+
+def fmt_duration_days_e(days) -> str:
+    """فرم صفتی مدت (…روزه/…ماهه) برای «ثبت شده (X)»؛ مثل fmt_duration_days."""
+    try:
+        d = int(days or 0)
+    except (TypeError, ValueError):
+        d = 0
+    if d <= 0:
+        return "0 روزه"
+    if d % 30 == 0:
+        return f"{d // 30} ماهه"
+    if d > 30:
+        return f"{d // 30} ماه و {d % 30} روزه"
+    return f"{d} روزه"
+
+
+def product_display_name(p) -> str:
+    """نام نمایشی محصول: اسم مدت/حجم با فرم ماهانهٔ یکدست، وگرنه اسم ذخیره‌شده."""
+    name = str(getattr(p, "name", "") or "")
+    try:
+        from app.services.admin_service import canonical_product_name
+        return canonical_product_name(
+            name, getattr(p, "duration_days", None),
+            getattr(p, "volume_bytes", None)) or name
+    except Exception:  # noqa: BLE001 — نمایش اسم ذخیره‌شده همیشه امن است
+        return name
+
+
 def fmt_bytes(n, zero_label: str = "نامحدود") -> str:
     n = int(n or 0)
     if n == 0:
@@ -345,7 +391,7 @@ def _remaining_time_label(expires_at) -> str:
     days = delta.days
     hours = delta.seconds // 3600
     if days > 0:
-        return f"{days} روز" + (f" و {hours} ساعت" if hours else "")
+        return fmt_duration_days(days) + (f" و {hours} ساعت" if hours else "")
     if hours > 0:
         return f"{hours} ساعت"
     return "کمتر از یک ساعت"

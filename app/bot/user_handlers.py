@@ -173,8 +173,8 @@ async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
         p = db.get(Product, pid) if pid else None
         if p:
             _est_due = int(p.price)
-            lines = (f"📦 {p.name}\n💰 مبلغ: {rial(p.price)}\n"
-                     f"⏱ مدت: {p.duration_days} روز | حجم: {fmt_bytes(p.volume_bytes)}\n")
+            lines = (f"📦 {common.product_display_name(p)}\n💰 مبلغ: {rial(p.price)}\n"
+                     f"⏱ مدت: {common.fmt_duration_days(p.duration_days)} | حجم: {fmt_bytes(p.volume_bytes)}\n")
             if coupon:
                 lines += f"🎟 کد تخفیف {coupon} در پرداخت نهایی اعمال می‌شود.\n"
                 _cp = db.scalar(select(Coupon).where(Coupon.code == str(coupon).strip().upper()))
@@ -410,7 +410,7 @@ async def _show_renew_products(update: Update, context, acc_id: int, tg_id: int)
     products = admin_service.user_visible_products(products)
     context.user_data["mode"] = "renew"
     context.user_data["renew_acc_id"] = acc_id
-    rows = [[(f"{p.name} — {rial(p.price)}", f"renewprod:{p.id}")] for p in products]
+    rows = [[(f"{common.product_display_name(p)} — {rial(p.price)}", f"renewprod:{p.id}")] for p in products]
     await safe_edit(update.callback_query,
                     "بسته تمدید را انتخاب کنید؛ می‌توانید محصول دیگری هم انتخاب کنید.\n"
                     "با تمدید، مصرف اکانت شما صفر می‌شود و حجم و مدت محصول جدید اعمال می‌گردد:",
@@ -495,7 +495,7 @@ async def _show_reserve_products(update: Update, context, acc_id: int, tg_id: in
     context.user_data["mode"] = "reserve"
     context.user_data["reserve_acc_id"] = acc_id
     context.user_data.pop("renew_acc_id", None)
-    rows = [[(f"{p.name} — {rial(p.price)}", f"reserveprod:{p.id}")] for p in products]
+    rows = [[(f"{common.product_display_name(p)} — {rial(p.price)}", f"reserveprod:{p.id}")] for p in products]
     await safe_edit(update.callback_query,
                     "📦 محصول «بسته رزرو» را انتخاب کنید:\n"
                     "این بسته الان روی اکانت‌تان اعمال نمی‌شود؛ وقتی بسته فعلی تمام شود "
@@ -550,7 +550,7 @@ async def _show_account_detail(update: Update, tg_id: int, acc_id: int):
             + ("نوع: اکانت اضافی\n" if card["is_extra"] else "")
             + ("نوع: اکانت تست\n" if card["is_test"] else "")
             + (f"📦 بسته رزرو: {card.get('reserve_product_name') or 'ثبت شده'}"
-               f" ({card.get('reserve_duration_days') or 0} روزه"
+               f" ({common.fmt_duration_days_e(card.get('reserve_duration_days') or 0)}"
                + (f"، حجم {fmt_bytes(card.get('reserve_volume_bytes') or 0)}" if card.get("reserve_volume_bytes") else "")
                + f") — با تمام‌شدن بسته فعلی (حجم یا زمان) خودکار فعال می‌شود\n"
                if card.get("reserve_product_id") else "")
