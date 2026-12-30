@@ -28,6 +28,7 @@ from app.services.provisioning import (
     resume_account,
     review_identity_request, set_account_concurrent,
     fetch_account_password_for_admin, suspend_account, attach_reserve_for_admin,
+    create_account_for_admin,
 )
 from app.mikrotik import client as mt_client
 from app.mikrotik import user_manager as um
@@ -99,6 +100,7 @@ _SETTINGS_SEARCH_INDEX = [
     ("🖥 سرورها و پورت‌های API", "سرور میکروتیک mikrotik پورت api api-ssl ssl گواهی certificate هاست ip دامنه",
      "adm:servers", "servers"),
     ("👥 کاربران", "کاربر مشتری جستجوی کاربر کیف پول", "adm:userssplit", "users"),
+    ("➕ ساخت کاربر جدید", "کاربر جدید ساخت کاربر انتخاب محصول اکانت جدید ایجاد کاربر", "adm:newuser", "users"),
     ("📋 همه کاربران یکجا", "همه کاربران یکجا وضعیت فعال مسدود اکانت فعال فهرست کاربران",
      "adm:allusers", "users"),
     ("🧾 سفارش‌ها", "سفارش خرید پرداخت", "adm:orders", "orders"),
@@ -1435,6 +1437,82 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
 # ---------------------------------------------------------------------------
 # کاربران به تفکیک میکروتیک و ربات (لیست زنده میکروتیک + حذف کامل)
 # ---------------------------------------------------------------------------
+async def _newuser_product_picker_admin(update: Update, tg_id: int):
+    """شروع ساخت کاربر جدید توسط مدیر اصلی: انتخاب محصول (نسخه 1.3.136)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ساخت کاربر جدید فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    _products = admin_service.list_products(include_inactive=False)
+    if not _products:
+        await safe_edit(q, "⚠️ محصول فعالی برای انتخاب وجود ندارد؛ اول از بخش محصولات بسازید.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    _items = [(f"📦 {p.name} — {rial(p.price)} — {p.duration_days} روز"
+               + (f" — {fmt_bytes(p.volume_bytes)}" if p.volume_bytes else ""),
+               f"adm:newuserprod:{p.id}") for p in _products]
+    await safe_edit(
+        q,
+        "➕ ساخت کاربر جدید روی MikroTik\n\n"
+        "محصول را انتخاب کنید؛ کاربر با نام کاربری و رمز خودکار روی سرور ساخته می‌شود "
+        "و هزینه‌ای از کسی کم نمی‌شود:",
+        reply_markup=list_keyboard(_items, "adm:userssplit"))
+
+
+async def _newuser_server_picker_admin(update: Update, context, tg_id: int, pid: int):
+    """انتخاب سرور ساخت کاربر جدید (نسخه 1.3.136)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ساخت کاربر جدید فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    _prod = next((p for p in admin_service.list_products(include_inactive=False)
+                  if p.id == int(pid)), None)
+    if not _prod:
+        await safe_edit(q, "⚠️ محصول یافت نشد یا غیرفعال است.",
+                        reply_markup=back_only("adm:newuser"))
+        return
+    _servers = [sv for sv in admin_service.list_servers()
+                if sv.is_active and (not _prod.server_ids or sv.id in _prod.server_ids)]
+    if not _servers:
+        await safe_edit(q, "⚠️ سرور فعالی برای این محصول وجود ندارد.",
+                        reply_markup=back_only("adm:newuser"))
+        return
+    set_state(context, "adm_new_user", buf={"product_id": int(pid)})
+    _items = [(f"🖥 {sv.name} ({sv.host})", f"adm:newusersrv:{sv.id}") for sv in _servers]
+    await safe_edit(
+        q,
+        f"➕ ساخت کاربر جدید — محصول: «{_html.escape(str(_prod.name))}»\n\n"
+        "سرور را انتخاب کنید:",
+        reply_markup=list_keyboard(_items, "adm:newuser"))
+
+
+async def _newuser_owner_prompt_admin(update: Update, context, tg_id: int, sid: int):
+    """پرسیدن مالک کاربر جدید: شناسه تلگرام کاربر ربات یا «-» برای بدون مالک (نسخه 1.3.136)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ساخت کاربر جدید فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    _st = context.user_data.get("state") or {}
+    _buf = dict(_st.get("buf") or {})
+    _buf["server_id"] = int(sid)
+    set_state(context, "adm_new_user", buf=_buf)
+    await safe_edit(
+        q,
+        "➕ ساخت کاربر جدید\n\n"
+        "شناسه عددی تلگرام مالک کاربر ربات را ارسال کنید تا اکانت به او وصل شود؛ "
+        "برای ساخت بدون مالک (بعداً قابل Claim) فقط «-» بفرستید:",
+        reply_markup=back_only("adm:userssplit"))
+
+
 async def _show_users_split_admin(update: Update, tg_id: int):
     """صفحه انتخاب منبع کاربران: ربات (دیتابیس) یا میکروتیک (زنده از سرور)."""
     if await _deny(update, tg_id, "users"):
@@ -1442,6 +1520,7 @@ async def _show_users_split_admin(update: Update, tg_id: int):
     rows = [[("🤖 کاربران ربات", "adm:users")]]
     if _is_super_admin(tg_id):
         rows.append([("🛰 کاربران میکروتیک (زنده از سرور)", "adm:mktusers")])
+        rows.append([("➕ ساخت کاربر جدید", "adm:newuser")])
     await safe_edit(update.callback_query,
                     "👥 کاربران — به تفکیک منبع:\n\n"
                     "🤖 کاربران ربات: کاربران تلگرامی ثبت‌شده در ربات و اکانت‌هایشان؛ "
@@ -3530,6 +3609,17 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                                f"adm:mktdelok:{_sid}:{_mpage}:{_mflt}:{_mfidx}")]],
                             f"adm:mktlist:{_sid}:{_mpage}:{_mflt}"),
                         parse_mode="HTML")
+    elif route == "newuser":
+        await _newuser_product_picker_admin(update, tg_id)
+        return True
+    elif route.startswith("newuserprod:"):
+        await _newuser_server_picker_admin(
+            update, context, tg_id, int(route.split(":")[1]))
+        return True
+    elif route.startswith("newusersrv:"):
+        await _newuser_owner_prompt_admin(
+            update, context, tg_id, int(route.split(":")[1]))
+        return True
     elif route == "usersearch":
         if await _deny(update, tg_id, "users"):
             return True
@@ -4508,6 +4598,57 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             reply_markup=menu(
                 [[(f"🔍 مشاهده نتایج «{_sq124}»", f"adm:allmktflt:q_{_sq124}")]],
                 "adm:allusersmkt"))
+        return True
+
+    if kind == "adm_new_user":
+        _buf136 = dict(state.get("buf") or {})
+        clear_state(context)
+        if not _is_super_admin(tg_id):
+            await update.message.reply_text(
+                "⛔ ساخت کاربر جدید فقط برای مدیر اصلی است.",
+                reply_markup=back_only("adm:userssplit"))
+            return True
+        _raw136 = str(text or "").strip()
+        _owner_tg136 = None
+        if _raw136 not in ("-", "بدون مالک", "بدونمالک", "none", "None"):
+            _digits136 = "".join(ch for ch in _raw136 if ch.isdigit())
+            if not _digits136:
+                await update.message.reply_text(
+                    "⚠️ شناسه تلگرام باید عدد باشد یا برای بدون مالک «-» بفرستید.",
+                    reply_markup=back_only("adm:userssplit"))
+                return True
+            _owner_tg136 = int(_digits136)
+        _pid136, _sid136 = _buf136.get("product_id"), _buf136.get("server_id")
+        if not _pid136 or not _sid136:
+            await update.message.reply_text(
+                "⚠️ اطلاعات ساخت کاربر کامل نیست؛ از «ساخت کاربر جدید» دوباره شروع کنید.",
+                reply_markup=back_only("adm:userssplit"))
+            return True
+        await update.message.reply_text(
+            "🔄 در حال ساخت کاربر روی MikroTik… لطفاً صبر کنید.",
+            reply_markup=back_only("adm:userssplit"))
+        try:
+            _res136 = await asyncio.to_thread(
+                create_account_for_admin, int(_pid136), int(_sid136), _owner_tg136, tg_id)
+        except (ValueError, MikroTikClientError) as e:
+            await update.message.reply_text(
+                f"⚠️ ساخت کاربر انجام نشد: {e}",
+                reply_markup=back_only("adm:userssplit"))
+            return True
+        _txt136 = ("✅ کاربر جدید ساخته شد!\n\n"
+                   f"👤 نام کاربری: <code>{_html.escape(str(_res136['username']))}</code>\n"
+                   f"🔑 رمز: <code>{_html.escape(str(_res136['password']))}</code>\n"
+                   f"📦 محصول: {_html.escape(str(_res136.get('product') or ''))}\n"
+                   f"🖥 سرور: {_html.escape(str(_res136.get('server_name') or ''))}\n"
+                   f"⏱ انقضا: {fmt_dt(_res136.get('expires_at'), False)}\n"
+                   + (f"👤 مالک (تلگرام): {_owner_tg136}" if _owner_tg136 else "👤 مالک: بدون مالک (قابل Claim)"))
+        await update.message.reply_text(
+            _txt136,
+            reply_markup=menu(
+                [[("📄 دریافت کانفیگ", f"adm:accfg:{_res136['account_id']}"),
+                  ("👤 صفحه اکانت", f"adm:acc:{_res136['account_id']}")]],
+                "adm:userssplit"),
+            parse_mode="HTML")
         return True
 
     if kind == "adm_search_user":

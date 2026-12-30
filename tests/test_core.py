@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.135")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.136")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.135" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.136" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.135" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.136" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -7671,5 +7671,68 @@ _asyncio.run(_adm_h.handle_callback(
 check("فهرست کاربران ربات: دکمه جستجو داخل همین فهرست هست",
       "adm:usersearch" in _markup_cbs(
           _q135u.edit_message_text.call_args.kwargs["reply_markup"]))
+
+
+print("== ساخت کاربر جدید توسط مدیر با انتخاب محصول (نسخه 1.3.136) ==")
+_np136 = admin_service.create_product({"name": "NewUser136Prod", "price": 750000,
+                                       "duration_days": 30, "volume_bytes": 5 * 1024**3})
+_upd136h, _q136h = _fake_cb("adm:userssplit", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd136h, _NS(user_data={}, bot=_AMock()), "adm:userssplit", 111))
+check("بخش کاربران: دکمه ساخت کاربر جدید برای مدیر اصلی هست",
+      "adm:newuser" in _markup_cbs(
+          _q133h.edit_message_text.call_args.kwargs["reply_markup"])
+      if False else "adm:newuser" in _markup_cbs(
+          _q136h.edit_message_text.call_args.kwargs["reply_markup"]))
+_ctx136 = _NS(user_data={}, bot=_AMock())
+_upd136p, _q136p = _fake_cb("adm:newuser", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd136p, _ctx136, "adm:newuser", 111))
+_btntxt136p = [b.text for _r136p in _q136p.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in _r136p]
+check("ساخت کاربر جدید: انتخاب محصول با دکمه‌های محصولات فعال نشان داده می‌شود",
+      f"adm:newuserprod:{_np136.id}" in _markup_cbs(
+          _q136p.edit_message_text.call_args.kwargs["reply_markup"])
+      and any("NewUser136Prod" in _t for _t in _btntxt136p))
+_upd136s, _q136s = _fake_cb(f"adm:newuserprod:{_np136.id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd136s, _ctx136, f"adm:newuserprod:{_np136.id}", 111))
+check("ساخت کاربر جدید: بعد از محصول، انتخاب سرور نشان داده می‌شود و در حالت ذخیره است",
+      f"adm:newusersrv:{server_id}" in _markup_cbs(
+          _q136s.edit_message_text.call_args.kwargs["reply_markup"])
+      and (_ctx136.user_data.get("state") or {}).get("buf", {}).get("product_id") == _np136.id)
+_upd136o, _q136o = _fake_cb(f"adm:newusersrv:{server_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd136o, _ctx136, f"adm:newusersrv:{server_id}", 111))
+check("ساخت کاربر جدید: بعد از سرور، مالک (شناسه تلگرام یا -) پرسیده می‌شود",
+      ((_ctx136.user_data.get("state") or {}).get("buf") or {}).get("server_id") == server_id
+      and "شناسه" in str(_q136o.edit_message_text.call_args.args[0]))
+_msg136 = _NS(effective_user=_NS(id=111),
+              message=_NS(text="8881321", reply_text=_AMock()))
+_asyncio.run(_adm_h.handle_text(_msg136, _ctx136, _ctx136.user_data["state"], "8881321"))
+from sqlalchemy import select as _select136
+with SessionLocal() as _db136:
+    _owner136 = _db136.scalar(_select136(User).where(User.telegram_id == 8881321))
+    _acc136 = _db136.scalar(_select136(UserAccount).where(
+        UserAccount.user_id == _owner136.id,
+        UserAccount.product_id == _np136.id))
+check("ساخت کاربر جدید با مالک: اکانت روی سرور با همان محصول ساخته و به کاربر ربات وصل شد",
+      _acc136 is not None and _acc136.server_id == server_id
+      and _acc136.status == "active"
+      and any("کاربر جدید ساخته شد" in str(c.args[0])
+              for c in _msg136.message.reply_text.call_args_list))
+_ctx136n = _NS(user_data={}, bot=_AMock())
+_upd136n1, _q136n1 = _fake_cb(f"adm:newuserprod:{_np136.id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd136n1, _ctx136n, f"adm:newuserprod:{_np136.id}", 111))
+_upd136n2, _q136n2 = _fake_cb(f"adm:newusersrv:{server_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd136n2, _ctx136n, f"adm:newusersrv:{server_id}", 111))
+_msg136n = _NS(effective_user=_NS(id=111),
+               message=_NS(text="-", reply_text=_AMock()))
+_asyncio.run(_adm_h.handle_text(_msg136n, _ctx136n, _ctx136n.user_data["state"], "-"))
+with SessionLocal() as _db136n:
+    _acc136n = _db136n.scalar(_select136(UserAccount).where(
+        UserAccount.product_id == _np136.id, UserAccount.user_id.is_(None)))
+check("ساخت کاربر جدید بدون مالک: اکانت بدون مالک (قابل Claim) ساخته می‌شود",
+      _acc136n is not None and _acc136n.server_id == server_id)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

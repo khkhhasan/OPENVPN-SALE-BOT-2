@@ -1044,6 +1044,79 @@ def delete_mikrotik_user_for_admin(server_id: int, username: str,
             "bot_account_ids": _acc_ids, "owner_user_ids": _owner_ids}
 
 
+def create_account_for_admin(product_id: int, server_id: int,
+                             owner_tg_id: Optional[int] = None,
+                             actor_id: Optional[int] = None) -> dict:
+    """ساخت مستقیم کاربر/اکانت جدید توسط مدیر اصلی (نسخه 1.3.136).
+
+    محصول و سرور را مدیر انتخاب می‌کند؛ نام کاربری و رمز مثل خرید عادی خودکار
+    ساخته و روی MikroTik با پروفایل محصول (متصل یا خودکار) ایجاد می‌شود.
+    اگر شناسه تلگرام مالک داده شود اکانت به همان کاربر ربات وصل می‌شود؛ وگرنه
+    بدون مالک (مثل اکانت ایمپورت‌شده) ساخته می‌شود تا بعداً Claim شود.
+    سفارش یا پورسانتی در کار نیست؛ مستقیم _result با رمز یک‌بارمصرف برمی‌گردد.
+    """
+    with SessionLocal() as db:
+        product = db.get(Product, int(product_id))
+        if not product or not product.is_active:
+            raise ValueError("محصول یافت نشد یا غیرفعال است")
+        server = db.get(MikroTikServer, int(server_id))
+        if not server or not server.is_active:
+            raise ValueError("سرور یافت نشد یا غیرفعال است")
+        if product.server_ids and server.id not in product.server_ids:
+            raise ValueError("این محصول روی این سرور فعال نیست؛ سرور دیگری انتخاب کنید")
+        owner = None
+        owner_id = None
+        if owner_tg_id:
+            owner = db.scalar(select(User).where(
+                User.telegram_id == int(owner_tg_id)))
+            if not owner:
+                raise ValueError("کاربر ربات با این شناسه تلگرام یافت نشد")
+            owner_id = owner.id
+        username = gen_account_username(db, owner, server.id)
+        password = _gen_password()
+        bound = _bound_profile(product)
+        try:
+            if bound:
+                _assert_bound_profile_exists(server.id, bound)
+                um.create_user(server.id, username, password, bound,
+                               _BOT_CREATED_SHARED_USERS)
+            else:
+                profile = um.ensure_profile_and_limitation(
+                    server.id, product.name, product.volume_bytes,
+                    f"{product.duration_days}d")
+                um.create_user(server.id, username, password, profile,
+                               _BOT_CREATED_SHARED_USERS)
+        except MikroTikClientError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise MikroTikClientError(
+                f"ایجاد کاربر روی MikroTik ناموفق بود: {e}") from e
+        acc = UserAccount(
+            user_id=owner_id, username=username,
+            password_encrypted=encrypt(password),
+            server_id=server.id, product_id=product.id,
+            status="active",
+            expires_at=_now() + timedelta(days=int(product.duration_days or 0)),
+            volume_limit_bytes=int(product.volume_bytes or 0),
+            concurrent_limit=_BOT_CREATED_SHARED_USERS,
+        )
+        db.add(acc)
+        db.flush()
+        db.add(AuditLog(
+            actor_type="admin", actor_id=actor_id, action="account_created_admin",
+            entity="user_account", entity_id=acc.id,
+            detail={"username": username, "server_id": server.id,
+                    "product": product.name, "owner_tg_id": owner_tg_id,
+                    "source": "admin_panel"},
+        ))
+        db.commit()
+        db.refresh(acc)
+        _res = _result(acc, server, password)
+        _res["product"] = product.name
+        _res["owner_telegram_id"] = owner_tg_id
+        return _res
+
+
 def add_extra_account(parent_id: int, user_id: int) -> dict:
     """افزودن اکانت اضافی برای همان محصول (تا سقف allowed_accounts)."""
     with SessionLocal() as db:
