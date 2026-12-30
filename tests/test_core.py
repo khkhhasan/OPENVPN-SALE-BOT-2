@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.133")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.134")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.133" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.134" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.133" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.134" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -7629,10 +7629,10 @@ print("== دکمه‌های جستجوی کاربران ربات و میکروت
 _upd133h, _q133h = _fake_cb("adm:userssplit", tg=111)
 _asyncio.run(_adm_h.handle_callback(
     _upd133h, _NS(user_data={}, bot=_AMock()), "adm:userssplit", 111))
-check("بخش کاربران: دکمه جستجوی کاربر ربات و کاربر میکروتیک کنار هم هست",
+check("بخش کاربران: جستجوی ربات اینجاست و جستجوی همه‌سرورها در هاب نیست",
       "adm:usersearch" in _markup_cbs(
           _q133h.edit_message_text.call_args.kwargs["reply_markup"])
-      and "adm:allmktsearch" in _markup_cbs(
+      and "adm:allmktsearch" not in _markup_cbs(
           _q133h.edit_message_text.call_args.kwargs["reply_markup"]))
 _ctx133b = _NS(user_data={}, bot=_AMock())
 _upd133b, _q133b = _fake_cb("adm:usersearch", tg=111)
@@ -7644,5 +7644,23 @@ _upd133m, _q133m = _fake_cb("adm:allmktsearch", tg=111)
 _asyncio.run(_adm_h.handle_callback(_upd133m, _ctx133m, "adm:allmktsearch", 111))
 check("جستجوی کاربر میکروتیک از بخش کاربران: حالت دریافت عبارت فعال می‌شود",
       (_ctx133m.user_data.get("state") or {}).get("kind") == "adm_allmkt_search")
+
+
+print("== جستجوی میکروتیک فقط داخل سرور انتخاب‌شده (نسخه 1.3.134) ==")
+_upd134s, _q134s = _fake_cb(f"adm:mktlist:{server_id}:1:all", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd134s, _NS(user_data={}, bot=_AMock()), f"adm:mktlist:{server_id}:1:all", 111))
+_btntxt134s = [b.text for _r134s in _q134s.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in _r134s]
+check("فهرست کاربران یک سرور: دکمه اختصاصی جستجو در همین سرور هست",
+      f"adm:mktsearch:{server_id}" in _markup_cbs(
+          _q134s.edit_message_text.call_args.kwargs["reply_markup"])
+      and any("جستجوی کاربر در این سرور" in _t for _t in _btntxt134s))
+_ctx134 = _NS(user_data={}, bot=_AMock())
+_upd134, _q134 = _fake_cb(f"adm:mktsearch:{server_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd134, _ctx134, f"adm:mktsearch:{server_id}", 111))
+check("جستجوی داخل سرور: حالت دریافت عبارت با همان شماره سرور فعال می‌شود",
+      (_ctx134.user_data.get("state") or {}).get("kind") == "adm_mkt_search"
+      and (_ctx134.user_data.get("state") or {}).get("sid") == server_id)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

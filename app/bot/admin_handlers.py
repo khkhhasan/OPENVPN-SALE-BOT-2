@@ -1441,8 +1441,7 @@ async def _show_users_split_admin(update: Update, tg_id: int):
         return
     rows = [[("🤖 کاربران ربات", "adm:users"), ("🔍 جستجوی کاربر ربات", "adm:usersearch")]]
     if _is_super_admin(tg_id):
-        rows.append([("🛰 کاربران میکروتیک (زنده از سرور)", "adm:mktusers"),
-                     ("🔍 جستجوی کاربر میکروتیک", "adm:allmktsearch")])
+        rows.append([("🛰 کاربران میکروتیک (زنده از سرور)", "adm:mktusers")])
     await safe_edit(update.callback_query,
                     "👥 کاربران — به تفکیک منبع:\n\n"
                     "🤖 کاربران ربات: کاربران تلگرامی ثبت‌شده در ربات و اکانت‌هایشان؛ "
@@ -1450,8 +1449,8 @@ async def _show_users_split_admin(update: Update, tg_id: int):
                     "🛰 کاربران میکروتیک: فهرست زنده کاربران روی سرور (User Manager)؛ "
                     "مشخص است هر کاربر در ربات هم هست یا فقط روی میکروتیک است و "
                     "حذفش به‌صورت کامل از هر دو جا انجام می‌شود (فقط مدیر اصلی).\n\n"
-                    "🔍 با دکمه‌های جستجو می‌توانید در کاربران ربات (نام/آیدی/شماره) یا "
-                    "در کاربران میکروتیک همه سرورها (بخشی از نام کاربری) جستجو کنید.",
+                    "🔍 جستجوی کاربر ربات همین‌جاست؛ جستجوی کاربران میکروتیک بعد از "
+                    "واردشدن به سرور موردنظر، از داخل فهرست همان سرور انجام می‌شود.",
                     reply_markup=menu(rows, "admin"))
 
 
@@ -2220,8 +2219,9 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
     rows.append([("✅ همه کاربران" if flt == "all" else "همه کاربران",
                   f"adm:mktlist:{sid}:1:all"),
                  ("✅ غیرفعال‌های سرور" if flt == "disabled" else "⛔ غیرفعال‌های روی سرور",
-                  f"adm:mktlist:{sid}:1:disabled"),
-                 ((f"✅ 🔍 «{flt[2:]}»" if flt.startswith("q_") else "🔍 جستجو"),
+                  f"adm:mktlist:{sid}:1:disabled")])
+    rows.append([((f"✅ 🔍 جستجو: «{flt[2:]}» (جستجوی دوباره)" if flt.startswith("q_")
+                    else "🔍 جستجوی کاربر در این سرور"),
                   f"adm:mktsearch:{sid}")])
     rows.append([("📥 Import این سرور به ربات", f"adm:srvimport:{sid}")])
     if pages > 1:
