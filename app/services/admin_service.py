@@ -589,6 +589,169 @@ def create_product(data: dict) -> Product:
         return p
 
 
+def parse_um_profile_name(name: str) -> dict:
+    """پارس الگوی نام پروفایل UM مثل 30d-10g / 10g-30d / 1hour-1g (نسخه 1.3.137).
+
+    برمی‌گرداند: {"days": float|None, "gb": float|None, "unlimited": bool}
+    توکن سرعت مثل 5m در unlimited-5m نادیده گرفته می‌شود.
+    """
+    days = gb = None
+    unlimited = False
+    for tok in [t for t in re.split(r"[-_]+", str(name or "").strip().lower()) if t]:
+        if tok in ("unlimited", "infinity", "inf"):
+            unlimited = True
+            continue
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)(d|day|days)", tok)
+        if m:
+            days = float(m.group(1))
+            continue
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)(hour|hours|h)", tok)
+        if m:
+            days = float(m.group(1)) / 24
+            continue
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)(g|gb)", tok)
+        if m:
+            gb = float(m.group(1))
+            continue
+    return {"days": days, "gb": gb, "unlimited": unlimited}
+
+
+UM_PRICE_PER_GB_KEY = "um_profile_price_per_gb_toman"
+UM_PRICE_MONTHLY_KEY = "um_profile_price_monthly_toman"
+
+
+def um_profile_rates() -> tuple[int, int]:
+    """نرخ‌های فرمول قیمت پروفایل UM به تومان: (قیمت هر گیگ، هزینه ماهانه سرور) — نسخه 1.3.137.
+
+    پیش‌فرض: هر گیگ ۵٬۰۰۰ تومان + هر ماه (۳۰ روز) ۳۰٬۰۰۰ تومان؛ از پنل مدیریت قابل تغییر است.
+    """
+    def _pos_int(key: str, default: int) -> int:
+        try:
+            return max(0, int(float(str(get_setting(key, None) or default))))
+        except (TypeError, ValueError):
+            return default
+
+    return (_pos_int(UM_PRICE_PER_GB_KEY, 5000),
+            _pos_int(UM_PRICE_MONTHLY_KEY, 30000))
+
+
+def set_um_profile_rates(per_gb_toman: Optional[int] = None,
+                         monthly_toman: Optional[int] = None) -> tuple[int, int]:
+    """ذخیره نرخ‌های فرمول قیمت پروفایل UM (تومان) و برگرداندن نرخ‌های جاری."""
+    if per_gb_toman is not None:
+        set_setting(UM_PRICE_PER_GB_KEY, str(max(0, int(per_gb_toman))))
+    if monthly_toman is not None:
+        set_setting(UM_PRICE_MONTHLY_KEY, str(max(0, int(monthly_toman))))
+    return um_profile_rates()
+
+
+def um_profile_price_toman(duration_days: int, volume_bytes: int,
+                           per_gb_toman: Optional[int] = None,
+                           monthly_toman: Optional[int] = None) -> int:
+    """قیمت محصول از روی پروفایل UM به تومان: هر گیگ × نرخ گیگ + هر ماه (۳۰ روز) × هزینه ماهانه.
+
+    نرخ‌ها اگر داده نشوند از تنظیمات پنل مدیریت خوانده می‌شوند (پیش‌فرض ۵۰۰۰ و ۳۰۰۰۰).
+    """
+    if per_gb_toman is None or monthly_toman is None:
+        _d_gb, _d_month = um_profile_rates()
+        if per_gb_toman is None:
+            per_gb_toman = _d_gb
+        if monthly_toman is None:
+            monthly_toman = _d_month
+    gb = int(int(volume_bytes or 0) / 1024**3 + 0.5)
+    months = max(1, -(-int(duration_days or 30) // 30))
+    return gb * int(per_gb_toman) + months * int(monthly_toman)
+
+
+def preview_um_profiles(server_id: int) -> list[dict]:
+    """پیش‌نمایش همگام‌سازی پروفایل‌های UM یک سرور به محصول (نسخه 1.3.137).
+
+    مدت از validity پروفایل و حجم از transfer-limit لیمیتیشن لینک‌شده خوانده
+    می‌شود؛ نام پروفایل فقط جای خالی‌ها را پر می‌کند. exists یعنی محصولی با
+    همین پروفایل متصل روی این سرور از قبل در ربات هست.
+    """
+    from app.mikrotik import user_manager as um
+    rows = um.list_um_profiles_detailed(int(server_id))
+    with SessionLocal() as db:
+        prods = db.scalars(select(Product)).all()
+    items = []
+    for r in rows:
+        parsed = parse_um_profile_name(r["name"])
+        if r.get("validity_seconds"):
+            duration_days = max(1, -(-int(r["validity_seconds"]) // 86400))
+        elif parsed["days"]:
+            _d = float(parsed["days"])
+            duration_days = max(1, int(_d) if _d == int(_d) else int(_d) + 1)
+        else:
+            duration_days = 30
+        volume = int(r.get("transfer_limit") or 0)
+        if not volume and parsed["gb"]:
+            volume = int(float(parsed["gb"]) * 1024**3)
+        _match = [p for p in prods
+                  if p.um_profile_name == r["name"]
+                  and (not p.server_ids or int(server_id) in p.server_ids)]
+        exists = bool(_match)
+        rate = ""
+        if r.get("limitations"):
+            _l0 = r["limitations"][0]
+            if _l0.get("rate_rx") or _l0.get("rate_tx"):
+                rate = f"{_l0.get('rate_rx') or '0'}/{_l0.get('rate_tx') or '0'}"
+        _price_toman = um_profile_price_toman(duration_days, volume)
+        _cur_rial = int(_match[0].price or 0) if _match else None
+        items.append({
+            "name": r["name"], "validity": r.get("validity") or "",
+            "duration_days": duration_days, "volume_bytes": volume,
+            "gb": round(volume / 1024**3, 1) if volume else (float(parsed["gb"]) if parsed["gb"] else 0),
+            "price_toman": _price_toman,
+            "exists": exists, "rate": rate,
+            "product_id": _match[0].id if _match else None,
+            "current_price_rial": _cur_rial,
+            "fix_needed": bool(_match) and _cur_rial != _price_toman * 10,
+        })
+    return items
+
+
+def import_um_profiles(server_id: int, names: Optional[list] = None) -> dict:
+    """ساخت/اصلاح محصولات ربات از پروفایل‌های UM سرور (نسخه 1.3.137).
+
+    پروفایل‌های جدید با قیمت فرمول (نرخ‌های پنل مدیریت) ساخته و به پروفایل و سرور
+    متصل می‌شوند؛ محصول موجودِ متصل به پروفایل اگر قیمتش با فرمول نمی‌خواند
+    اصلاح می‌شود. برمی‌گرداند: {created, skipped, fixed, server_id}
+    """
+    created, skipped, fixed = [], [], []
+    for it in preview_um_profiles(int(server_id)):
+        if names is not None and it["name"] not in names:
+            continue
+        if it["exists"]:
+            skipped.append(it["name"])
+            if it.get("fix_needed"):
+                _want = int(it["price_toman"]) * 10
+                with SessionLocal() as db:
+                    for _p in db.scalars(select(Product).where(
+                            Product.um_profile_name == it["name"])).all():
+                        if (_p.server_ids and int(server_id) not in _p.server_ids) \
+                                or int(_p.price or 0) == _want:
+                            continue
+                        _old = int(_p.price or 0)
+                        _p.price = _want
+                        fixed.append({"name": it["name"], "from_rial": _old,
+                                      "to_toman": int(it["price_toman"])})
+                    db.commit()
+            continue
+        p = create_product({
+            "name": it["name"], "price": int(it["price_toman"]) * 10,
+            "duration_days": int(it["duration_days"]),
+            "volume_bytes": int(it["volume_bytes"]),
+            "um_profile_name": it["name"], "server_ids": [int(server_id)],
+            "description": f"همگام‌سازی خودکار از پروفایل MikroTik سرور #{int(server_id)} (نسخه 1.3.137)",
+        })
+        created.append({"name": p.name, "price_toman": int(it["price_toman"]),
+                        "duration_days": int(it["duration_days"]),
+                        "volume_bytes": int(it["volume_bytes"])})
+    return {"created": created, "skipped": skipped, "fixed": fixed,
+            "server_id": int(server_id)}
+
+
 def _parse_int(raw: str, field_fa: str) -> int:
     try:
         return int(str(raw).replace(",", "").replace("٬", "").strip())

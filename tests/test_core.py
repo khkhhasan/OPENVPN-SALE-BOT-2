@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.136")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.137")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.136" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.137" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.136" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.137" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -7734,5 +7734,86 @@ with SessionLocal() as _db136n:
         UserAccount.product_id == _np136.id, UserAccount.user_id.is_(None)))
 check("ساخت کاربر جدید بدون مالک: اکانت بدون مالک (قابل Claim) ساخته می‌شود",
       _acc136n is not None and _acc136n.server_id == server_id)
+
+
+print("== همگام‌سازی خودکار محصولات از پروفایل‌های MikroTik (نسخه 1.3.137) ==")
+check("پارس نام پروفایل UM: مدت و حجم از هر دو ترتیب اسم خوانده می‌شود",
+      admin_service.parse_um_profile_name("30g-30d") == {"days": 30.0, "gb": 30.0, "unlimited": False}
+      and admin_service.parse_um_profile_name("30d-10g")["gb"] == 10.0
+      and admin_service.parse_um_profile_name("unlimited-5m")["unlimited"] is True)
+check("فرمول قیمت پروفایل: هر گیگ ۵۰۰۰ + هر ماه ۳۰۰۰۰ تومان (پیش‌فرض)",
+      admin_service.um_profile_price_toman(30, 30 * 1024**3) == 180000
+      and admin_service.um_profile_price_toman(60, 10 * 1024**3) == 110000
+      and admin_service.um_profile_price_toman(45, 20 * 1024**3) == 160000)
+admin_service.create_product({"name": "Sync137Existing", "price": 999000,
+                              "duration_days": 60, "um_profile_name": "60d-60g",
+                              "server_ids": [server_id]})
+_fake_prof137 = [
+    {"name": "30d-30g", "validity": "30d", "validity_seconds": 30 * 86400,
+     "starts_when": "first auth", "transfer_limit": 30 * 1024**3,
+     "limitations": [{"name": "30d-30g", "transfer_limit": 30 * 1024**3,
+                      "rate_rx": "7M", "rate_tx": "7M"}]},
+    {"name": "60d-60g", "validity": "60d", "validity_seconds": 60 * 86400,
+     "starts_when": "first auth", "transfer_limit": 60 * 1024**3,
+     "limitations": [{"name": "60d-60g", "transfer_limit": 60 * 1024**3,
+                      "rate_rx": "", "rate_tx": ""}]},
+    {"name": "45d-20g", "validity": "45d", "validity_seconds": 45 * 86400,
+     "starts_when": "first auth", "transfer_limit": 20 * 1024**3,
+     "limitations": [{"name": "45d-20g", "transfer_limit": 20 * 1024**3,
+                      "rate_rx": "", "rate_tx": ""}]},
+]
+_orig_prof137 = _adm_h.um.list_um_profiles_detailed
+_adm_h.um.list_um_profiles_detailed = lambda sid: list(_fake_prof137)  # type: ignore
+try:
+    _prev137 = {i["name"]: i for i in admin_service.preview_um_profiles(server_id)}
+    _upd137p, _q137p = _fake_cb("adm:prodsync", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd137p, _NS(user_data={}, bot=_AMock()), "adm:prodsync", 111))
+    _upd137v, _q137v = _fake_cb(f"adm:prodsyncsrv:{server_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd137v, _NS(user_data={}, bot=_AMock()), f"adm:prodsyncsrv:{server_id}", 111))
+    _upd137a, _q137a = _fake_cb(f"adm:prodsyncall:{server_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd137a, _NS(user_data={}, bot=_AMock()), f"adm:prodsyncall:{server_id}", 111))
+    _prods137 = {p.name: p for p in admin_service.list_products()}
+    _upd137a2, _q137a2 = _fake_cb(f"adm:prodsyncall:{server_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd137a2, _NS(user_data={}, bot=_AMock()), f"adm:prodsyncall:{server_id}", 111))
+finally:
+    _adm_h.um.list_um_profiles_detailed = _orig_prof137  # type: ignore
+check("پیش‌نمایش همگام‌سازی: پروفایل موجود از جدید جدا و قیمت‌ها طبق فرمول است",
+      _prev137["30d-30g"]["price_toman"] == 180000
+      and _prev137["45d-20g"]["price_toman"] == 160000
+      and _prev137["60d-60g"]["exists"] is True
+      and _prev137["60d-60g"]["fix_needed"] is True
+      and _prev137["60d-60g"]["current_price_rial"] == 999000
+      and _prev137["30d-30g"]["exists"] is False
+      and f"adm:prodsyncsrv:{server_id}" in _markup_cbs(
+          _q137p.edit_message_text.call_args.kwargs["reply_markup"])
+      and "180,000 تومان" in str(_q137v.edit_message_text.call_args.args[0])
+      and "قیمت فعلی" in str(_q137v.edit_message_text.call_args.args[0]))
+check("همگام‌سازی: محصولات جدید با پروفایل متصل و قیمت فرمول ساخته می‌شوند؛ موجود رد می‌شود",
+      _prods137["30d-30g"].price == 1800000
+      and _prods137["30d-30g"].um_profile_name == "30d-30g"
+      and server_id in _prods137["30d-30g"].server_ids
+      and _prods137["45d-20g"].price == 1600000
+      and "محصول جدیدی ساخته نشد" in str(_q137a2.edit_message_text.call_args.args[0]))
+check("اصلاح قیمت محصول موجود: قیمت اشتباه محصول متصل به پروفایل با فرمول درست شد",
+      _prods137["Sync137Existing"].price == 3600000
+      and "قیمت‌های اصلاح‌شده" in str(_q137a.edit_message_text.call_args.args[0]))
+_ctx137r = _NS(user_data={}, bot=_AMock())
+_upd137r, _q137r = _fake_cb("adm:syncrategb", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd137r, _ctx137r, "adm:syncrategb", 111))
+_msg137r = _NS(effective_user=_NS(id=111),
+               message=_NS(text="7000", reply_text=_AMock()))
+_asyncio.run(_adm_h.handle_text(_msg137r, _ctx137r, _ctx137r.user_data["state"], "7000"))
+_rates137 = admin_service.um_profile_rates()
+admin_service.set_um_profile_rates(per_gb_toman=5000)
+check("تغییر نرخ از پنل: قیمت هر گیگ ذخیره می‌شود و فرمول با نرخ جدید حساب می‌کند",
+      (_ctx137r.user_data.get("state") is None)
+      and _rates137[0] == 7000
+      and admin_service.um_profile_price_toman(30, 30 * 1024**3, per_gb_toman=7000) == 240000
+      and any("7,000 تومان" in str(c.args[0])
+              for c in _msg137r.message.reply_text.call_args_list))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

@@ -97,6 +97,9 @@ SECTIONS = [
 # (عنوان دکمه نتیجه، کلیدواژه‌های جستجو، callback، مجوز لازم برای دیدن نتیجه)
 _SETTINGS_SEARCH_INDEX = [
     ("📦 محصولات", "محصول فروش قیمت حجم مدت", "adm:products", "products"),
+    ("🛰 همگام‌سازی پروفایل‌های MikroTik", "همگام‌سازی پروفایل میکروتیک محصول خودکار پروفایل یوزرمنیجر", "adm:prodsync", "products"),
+    ("💰 قیمت هر گیگ (فرمول پروفایل)", "قیمت هر گیگ فرمول پروفایل تومان", "adm:syncrategb", "products"),
+    ("🗓 هزینه ماهانه سرور (فرمول پروفایل)", "هزینه ماهانه سرور فرمول قیمت پروفایل", "adm:syncratemonth", "products"),
     ("🖥 سرورها و پورت‌های API", "سرور میکروتیک mikrotik پورت api api-ssl ssl گواهی certificate هاست ip دامنه",
      "adm:servers", "servers"),
     ("👥 کاربران", "کاربر مشتری جستجوی کاربر کیف پول", "adm:userssplit", "users"),
@@ -724,6 +727,125 @@ async def _show_product_orders_admin(update: Update, tg_id: int, pid: int, page:
                     reply_markup=menu(rows, f"adm:prod:{data['product_id']}"))
 
 
+async def _sync_rate_prompt_admin(update: Update, context, tg_id: int, kind: str):
+    """پرسیدن یکی از نرخ‌های فرمول قیمت پروفایل UM (نسخه 1.3.137؛ فقط مدیر اصلی)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "products"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ تغییر نرخ‌های فرمول قیمت فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:prodsync"))
+        return
+    _is_gb = (kind == "gb")
+    set_state(context, "adm_sync_rate_gb" if _is_gb else "adm_sync_rate_month")
+    _per_gb, _monthly = admin_service.um_profile_rates()
+    _cur = _per_gb if _is_gb else _monthly
+    _label = "قیمت هر گیگ (تومان)" if _is_gb else "هزینه ماهانه سرور (تومان)"
+    _hint = ("مبلغ جدید هر گیگ به تومان را ارسال کنید (مثلاً 5000):" if _is_gb
+             else "مبلغ جدید هزینه ماهانه سرور به تومان را ارسال کنید (مثلاً 30000):")
+    await safe_edit(q, _cur_line(_label, f"{int(_cur):,} تومان") + f"💰 {_hint}",
+                    reply_markup=back_only("adm:prodsync"))
+
+
+async def _prodsync_server_picker_admin(update: Update, tg_id: int):
+    """انتخاب سرور برای همگام‌سازی پروفایل‌های UM به محصول (نسخه 1.3.137)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "products"):
+        return
+    _servers = [sv for sv in admin_service.list_servers() if sv.is_active]
+    if not _servers:
+        await safe_edit(q, "⚠️ سرور فعالی وجود ندارد؛ اول از بخش سرورها اضافه کنید.",
+                        reply_markup=back_only("adm:products"))
+        return
+    _items = [(f"🛰 {sv.name} ({sv.host})", f"adm:prodsyncsrv:{sv.id}") for sv in _servers]
+    _per_gb, _monthly = admin_service.um_profile_rates()
+    _rows = [[_it] for _it in _items]
+    _rows.append([(f"💰 قیمت هر گیگ: {int(_per_gb):,} تومان", "adm:syncrategb")])
+    _rows.append([(f"🗓 هزینه ماهانه سرور: {int(_monthly):,} تومان", "adm:syncratemonth")])
+    await safe_edit(
+        q,
+        "🛰 همگام‌سازی خودکار محصولات از پروفایل‌های MikroTik\n\n"
+        "سرور را انتخاب کنید؛ پروفایل‌های User Manager خوانده می‌شوند، برای هر پروفایلی "
+        "که هنوز در ربات نیست محصول ساخته می‌شود و قیمت محصولات موجودِ اشتباه اصلاح می‌شود.\n"
+        f"فرمول قیمت فعلی: هر گیگ {int(_per_gb):,} تومان + هر ماه (۳۰ روز) {int(_monthly):,} تومان.",
+        reply_markup=menu(_rows, "adm:products"))
+
+
+async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
+    """پیش‌نمایش پروفایل‌های UM سرور و قیمت محاسبه‌شده هرکدام (نسخه 1.3.137)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "products"):
+        return
+    try:
+        _items = await asyncio.to_thread(admin_service.preview_um_profiles, sid)
+    except MikroTikClientError as e:
+        await safe_edit(q, f"⚠️ خواندن پروفایل‌ها از MikroTik ناموفق بود:\n{e}",
+                        reply_markup=back_only("adm:prodsync"))
+        return
+    _srv = admin_service.get_server(sid)
+    _srv_name = _srv.name if _srv else f"#{sid}"
+    if not _items:
+        await safe_edit(q, f"⚠️ روی سرور «{_html.escape(str(_srv_name))}» پروفایل User Manager پیدا نشد.",
+                        reply_markup=back_only("adm:prodsync"))
+        return
+    _lines = [f"🛰 پروفایل‌های سرور «{_html.escape(str(_srv_name))}» ({len(_items)} پروفایل):\n"]
+    _new_count = 0
+    _fix_count = 0
+    for _it in _items:
+        _st = "✅ موجود" if _it["exists"] else "🆕 جدید"
+        if not _it["exists"]:
+            _new_count += 1
+        _vol = fmt_bytes(_it["volume_bytes"]) if _it["volume_bytes"] else "نامحدود"
+        _rate = f" — سرعت {_it['rate']}" if _it.get("rate") else ""
+        _fix = ""
+        if _it.get("fix_needed"):
+            _fix_count += 1
+            _fix = (f" — ⚠️ قیمت فعلی: {toman(_it.get('current_price_rial') or 0)}"
+                    f" ← صحیح: {int(_it['price_toman']):,} تومان")
+        _lines.append(f"{_st} {_it['name']} — {_it['duration_days']} روزه، حجم {_vol}{_rate}"
+                      f" — {int(_it['price_toman']):,} تومان{_fix}")
+    _txt = "\n".join(_lines)
+    if len(_txt) > 3400:
+        _txt = _txt[:3400] + "\n… (ادامه در دکمه‌های زیر نیست؛ همه موارد در ایجاد لحاظ می‌شوند)"
+    _rows = []
+    if _new_count or _fix_count:
+        _lbl = ("✅ ساخت جدیدها + اصلاح قیمت‌ها" if (_new_count and _fix_count)
+                else "✅ اصلاح قیمت‌های اشتباه" if _fix_count else "✅ ایجاد محصولات جدید")
+        _rows = [[(_lbl, f"adm:prodsyncall:{sid}")]]
+    await safe_edit(q, _txt, reply_markup=menu(_rows, "adm:products"))
+
+
+async def _prodsync_all_admin(update: Update, tg_id: int, sid: int):
+    """ایجاد محصولات ربات از پروفایل‌های جدید UM سرور (نسخه 1.3.137)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "products"):
+        return
+    await safe_edit(q, "🔄 در حال خواندن پروفایل‌ها و ساخت محصولات روی سرور… لطفاً صبر کنید.",
+                    reply_markup=back_only("adm:products"))
+    try:
+        _res = await asyncio.to_thread(admin_service.import_um_profiles, sid)
+    except MikroTikClientError as e:
+        await safe_edit(q, f"⚠️ همگام‌سازی ناموفق بود:\n{e}",
+                        reply_markup=back_only("adm:products"))
+        return
+    _lines = [f"✅ همگام‌سازی انجام شد — سرور #{sid}"]
+    if _res["created"]:
+        _lines.append(f"\n🆕 محصولات ساخته‌شده ({len(_res['created'])}):")
+        for _c in _res["created"]:
+            _lines.append(f"• {_c['name']} — {int(_c['price_toman']):,} تومان "
+                          f"({_c['duration_days']} روزه)")
+    else:
+        _lines.append("\nمحصول جدیدی ساخته نشد؛ همه پروفایل‌ها از قبل در ربات بودند.")
+    if _res.get("fixed"):
+        _lines.append(f"\n🔧 قیمت‌های اصلاح‌شده ({len(_res['fixed'])}):")
+        for _f in _res["fixed"]:
+            _lines.append(f"• {_f['name']}: {toman(_f.get('from_rial') or 0)}"
+                          f" ← {int(_f['to_toman']):,} تومان")
+    if _res["skipped"]:
+        _lines.append(f"\n✅ از قبل موجود ({len(_res['skipped'])}): " + "، ".join(_res["skipped"][:12]))
+    await safe_edit(q, "\n".join(_lines), reply_markup=back_only("adm:products"))
+
+
 async def _show_products_admin(update: Update, tg_id: int):
     if await _deny(update, tg_id, "products"):
         return
@@ -731,6 +853,7 @@ async def _show_products_admin(update: Update, tg_id: int):
     items = [(f"{'✅' if p.is_active else '⏸'} {p.name} — {rial(p.price)}",
               f"adm:prod:{p.id}") for p in products]
     items.append(("➕ محصول جدید", "adm:prodnew"))
+    items.append(("🛰 همگام‌سازی از پروفایل‌های MikroTik", "adm:prodsync"))
     items.append(("💰 تغییر دسته‌جمعی قیمت همه محصولات", "adm:prodpricebulk"))
     await safe_edit(update.callback_query, "📦 مدیریت محصولات:",
                     reply_markup=list_keyboard(items, "admin", cols=1))
@@ -2972,6 +3095,21 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _review_identity(update, context, int(route.split(":")[1]), True, tg_id)
     elif route.startswith("idvno:"):
         await _review_identity(update, context, int(route.split(":")[1]), False, tg_id)
+    elif route == "syncrategb":
+        await _sync_rate_prompt_admin(update, context, tg_id, "gb")
+        return True
+    elif route == "syncratemonth":
+        await _sync_rate_prompt_admin(update, context, tg_id, "month")
+        return True
+    elif route == "prodsync":
+        await _prodsync_server_picker_admin(update, tg_id)
+        return True
+    elif route.startswith("prodsyncsrv:"):
+        await _prodsync_preview_admin(update, tg_id, int(route.split(":")[1]))
+        return True
+    elif route.startswith("prodsyncall:"):
+        await _prodsync_all_admin(update, tg_id, int(route.split(":")[1]))
+        return True
     elif route == "products":
         await _show_products_admin(update, tg_id)
     elif route.startswith("prod:"):
@@ -4649,6 +4787,36 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                   ("👤 صفحه اکانت", f"adm:acc:{_res136['account_id']}")]],
                 "adm:userssplit"),
             parse_mode="HTML")
+        return True
+
+    if kind in ("adm_sync_rate_gb", "adm_sync_rate_month"):
+        _is_gb137 = (kind == "adm_sync_rate_gb")
+        clear_state(context)
+        if not _is_super_admin(tg_id):
+            await update.message.reply_text(
+                "⛔ تغییر نرخ‌های فرمول قیمت فقط برای مدیر اصلی است.",
+                reply_markup=back_only("adm:prodsync"))
+            return True
+        _label137 = "قیمت هر گیگ" if _is_gb137 else "هزینه ماهانه سرور"
+        try:
+            _v137 = _num(text, _label137)
+        except ValueError as e:
+            await update.message.reply_text(
+                f"⚠️ {e}", reply_markup=back_only("adm:prodsync"))
+            return True
+        if _v137 < 0 or _v137 > 100000000:
+            await update.message.reply_text(
+                "⚠️ مبلغ باید بین ۰ تا ۱۰۰٬۰۰۰٬۰۰۰ تومان باشد.",
+                reply_markup=back_only("adm:prodsync"))
+            return True
+        _per137, _mon137 = admin_service.set_um_profile_rates(
+            per_gb_toman=_v137 if _is_gb137 else None,
+            monthly_toman=None if _is_gb137 else _v137)
+        await update.message.reply_text(
+            f"✅ نرخ ذخیره شد.\n💰 قیمت هر گیگ: {int(_per137):,} تومان\n"
+            f"🗓 هزینه ماهانه سرور: {int(_mon137):,} تومان\n"
+            "از این به بعد پیش‌نمایش و ساخت/اصلاح محصولات با همین نرخ‌ها انجام می‌شود.",
+            reply_markup=back_only("adm:prodsync"))
         return True
 
     if kind == "adm_search_user":

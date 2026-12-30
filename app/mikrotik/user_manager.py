@@ -154,6 +154,68 @@ def list_um_profiles(server_id: int) -> list[str]:
     return names
 
 
+def list_um_profiles_detailed(server_id: int) -> list[dict]:
+    """جزئیات پروفایل‌های UM سرور برای همگام‌سازی محصول (نسخه 1.3.137).
+
+    برمی‌گرداند: [{name, validity, validity_seconds, starts_when,
+                    transfer_limit (بایت اولین لیمیتیشن لینک‌شده یا لیمیت هم‌نام),
+                    limitations: [{name, transfer_limit, rate_rx, rate_tx}]}]
+    لینک پروفایل↔لیمیتیشن از /user-manager/profile-limitation خوانده می‌شود؛
+    اگر لینکی نبود، لیمیت هم‌نام پروفایل به‌عنوان جایگزین در نظر گرفته می‌شود.
+    """
+    def _to_int(v) -> int:
+        try:
+            return int(float(str(v).replace(",", "").strip()))
+        except (TypeError, ValueError):
+            return 0
+
+    try:
+        with get_api(server_id) as api:
+            _profiles = list(api("/user-manager/profile/print"))
+            _limitations = list(api("/user-manager/limitation/print"))
+            _links = list(api("/user-manager/profile-limitation/print"))
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(f"دریافت پروفایل‌های UM ناموفق بود: {e}") from e
+    _lim_by_name = {}
+    for _r in _limitations:
+        _n = _r.get("name")
+        if _n is not None and str(_n).strip():
+            _lim_by_name[str(_n).strip()] = _r
+    _linked: dict[str, list[str]] = {}
+    for _r in _links:
+        _pn = _row_profile_name(_r)
+        _ln = _r.get("limitation") or _r.get("limitation-name")
+        if _pn and _ln:
+            _linked.setdefault(str(_pn), []).append(str(_ln))
+    out: list[dict] = []
+    for _r in _profiles:
+        _name = str(_r.get("name") or "").strip()
+        if not _name:
+            continue
+        _lim_names = _linked.get(_name) or ([_name] if _name in _lim_by_name else [])
+        _lims = []
+        for _ln in _lim_names:
+            _lr = _lim_by_name.get(_ln)
+            if not _lr:
+                continue
+            _lims.append({
+                "name": _ln,
+                "transfer_limit": _to_int(_lr.get("transfer-limit")),
+                "rate_rx": str(_lr.get("rate-limit-rx") or ""),
+                "rate_tx": str(_lr.get("rate-limit-tx") or ""),
+            })
+        _td = _parse_ros_duration(_r.get("validity"))
+        out.append({
+            "name": _name,
+            "validity": str(_r.get("validity") or ""),
+            "validity_seconds": int(_td.total_seconds()) if _td else None,
+            "starts_when": str(_r.get("starts-when") or ""),
+            "transfer_limit": _lims[0]["transfer_limit"] if _lims else 0,
+            "limitations": _lims,
+        })
+    return out
+
+
 def create_user(
     server_id: int,
     username: str,
