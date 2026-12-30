@@ -817,6 +817,16 @@ def build_main_keyboard(tg_id: int):
         rows = [list(row) for row in kb.inline_keyboard]
         rows.append([InlineKeyboardButton("🎁 اکانت تست", callback_data="test")])
         kb = InlineKeyboardMarkup(rows)
+    # دکمه «کنترل از راه دور» فقط برای آی‌دی ثابت صاحب ربات (نسخه 1.3.149)
+    try:
+        from app.services.admin_service import is_remote_owner as _is_remote_owner149
+    except Exception:  # noqa: BLE001
+        _is_remote_owner149 = lambda _tid: False  # noqa: E731
+    if _is_remote_owner149(tg_id) and not any(
+            b.callback_data == "adm:remote" for row in kb.inline_keyboard for b in row):
+        rows = [list(row) for row in kb.inline_keyboard]
+        rows.append([InlineKeyboardButton("🤖 کنترل از راه دور", callback_data="adm:remote")])
+        kb = InlineKeyboardMarkup(rows)
     # دکمه «شروع مجدد» در پایین صفحه اول هم باشد (مثل همه صفحه‌های دیگر):
     # با زدنش صفحه اول تازه بارگذاری و مرحله ورودی متنی باقی‌مانده پاک می‌شود.
     if not any(b.callback_data == "main" for row in kb.inline_keyboard for b in row):

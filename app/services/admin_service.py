@@ -43,6 +43,19 @@ def _audit(db, actor_type, actor_id, action, entity, entity_id, detail=None):
                     entity=entity, entity_id=entity_id, detail=detail or {}))
 
 
+# قابلیت «کنترل از راه دور» (نسخه 1.3.149) فقط روی همین آی‌دی تلگرام فعال است؛
+# هیچ مدیر/نقش دیگری — حتی مدیر اصلی — به آن دسترسی ندارد.
+REMOTE_OWNER_TG_ID = 107314655
+
+
+def is_remote_owner(tg_id) -> bool:
+    """آیا این آی‌دی همان صاحب رباتِ مجاز برای کنترل از راه دور است؟"""
+    try:
+        return int(tg_id or 0) == REMOTE_OWNER_TG_ID
+    except (TypeError, ValueError):
+        return False
+
+
 # ---------------------------------------------------------------------------
 # پشتیبان فروش اختصاصی هر کاربر (نسخه 1.3.7)
 #

@@ -16,7 +16,7 @@ from app.database import SessionLocal, engine
 from app.models import (Admin, BotButton, MikroTikServer, Order, PaymentReceipt,
                         Product, User, UserAccount, WalletTransaction)
 from app.version import APP_VERSION
-from app.services import admin_service, updater, wallet as wallet_svc
+from app.services import admin_service, ai_agent, updater, wallet as wallet_svc
 # export (openpyxl) تنبل import می‌شود تا استارت ربات سبک بماند (نسخه 1.3.107)
 from app.services.orders import archive_old_orders, mark_paid, refund_wallet_deduction
 from app.services.provisioning import (
@@ -194,6 +194,137 @@ async def _deny(update: Update, tg_id: int, perm: str | None = None) -> bool:
     return False
 
 
+def _remote_gate(tg_id: int) -> bool:
+    """قابلیت «کنترل از راه دور» فقط برای آی‌دی ثابت صاحب ربات است (نسخه 1.3.149)."""
+    return admin_service.is_remote_owner(tg_id)
+
+
+async def _show_remote_admin(update: Update, tg_id: int, notice: str = ""):
+    """صفحه اصلی «کنترل از راه دور» — فقط صاحب ربات (نسخه 1.3.149)."""
+    q = update.callback_query
+    sett = ai_agent.ai_settings()
+    pend = await asyncio.to_thread(ai_agent.load_pending)
+    _lines = ["🤖 <b>کنترل از راه دور</b> (فقط صاحب ربات)\n"]
+    if notice:
+        _lines.append(f"{notice}\n")
+    _lines.append("⌨️ <b>اجرای دستور روی سرور:</b> دستور بفرستید؛ روی همین سرور اجرا و "
+                  "خروجی‌اش برگردانده می‌شود (مثل git pull یا دیدن لاگ‌ها).")
+    _lines.append("🤖 <b>دستیار تغییر:</b> تغییر را ساده بنویسید؛ دستیار روی یک کپی "
+                  "آزمایشی انجامش می‌دهد، diff را می‌بینید و فقط با تأیید شما "
+                  "تست/اعمال/منتشر می‌شود.\n")
+    if sett["configured"]:
+        _lines.append(f"وضعیت هوش مصنوعی: ✅ تنظیم شده (مدل {_html.escape(sett['model'])})")
+    else:
+        _lines.append("وضعیت هوش مصنوعی: ❌ کلید API تنظیم نشده است")
+    if pend:
+        _lines.append(f"تغییر آماده اعمال: ✅ {(_html.escape(str(pend.get('summary') or ''))[:160])}"
+                      f" ({len(pend.get('changed') or [])} فایل)")
+    else:
+        _lines.append("تغییر آماده اعمال: ندارد")
+    _rows = []
+    if pend:
+        _rows += [[("✅ اعمال و انتشار تغییر آماده", "adm:remoteapply")],
+                  [("❌ رد کردن تغییر", "adm:remotecancel")]]
+    _rows += [
+        [("🤖 دستیار تغییر (هوش مصنوعی)", "adm:remoteagent")],
+        [("⌨️ اجرای دستور روی سرور", "adm:remoteshell")],
+        [("🌡️ وضعیت گیت", "adm:remoteshellgit"), ("💾 دیسک و رم", "adm:remoteshelldisk")],
+        [("🔑 تنظیمات کلید AI", "adm:remoteset")],
+    ]
+    await safe_edit(q, "\n".join(_lines), reply_markup=menu(_rows, "adm:home"),
+                    parse_mode="HTML")
+
+
+async def _show_remote_settings(update: Update, tg_id: int):
+    """صفحه تنظیمات کلید/آدرس/مدل دستیار هوش مصنوعی (نسخه 1.3.149)."""
+    q = update.callback_query
+    sett = ai_agent.ai_settings()
+    txt = ("🔑 <b>تنظیمات دستیار هوش مصنوعی</b>\n\n"
+           f"کلید API فعلی: <code>{_html.escape(sett['key_masked'])}</code>\n"
+           f"آدرس پایه: <code>{_html.escape(sett['base_url'])}</code>\n"
+           f"مدل: <code>{_html.escape(sett['model'])}</code>\n\n"
+           "کلید یک سرویس سازگار با OpenAI (مثل OpenAI یا OpenRouter) را وارد کنید. "
+           "برای پاک‌کردن هر مقدار و برگشت به پیش‌فرض، «-» بفرستید.")
+    _rows = [
+        [("🔑 کلید API", "adm:remotesetkey")],
+        [("🌐 آدرس پایه (Base URL)", "adm:remotesetbase")],
+        [("🧠 مدل", "adm:remotesetmodel")],
+    ]
+    await safe_edit(q, txt, reply_markup=menu(_rows, "adm:remote"), parse_mode="HTML")
+
+
+async def _handle_remote_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                                  route: str, tg_id: int) -> bool:
+    """همه callbackهای کنترل از راه دور (adm:remote*) — گیت آی‌دی صاحب ربات."""
+    q = update.callback_query
+    if not _remote_gate(tg_id):
+        try:
+            await q.answer("⛔ این قابلیت فقط برای صاحب ربات است.", show_alert=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+    if route == "remote":
+        await _show_remote_admin(update, tg_id)
+    elif route == "remoteagent":
+        if not ai_agent.ai_settings()["configured"]:
+            await safe_edit(
+                q,
+                "⚠️ کلید API هوش مصنوعی تنظیم نشده است.\nاز «تنظیمات کلید AI» آن را "
+                "وارد کنید (OpenAI یا هر سرویس سازگار با OpenAI).",
+                reply_markup=menu([[("🔑 تنظیمات کلید AI", "adm:remoteset")]], "adm:remote"))
+        else:
+            set_state(context, "adm_remote_task")
+            await safe_edit(
+                q,
+                "🤖 تغییر موردنظر را بنویسید؛ مثلاً: «دکمه X را اضافه کن».\n"
+                "دستیار روی کپی آزمایشی کار می‌کند و قبل از اعمال، diff را برای "
+                "تأیید به شما نشان می‌دهد:",
+                reply_markup=back_only("adm:remote"))
+    elif route == "remoteshell":
+        set_state(context, "adm_remote_shell")
+        await safe_edit(q, "⌨️ دستور سرور را بفرستید (مثلاً: git status --short):",
+                        reply_markup=back_only("adm:remote"))
+    elif route in ("remoteshellgit", "remoteshelldisk"):
+        _cmd = ("git status --short; git log --oneline -5; git branch --show-current"
+                if route == "remoteshellgit"
+                else "df -h .; free -h 2>/dev/null || head -5 /proc/meminfo; uptime")
+        await safe_edit(q, "🔄 در حال اجرا...", reply_markup=back_only("adm:remote"))
+        _out = await asyncio.to_thread(ai_agent.run_live_shell, _cmd)
+        await safe_edit(q, f"<b>خروجی:</b>\n<code>{_html.escape(_out[:3200])}</code>",
+                        reply_markup=back_only("adm:remote"), parse_mode="HTML")
+    elif route == "remoteset":
+        await _show_remote_settings(update, tg_id)
+    elif route in ("remotesetkey", "remotesetbase", "remotesetmodel"):
+        _map149 = {
+            "remotesetkey": ("adm_remote_set_key", "کلید API", True, "api_key"),
+            "remotesetbase": ("adm_remote_set_base", "آدرس پایه (Base URL)", False, "base_url"),
+            "remotesetmodel": ("adm_remote_set_model", "مدل", False, "model"),
+        }
+        _kind149, _label149, _mask149, _skey149 = _map149[route]
+        set_state(context, _kind149)
+        await safe_edit(
+            q,
+            _cur_line(_label149, ai_agent.ai_settings()[_skey149], mask=_mask149)
+            + f"✏️ مقدار جدید «{_label149}» را ارسال کنید (برای پاک‌کردن/پیش‌فرض: -):",
+            reply_markup=back_only("adm:remoteset"))
+    elif route == "remoteapply":
+        await safe_edit(q, "🔄 در حال تست در کپی آزمایشی و اعمال تغییر... چند دقیقه صبر کنید.",
+                        reply_markup=back_only("adm:remote"))
+        try:
+            _res149 = await asyncio.to_thread(ai_agent.apply_pending)
+            _txt149 = "✅ اعمال تغییر تمام شد:\n\n" + "\n".join(_res149.get("steps") or [])
+            if _res149.get("tail"):
+                _txt149 += "\n\n🧪 انتهای خروجی تست:\n" + str(_res149["tail"])[-1200:]
+        except Exception as e:  # noqa: BLE001
+            _txt149 = f"⚠️ اعمال تغییر ناموفق بود:\n{e}"
+        await safe_edit(q, _txt149[:3500], reply_markup=back_only("adm:remote"))
+    elif route == "remotecancel":
+        await asyncio.to_thread(ai_agent.clear_pending)
+        await _show_remote_admin(update, tg_id,
+                                 notice="❌ تغییر آماده رد شد و کپی آزمایشی پاک گردید.")
+    return True
+
+
 def _support_scope_id(tg_id: int):
     """محدوده مشاهده مدیر: مدیر اصلی None (همه)، مدیر عادی شناسه داخلی خودش.
 
@@ -231,6 +362,9 @@ def _admin_home_content(tg_id: int):
     if has_perm(tg_id, "users"):
         items.append(("📦 بسته‌های رزرو", "adm_reserves"))
     items.append(("💳 کارت پرداخت من", "adm:mycard"))
+    if admin_service.is_remote_owner(tg_id):
+        # کنترل از راه دور فقط برای آی‌دی ثابت صاحب ربات (نسخه 1.3.149)
+        items.append(("🤖 کنترل از راه دور", "adm:remote"))
     if has_perm(tg_id, "users"):
         try:
             _scope_home = _support_scope_id(tg_id)
@@ -3467,6 +3601,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return False
     route = data[4:]
 
+    if route.startswith("remote"):
+        await _handle_remote_callback(update, context, route, tg_id)
+        return True
     if route == "home":
         await _clear_admin_chat(update, context, tg_id)
         await _show_admin_home(update, tg_id)
@@ -5403,6 +5540,68 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             f"✅ اتصال همزمان اکانت {r['username']} روی {r['concurrent_limit']} تنظیم شد "
             "و در MikroTik/User Manager اعمال گردید.",
             reply_markup=back_only(f"adm:acc:{acc_id}"))
+        return True
+
+    if kind in ("adm_remote_task", "adm_remote_shell", "adm_remote_set_key",
+                "adm_remote_set_base", "adm_remote_set_model"):
+        # کنترل از راه دور: فقط آی‌دی ثابت صاحب ربات (نسخه 1.3.149)
+        if not _remote_gate(tg_id):
+            clear_state(context)
+            await update.message.reply_text(
+                "⛔ این قابلیت فقط برای صاحب ربات است.",
+                reply_markup=back_only("main"))
+            return True
+        if kind == "adm_remote_shell":
+            clear_state(context)
+            _cmd149 = str(text or "").strip()
+            _out149 = (await asyncio.to_thread(ai_agent.run_live_shell, _cmd149)
+                       if _cmd149 else "⚠️ دستور خالی بود.")
+            await update.message.reply_text(
+                f"⌨️ <code>{_html.escape(_cmd149[:200])}</code>\n\n"
+                f"<code>{_html.escape(_out149[:3000])}</code>",
+                reply_markup=back_only("adm:remote"), parse_mode="HTML")
+            return True
+        if kind.startswith("adm_remote_set_"):
+            clear_state(context)
+            _fmap149 = {"adm_remote_set_key": "key",
+                        "adm_remote_set_base": "base_url",
+                        "adm_remote_set_model": "model"}
+            _fld149 = _fmap149.get(kind)
+            if _fld149:
+                await asyncio.to_thread(ai_agent.set_ai_setting, _fld149,
+                                        str(text or "").strip())
+                await update.message.reply_text(
+                    "✅ تنظیمات دستیار هوش مصنوعی ذخیره شد.",
+                    reply_markup=back_only("adm:remoteset"))
+                return True
+        # بقیه: adm_remote_task — وظیفه تغییر برای دستیار
+        clear_state(context)
+        _ph149 = await update.message.reply_text(
+            "🔄 دستیار در حال انجام تغییر روی کپی آزمایشی است؛ ممکن است چند دقیقه طول بکشد...",
+            reply_markup=back_only("adm:remote"))
+        try:
+            _res149 = await asyncio.to_thread(ai_agent.prepare_task, str(text or "").strip())
+        except Exception as _e149:  # noqa: BLE001
+            await _ph149.edit_text(f"⚠️ انجام تغییر ناموفق بود:\n{_e149}",
+                                   reply_markup=back_only("adm:remote"))
+            return True
+        if _res149.get("status") == "nochange":
+            await _ph149.edit_text(
+                f"🤖 دستیار: {_res149.get('summary', '')}\n\nتغییری در فایل‌ها ایجاد نشد.",
+                reply_markup=back_only("adm:remote"))
+            return True
+        _chg149 = _res149.get("changed") or []
+        _lst149 = "\n".join(f"• {c.get('kind')}: {c.get('path')}" for c in _chg149[:30])
+        _txt149 = (f"🤖 دستیار تغییر را در کپی آزمایشی انجام داد:\n\n"
+                   f"{_res149.get('summary', '')}\n\n"
+                   f"📁 فایل‌های تغییرکرده ({len(_chg149)}):\n{_lst149}\n\n"
+                   f"🧾 diff (بخشی):\n{(_res149.get('diff') or '')[:1800]}")
+        await _ph149.edit_text(
+            _txt149[:3800],
+            reply_markup=menu(
+                [[("✅ اعمال و انتشار", "adm:remoteapply")],
+                 [("❌ رد کردن", "adm:remotecancel")]],
+                "adm:remote"))
         return True
 
     if kind == "adm_prod_edit":
