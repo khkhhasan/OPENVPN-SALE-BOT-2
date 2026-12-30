@@ -902,7 +902,8 @@ def _auto_import_unmatched(db, server_id: int, merged: dict, names: list,
             concurrent_limit=max(1, shared),
             volume_limit_bytes=int(volume_limits.get(name) or 0),
             expires_at=expiries.get(name),
-            volume_used_bytes=0, is_extra=False, is_imported=True)
+            volume_used_bytes=0, is_extra=False, is_imported=True,
+            comment=str(m.get("comment") or "")[:1000])
         _start = starts.get(name)
         if _start is not None:
             _kw["created_at"] = _start
@@ -948,7 +949,7 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
             continue
         m = merged.setdefault(name, {"username": name, "disabled": True,
                                      "sources": [], "shared_users": None,
-                                     "um_states": [], "um_profiles": []})
+                                     "um_states": [], "um_profiles": [], "comment": ""})
         _src = str(item.get("source") or "").strip()
         if _src and _src not in m["sources"]:
             m["sources"].append(_src)
@@ -964,6 +965,10 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
             for _v116 in item.get(_k116) or []:
                 if _v116 not in m[_k116]:
                     m[_k116].append(_v116)
+        # کامنت: میکروتیک (UM) اولویت دارد؛ PPP فقط اگر UM کامنتی نداشت (نسخه 1.3.151)
+        _cmt151 = str(item.get("comment") or "").strip()
+        if _cmt151 and (_src == "user-manager" or not m.get("comment")):
+            m["comment"] = _cmt151
     with SessionLocal() as db:
         server = db.get(MikroTikServer, server_id)
         server_name = server.name if server else f"سرور #{server_id}"
@@ -975,7 +980,8 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
                      "owner_telegram_id": None,
                      "bot_status": a.status, "bot_expires_at": a.expires_at,
                      "has_reserve": bool(a.reserve_product_id),
-                     "reserve_product_name": None}
+                     "reserve_product_name": None,
+                     "comment": str(getattr(a, "comment", "") or "")}
             if a.reserve_product_id:
                 _rp129 = db.get(Product, a.reserve_product_id)
                 _info["reserve_product_name"] = _rp129.name if _rp129 else None
@@ -990,6 +996,19 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
         if _unmatched122:
             _auto_import_unmatched(db, server_id, merged, _unmatched122,
                                    by_name, by_lower)
+        # کامنت میکروتیک در ربات هم ذخیره می‌شود تا در صفحه اکانت دیده شود (نسخه 1.3.151)
+        _cmt_updates151 = []
+        for _n151, _m151 in merged.items():
+            _mtc151 = str(_m151.get("comment") or "")
+            _b151 = by_name.get(_n151) or by_lower.get(_n151.lower())
+            if _mtc151 and _b151 and _b151.get("comment") != _mtc151:
+                _cmt_updates151.append((int(_b151["account_id"]), _mtc151))
+        for _aid151, _mtc151 in _cmt_updates151:
+            _a151 = db.get(UserAccount, _aid151)
+            if _a151:
+                _a151.comment = _mtc151
+        if _cmt_updates151:
+            db.commit()
     items = []
     for name in sorted(merged, key=lambda n: n.lower()):
         m = merged[name]
@@ -1015,6 +1034,7 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
             "reserve_product_name": _bot.get("reserve_product_name") if _bot else None,
             "expiry_category": _exp_cat,
             "um_states": m["um_states"], "um_profiles": m["um_profiles"],
+            "comment": str(m.get("comment") or (_bot.get("comment") if _bot else "") or ""),
         })
     return {"server_id": server_id, "server_name": server_name,
             "items": items, "total": len(items),
@@ -1270,7 +1290,8 @@ def transfer_account(account_id: int, new_server_id: int,
         _pure_test = (getattr(acc, "is_test", False)
                       and getattr(acc, "product_id", None) is None)
         _target_shared = _TEST_SHARED_USERS if _pure_test else _BOT_CREATED_SHARED_USERS
-        um.create_user(new_server.id, acc.username, password, profile, _target_shared)
+        um.create_user(new_server.id, acc.username, password, profile, _target_shared,
+                       comment=str(getattr(acc, "comment", "") or ""))
         try:
             um.delete_user(old_server_id, acc.username)
         except MikroTikClientError:
@@ -1338,7 +1359,8 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
                 volume_limit_bytes=int(volume_limits.get(name) or 0),
                 expires_at=expiries.get(name),
                 volume_used_bytes=0, is_extra=False,
-                is_imported=True)
+                is_imported=True,
+                comment=str(item.get("comment") or "")[:1000])
             # شروع سرویس روی MikroTik = end-time پروفایل منهای validity آن (پیش‌فرض ۳۰ روز)؛
             # نه تاریخ ایمپورت در ربات. اگر از سرور نیامد، پیش‌فرض دیتابیس (اکنون) می‌ماند.
             _start = starts.get(name)
@@ -1354,6 +1376,91 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
         db.commit()
         return {"imported": imported, "skipped": skipped, "total": len(raw),
                 "errors": fetch_errors}
+
+
+def refresh_account_comment(account_id: int) -> dict:
+    """همگام‌سازی کامنت یک اکانت با MikroTik (نسخه 1.3.151).
+
+    کامنت MikroTik اولویت دارد و در ربات ذخیره می‌شود؛ اگر MikroTik کامنتی
+    نداشت و در ربات کامنت ذخیره‌شده بود، همان روی MikroTik اضافه می‌شود.
+    برمی‌گرداند: {"account_id", "comment", "source": mikrotik|bot|unreachable}
+    """
+    with SessionLocal() as db:
+        acc = db.get(UserAccount, int(account_id))
+        if not acc:
+            raise ValueError("اکانت یافت نشد")
+        _sid, _uname = int(acc.server_id), str(acc.username)
+        _db_comment = str(getattr(acc, "comment", "") or "")
+    try:
+        _mt = um.get_user_comment(_sid, _uname)
+    except Exception:  # noqa: BLE001 — سرور در دسترس نبود؛ مقدار ربات می‌ماند
+        return {"account_id": int(account_id), "comment": _db_comment,
+                "source": "bot" if _db_comment else "unreachable"}
+    if _mt:
+        if _mt != _db_comment:
+            with SessionLocal() as db:
+                _a = db.get(UserAccount, int(account_id))
+                if _a:
+                    _a.comment = _mt
+                    db.commit()
+        return {"account_id": int(account_id), "comment": _mt, "source": "mikrotik"}
+    if _db_comment and _mt is not None:
+        try:
+            um.set_user_comment(_sid, _uname, _db_comment)
+        except Exception:  # noqa: BLE001 — در سینک دوره‌ای دوباره تلاش می‌شود
+            pass
+        return {"account_id": int(account_id), "comment": _db_comment, "source": "bot"}
+    return {"account_id": int(account_id), "comment": _db_comment,
+            "source": "bot" if _db_comment else "none"}
+
+
+def set_account_comment_for_admin(account_id: int, comment: str) -> dict:
+    """ثبت کامنت مدیر روی اکانت (نسخه 1.3.151).
+
+    اول کامنت فعلی از MikroTik خوانده می‌شود: اگر آنجا کامنتی باشد، همان
+    خوانده و در ربات ذخیره می‌گردد (اولویت با MikroTik). اگر MikroTik خالی
+    باشد، متن مدیر هم در ربات ذخیره و هم روی MikroTik اضافه می‌شود.
+    «-» یعنی پاک‌کردن کامنت ربات. برمی‌گرداند: {"comment", "source",
+    "pushed", "reachable"}.
+    """
+    _text = str(comment or "").strip()
+    if _text == "-":
+        _text = ""
+    _text = _text[:1000]
+    with SessionLocal() as db:
+        acc = db.get(UserAccount, int(account_id))
+        if not acc:
+            raise ValueError("اکانت یافت نشد")
+        _sid, _uname = int(acc.server_id), str(acc.username)
+    _mt = None
+    _reachable = False
+    try:
+        _mt = um.get_user_comment(_sid, _uname)
+        _reachable = _mt is not None
+    except Exception:  # noqa: BLE001 — خواندن ناموفق؛ فقط در ربات ذخیره می‌شود
+        _mt = None
+        _reachable = False
+    if _reachable and _mt:
+        with SessionLocal() as db:
+            _a = db.get(UserAccount, int(account_id))
+            if _a and str(getattr(_a, "comment", "") or "") != _mt:
+                _a.comment = _mt
+                db.commit()
+        return {"account_id": int(account_id), "comment": _mt, "source": "mikrotik",
+                "pushed": False, "reachable": True}
+    with SessionLocal() as db:
+        _a = db.get(UserAccount, int(account_id))
+        if _a:
+            _a.comment = _text
+            db.commit()
+    _pushed = False
+    if _reachable and _text:
+        try:
+            _pushed = bool(um.set_user_comment(_sid, _uname, _text))
+        except Exception:  # noqa: BLE001 — در سینک دوره‌ای دوباره تلاش می‌شود
+            _pushed = False
+    return {"account_id": int(account_id), "comment": _text, "source": "bot",
+            "pushed": _pushed, "reachable": _reachable}
 
 
 def refresh_account_expiry_from_server(account_id: int) -> Optional[datetime]:

@@ -436,6 +436,7 @@ def create_user(
     profile_name: str,
     concurrent_connections: Optional[int] = 3,
     customer: str = "admin",
+    comment: str = "",
 ) -> str:
     """کاربر UM را می‌سازد، تعداد اتصال همزمان را ست می‌کند و پروفایل را فعال می‌کند.
 
@@ -449,9 +450,10 @@ def create_user(
         last_exc: Optional[Exception] = None
         _shared = {} if concurrent_connections is None else {
             "shared-users": int(concurrent_connections)}
+        _cmt = {"comment": str(comment)} if str(comment or "") else {}
         attempts = (
-            {"name": username, "password": password, **_shared},
-            {"username": username, "password": password, "customer": customer, **_shared},
+            {"name": username, "password": password, **_shared, **_cmt},
+            {"username": username, "password": password, "customer": customer, **_shared, **_cmt},
         )
         for args in attempts:
             try:
@@ -475,6 +477,90 @@ def set_concurrent_limit(server_id: int, username: str, concurrent: int) -> None
             ".id": users[0][".id"],
             "shared-users": int(concurrent),
         })
+
+
+def get_all_user_comments(server_id: int) -> dict:
+    """کامنت همه کاربران سرور به‌صورت {username: comment} (نسخه 1.3.151).
+
+    کامنت کاربر UM اولویت دارد؛ برای کاربرانی که فقط PPP Secret هستند از
+    کامنت سکرت خوانده می‌شود. کاربر بدون کامنت با مقدار خالی در نقشه می‌آید.
+    """
+    out: dict[str, str] = {}
+    try:
+        with get_api(server_id) as api:
+            for u in list(api("/user-manager/user/print")):
+                uname = u.get("name") if u.get("name") is not None else u.get("username")
+                if uname is None or not str(uname).strip():
+                    continue
+                out[str(uname).strip()] = str(u.get("comment") or "")
+            for s in list(api("/ppp/secret/print")):
+                sname = str(s.get("name") or "").strip()
+                if not sname or sname in out:
+                    continue
+                out[sname] = str(s.get("comment") or "")
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(f"دریافت کامنت کاربران ناموفق بود: {e}") from e
+    return out
+
+
+def get_user_comment(server_id: int, username: str):
+    """کامنت یک کاربر روی سرور (نسخه 1.3.151): UM اول، بعد PPP Secret.
+
+    رشته (شاید خالی) یعنی کاربر هست ولی کامنت ندارد/دارد؛ None یعنی کاربر
+    روی این سرور یافت نشد.
+    """
+    _name = str(username or "").strip()
+    if not _name:
+        return None
+    try:
+        with get_api(server_id) as api:
+            rows = _find_um_user(api, _name)
+            if rows:
+                return str(rows[0].get("comment") or "")
+            secrets = _rows_where(api, "/ppp/secret/print", "name", _name)
+            if secrets:
+                return str(secrets[0].get("comment") or "")
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(f"خواندن کامنت کاربر ناموفق بود: {e}") from e
+    return None
+
+
+def set_user_comment(server_id: int, username: str, comment: str) -> bool:
+    """ست‌کردن کامنت کاربر روی MikroTik (نسخه 1.3.151): UM اول، بعد PPP Secret.
+
+    True یعنی ست شد؛ False یعنی کاربر روی سرور یافت نشد.
+    """
+    _name = str(username or "").strip()
+    if not _name:
+        return False
+    _cmt = str(comment or "")
+    try:
+        with get_api(server_id) as api:
+            rows = _find_um_user(api, _name)
+            if rows:
+                _r = rows[0]
+                _args = ({".id": _r[".id"]} if _r.get(".id")
+                         else {"numbers": _name})
+                _args["comment"] = _cmt
+                _exec(api, "/user-manager/user/set", **_args)
+                return True
+            secrets = _rows_where(api, "/ppp/secret/print", "name", _name)
+            if secrets:
+                _r = secrets[0]
+                _args = ({".id": _r[".id"]} if _r.get(".id")
+                         else {"numbers": _name})
+                _args["comment"] = _cmt
+                _exec(api, "/ppp/secret/set", **_args)
+                return True
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(f"ثبت کامنت کاربر روی MikroTik ناموفق بود: {e}") from e
+    return False
 
 
 def set_user_password(server_id: int, username: str, password: str) -> None:
@@ -1194,6 +1280,7 @@ def fetch_existing_users(server_id: int) -> tuple[list[dict], list[str]]:
                     "username": uname,
                     "disabled": _is_yes(u.get("disabled", "no")),
                     "shared_users": shared,
+                    "comment": str(u.get("comment") or ""),
                 })
             # وضعیت انتساب پروفایل هر کاربر UM (used/running/...) در همان سشن
             try:
@@ -1224,6 +1311,7 @@ def fetch_existing_users(server_id: int) -> tuple[list[dict], list[str]]:
                         "source": "ppp-secret",
                         "username": _as_name(s.get("name")),
                         "disabled": _is_yes(s.get("disabled", "no")),
+                        "comment": str(s.get("comment") or ""),
                     })
     except Exception as e:  # noqa: BLE001
         errors.append(f"PPP Secret: {e}")

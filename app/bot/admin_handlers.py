@@ -29,6 +29,7 @@ from app.services.provisioning import (
     review_identity_request, set_account_concurrent,
     fetch_account_password_for_admin, suspend_account, attach_reserve_for_admin,
     create_account_for_admin, create_ppp_secret_for_admin,
+    refresh_account_comment, set_account_comment_for_admin,
 )
 from app.mikrotik import client as mt_client
 from app.mikrotik import user_manager as um
@@ -1235,6 +1236,8 @@ def _acc_admin_text(c: dict) -> str:
         _pw_line = "در سیستم ذخیره نشده است (با دکمه زیر رمز فعلی از سرور خوانده می‌شود)"
     _status_icon = {"active": "🟢", "expired": "⏰", "disabled": "🔴",
                     "suspended": "🟡", "blocked": "⛔"}.get(str(c.get("status") or ""), "⚙️")
+    _cmt_line = (f"💬 کامنت: {_html.escape(str(c.get('comment') or ''))}\n"
+                 if str(c.get("comment") or "").strip() else "")
     return (f"👤 اکانت OpenVPN:\n<code>{_html.escape(str(c['username']))}</code>\n"
             f"🔑 رمز عبور (برای کپی روی آن ضربه بزنید):\n{_pw_line}\n"
             f"👤 مالک تلگرام: {owner}\n{_sup_line}"
@@ -1245,7 +1248,7 @@ def _acc_admin_text(c: dict) -> str:
             f"⬇️ دانلود: {fmt_bytes(c.get('download_used_bytes', 0), '0 B')} — "
             f"⬆️ آپلود: {fmt_bytes(c.get('upload_used_bytes', 0), '0 B')}\n"
             f"📦 حجم باقی‌مانده: {fmt_bytes(max(int(c['volume_limit_bytes'] or 0) - int(c['volume_used_bytes'] or 0), 0), '0 B') if c['volume_limit_bytes'] else 'نامحدود'}\n"
-            f"🔗 اتصال همزمان مجاز: {c['concurrent_limit']}\n"
+            f"🔗 اتصال همزمان مجاز: {c['concurrent_limit']}\n{_cmt_line}"
             f"🏷️ نوع: {'اضافی' if c['is_extra'] else ('تست' if c['is_test'] else 'اصلی')}\n"
             f"⏳ مدت باقی‌مانده: {common._remaining_time_label(c['expires_at'])}"
             + (f"\n📦 بسته رزرو: {_html.escape(str(c.get('reserve_product_name') or 'ثبت شده'))} "
@@ -1341,6 +1344,15 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int, notice: s
                 c = _c2
         except Exception:  # noqa: BLE001 — نشد؛ دکمه خواندن دستی زیر پیام می‌ماند
             pass
+    if not c.get("comment"):
+        # کامنتِ روی MikroTik اگر در ربات نیست، از سرور خوانده و ذخیره می‌شود (نسخه 1.3.151)
+        try:
+            await asyncio.to_thread(refresh_account_comment, acc_id)
+            _c2 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+            if _c2:
+                c = _c2
+        except Exception:  # noqa: BLE001 — نشد؛ صفحه بدون کامنت نشان داده می‌شود
+            pass
     back = f"adm:user:{c['user_id']}" if c.get("user_id") else "adm:users"
     rows = []
     if c.get("password"):
@@ -1349,6 +1361,7 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int, notice: s
         rows.append([("🔑 خواندن رمز از سرور و نمایش پسورد", f"adm:accpwset:{acc_id}")])
     rows += [
         [("🔗 تعداد اتصال همزمان", f"adm:accconc:{acc_id}")],
+        [("💬 کامنت", f"adm:acccomment:{acc_id}")],
         [("⏸ تعلیق", f"adm:accsusp:{acc_id}"), ("▶️ فعال‌سازی", f"adm:accres:{acc_id}")],
     ]
     if _is_super_admin(tg_id):
@@ -1715,7 +1728,8 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
         _umst = f" | state: {','.join(_umst_vals)}" if _umst_vals else ""
         _line = (f"{'🟢' if _valid else '⏰'} {it['username']} — {it['server_name']}"
                  f" — {_cat_word}{_sh}{_umst}" + (" | 📦رزرو" if it.get("has_reserve") else "")
-                 + (f" | {_badge}" if _badge else ""))
+                 + (f" | {_badge}" if _badge else "")
+                 + (f"\n   💬 {it['comment']}" if str(it.get("comment") or "").strip() else ""))
         if _text_len + len(_line) + 1 <= 3600:
             lines.append(_line)
             _text_len += len(_line) + 1
@@ -2784,7 +2798,8 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
         _umst = f" | state: {','.join(_umst_vals)}" if _umst_vals else ""
         lines.append(f"• {it['username']} — {_st}{_expw}{_umst} — منبع: {src_fa}{_sh}"
                      + (" | 📦رزرو" if it.get("has_reserve") else "")
-                     + (f"\n   {_badge}" if _badge else ""))
+                     + (f"\n   {_badge}" if _badge else "")
+                     + (f"\n   💬 {it['comment']}" if str(it.get("comment") or "").strip() else ""))
         _row = []
         if it.get("bot_account_id"):
             _row.append((f"👤 {it['username']}" + (" 📦" if it.get("has_reserve") else ""),
@@ -4224,6 +4239,27 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                       if _c_cur125 else "")
         await safe_edit(q, _c_line125 + "🔗 تعداد اتصال همزمان مجاز این اکانت را ارسال کنید (۱ تا ۲۰):",
                         reply_markup=back_only(f"adm:acc:{acc_id}"))
+    elif route.startswith("acccomment:"):
+        acc_id = int(route.split(":")[1])
+        if await _deny(update, tg_id, "users"):
+            return True
+        if not _can_manage_account(tg_id, acc_id):
+            await safe_edit(q, "⛔ اکانت یافت نشد یا متعلق به شما نیست.",
+                            reply_markup=back_only("adm:users"))
+            return True
+        set_state(context, "adm_acc_comment", acc_id=acc_id)
+        # اول کامنت فعلی از MikroTik خوانده می‌شود تا مقدار درست نمایش داده شود (نسخه 1.3.151)
+        try:
+            await asyncio.to_thread(refresh_account_comment, acc_id)
+        except Exception:  # noqa: BLE001 — نشد؛ مقدار ذخیره‌شده ربات نشان داده می‌شود
+            pass
+        _c_cur151 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+        _c_line151 = (_cur_line("کامنت", _c_cur151.get("comment"))
+                      if _c_cur151 else "")
+        await safe_edit(q, _c_line151 + "💬 کامنت اکانت را ارسال کنید (برای پاک‌کردن: -):\n"
+                        "اگر روی MikroTik کامنت باشد، همان خوانده می‌شود و در ربات ذخیره می‌گردد؛ "
+                        "اگر نباشد، این متن روی MikroTik هم اضافه می‌شود.",
+                        reply_markup=back_only(f"adm:acc:{acc_id}"))
     elif route.startswith("accsusp:"):
         acc_id = int(route.split(":")[1])
         if not await _deny(update, tg_id, "users"):
@@ -5383,6 +5419,36 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             except Exception as e:  # noqa: BLE001
                 await update.message.reply_text(f"⚠️ ارسال ناموفق بود: {e}",
                                                 reply_markup=back_only("admin"))
+        return True
+
+    if kind == "adm_acc_comment":
+        clear_state(context)
+        acc_id = int(state["acc_id"])
+        if not _can_manage_account(tg_id, acc_id):
+            await update.message.reply_text(
+                "⛔ اکانت یافت نشد یا متعلق به شما نیست.",
+                reply_markup=back_only("adm:users"))
+            return True
+        try:
+            _r151 = await asyncio.to_thread(set_account_comment_for_admin, acc_id, text)
+        except (ValueError, MikroTikClientError) as e:
+            await update.message.reply_text(f"⚠️ {e}",
+                                            reply_markup=back_only(f"adm:acc:{acc_id}"))
+            return True
+        if _r151.get("source") == "mikrotik":
+            _msg151 = (f"💬 روی MikroTik برای این کاربر کامنت بود و همان خوانده شد:\n"
+                       f"{_r151.get('comment')}\nدر ربات هم ذخیره گردید.")
+        elif _r151.get("pushed"):
+            _msg151 = (f"✅ کامنت در ربات ذخیره و روی MikroTik هم اضافه شد:\n"
+                       f"{_r151.get('comment')}")
+        elif _r151.get("reachable"):
+            _msg151 = (f"✅ کامنت در ربات ذخیره شد:\n{_r151.get('comment') or '— (پاک شد)'}\n"
+                       "⚠️ روی MikroTik نوشته نشد؛ در همگام‌سازی بعدی تلاش می‌شود.")
+        else:
+            _msg151 = (f"✅ کامنت در ربات ذخیره شد:\n{_r151.get('comment') or '— (پاک شد)'}\n"
+                       "⚠️ سرور در دسترس نبود؛ اگر MikroTik کامنت نداشته باشد، در "
+                       "همگام‌سازی بعدی روی آن اضافه می‌شود.")
+        await update.message.reply_text(_msg151, reply_markup=back_only(f"adm:acc:{acc_id}"))
         return True
 
     if kind == "adm_acc_concurrent":

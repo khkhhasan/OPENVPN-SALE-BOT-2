@@ -97,6 +97,7 @@ def _ensure_added_columns() -> None:
             "reserve_volume_bytes": "BIGINT",
             "reserve_order_id": "INTEGER",
             "volume_warned_90": "BOOLEAN",
+            "comment": "TEXT",
         },
     }
     wanted_pg = {
@@ -140,6 +141,7 @@ def _ensure_added_columns() -> None:
             "reserve_volume_bytes": "BIGINT",
             "reserve_order_id": "INTEGER",
             "volume_warned_90": "BOOLEAN",
+            "comment": "TEXT",
         },
     }
     try:

@@ -104,7 +104,8 @@ def sync_usage_job():
         active = [tuple(r) for r in db.execute(
             select(UserAccount.id, UserAccount.server_id, UserAccount.username,
                    UserAccount.volume_limit_bytes, UserAccount.is_imported,
-                   UserAccount.download_used_bytes, UserAccount.upload_used_bytes)
+                   UserAccount.download_used_bytes, UserAccount.upload_used_bytes,
+                   UserAccount.comment)
             .where(UserAccount.status == "active")).all()]
     by_server: dict[int, list] = {}
     for row in active:
@@ -114,6 +115,12 @@ def sync_usage_job():
             stats_map = um.get_all_user_stats(server_id) or {}
         except Exception:  # noqa: BLE001 - سرور بعدی هم امتحان شود
             continue
+        # کامنت‌ها در همان سینک دوره‌ای دوطرفه می‌شوند (نسخه 1.3.151): کامنت
+        # MikroTik در ربات ذخیره، و کامنت رباتِ بدون معادل روی سرور اضافه می‌شود.
+        try:
+            comments_map = um.get_all_user_comments(server_id) or {}
+        except Exception:  # noqa: BLE001 - سینک مصرف بی‌کامنت ادامه یابد
+            comments_map = {}
         limits_map: dict[str, int] = {}
         expiries_map: dict[str, object] = {}
         starts_map: dict[str, object] = {}
@@ -132,16 +139,26 @@ def sync_usage_job():
                 starts_map = {}
         # محاسبه تغییرات در حافظه، اعمال گروهی با یک نشست برای هر سرور (نسخه 1.3.107)
         _updates: list[tuple[int, dict, object]] = []
-        for acc_id, _sid, username, limit, is_imported, _cur_dl, _cur_ul in items:
+        _comment_pushes151: list[tuple[str, str]] = []
+        for acc_id, _sid, username, limit, is_imported, _cur_dl, _cur_ul, _cur_cmt in items:
             stats = stats_map.get(username)
             profile_limit = limits_map.get(username) if is_imported else None
             profile_expiry = expiries_map.get(username) if is_imported else None
             profile_start = starts_map.get(username) if is_imported else None
+            _mt_cmt151 = comments_map.get(username)
+            _db_cmt151 = str(_cur_cmt or "")
+            _cmt_change151 = _mt_cmt151 if (_mt_cmt151 and _mt_cmt151 != _db_cmt151) else None
+            _cmt_push151 = _db_cmt151 if (_mt_cmt151 == "" and _db_cmt151) else None
             if not stats and profile_limit is None and profile_expiry is None \
-                    and profile_start is None:
+                    and profile_start is None and _cmt_change151 is None \
+                    and _cmt_push151 is None:
                 continue
+            if _cmt_push151:
+                _comment_pushes151.append((username, _cmt_push151))
             try:
                 changes: dict = {}
+                if _cmt_change151 is not None:
+                    changes["comment"] = _cmt_change151
                 eff_limit = limit
                 if profile_limit is not None:
                     eff_limit = int(profile_limit or 0)
@@ -187,6 +204,12 @@ def sync_usage_job():
                                         entity="user_account", entity_id=acc.id,
                                         detail=audit))
                 db.commit()
+        # کامنتِ ذخیره‌شده در ربات که روی MikroTik نیست، آنجا اضافه شود (نسخه 1.3.151)
+        for _uname151, _cmt151 in _comment_pushes151:
+            try:
+                um.set_user_comment(server_id, _uname151, _cmt151)
+            except Exception:  # noqa: BLE001 - دوره بعدی دوباره تلاش می‌شود
+                pass
 
 
 def _backup_dir() -> Path:

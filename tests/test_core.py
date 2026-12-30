@@ -99,7 +99,7 @@ with SessionLocal() as db:
 print("== پروویژنینگ خرید جدید (Mock میکروتیک) ==")
 calls = {"create": 0, "renew": 0}
 um.ensure_profile_and_limitation = lambda *a, **k: "vpn-profile"  # type: ignore
-def _fake_create(server_id, username, password, profile, concurrent=3, customer="admin"):
+def _fake_create(server_id, username, password, profile, concurrent=3, customer="admin", **_kw):
     calls["create"] += 1
     return username
 um.create_user = _fake_create  # type: ignore
@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.150")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.151")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.150" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.151" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.150" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.151" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -8721,4 +8721,142 @@ _home150, _kb150 = _adm_h._admin_home_content(107314655)  # noqa: SLF001
 check("دکمه کنترل از راه دور نه در پنل هست نه در منوی اصلی",
       "adm:remote" not in _markup_cbs(_kb150)
       and "adm:remote" not in _markup_cbs(_common.build_main_keyboard(107314655)))
+print("== کامنت کاربر: خواندن از MikroTik و اضافه‌کردن روی آن (نسخه 1.3.151) ==")
+with SessionLocal() as db:
+    db.add(User(telegram_id=888151, first_name="Cmt"))
+    db.commit()
+    _cmt_uid = db.query(User).filter_by(telegram_id=888151).first().id
+    _cmt_a = UserAccount(user_id=_cmt_uid, username="vpn151a", password_encrypted="",
+                         server_id=server_id, status="active", is_imported=True,
+                         volume_limit_bytes=10 * 1024 ** 3)
+    _cmt_b = UserAccount(user_id=_cmt_uid, username="vpn151b", password_encrypted="",
+                         server_id=server_id, status="active", is_imported=True,
+                         volume_limit_bytes=10 * 1024 ** 3)
+    db.add_all([_cmt_a, _cmt_b]); db.commit()
+    _cmt_a_id, _cmt_b_id = _cmt_a.id, _cmt_b.id
+_mt_comments151 = {"vpn151a": "کامنت روی میکروتیک ۱۵۱", "vpn151b": ""}
+_pushed151 = []
+_old_guc151 = provisioning.um.get_user_comment
+_old_suc151 = provisioning.um.set_user_comment
+def _guc151(sid, uname):
+    return _mt_comments151.get(str(uname).strip())
+def _suc151(sid, uname, comment):
+    _pushed151.append((str(uname), str(comment)))
+    _mt_comments151[str(uname)] = str(comment)
+    return True
+provisioning.um.get_user_comment = _guc151
+provisioning.um.set_user_comment = _suc151
+try:
+    _r151 = provisioning.refresh_account_comment(_cmt_a_id)
+    with SessionLocal() as db:
+        _151a_cmt = db.get(UserAccount, _cmt_a_id).comment
+    check("کامنت MikroTik در ربات خوانده و ذخیره می‌شود",
+          _r151["comment"] == "کامنت روی میکروتیک ۱۵۱" and _r151["source"] == "mikrotik"
+          and _151a_cmt == "کامنت روی میکروتیک ۱۵۱")
+    _r151b = provisioning.set_account_comment_for_admin(_cmt_b_id, "یادداشت مدیر ۱۵۱")
+    with SessionLocal() as db:
+        _151b_cmt = db.get(UserAccount, _cmt_b_id).comment
+    check("میکروتیک کامنت نداشت: کامنت ربات روی MikroTik اضافه شد",
+          _r151b["pushed"] is True and ("vpn151b", "یادداشت مدیر ۱۵۱") in _pushed151
+          and _151b_cmt == "یادداشت مدیر ۱۵۱")
+    _r151c = provisioning.set_account_comment_for_admin(_cmt_a_id, "متن مدیر")
+    check("میکروتیک کامنت دارد: متن مدیر رد و کامنت سرور نگه داشته می‌شود",
+          _r151c["source"] == "mikrotik" and _r151c["comment"] == "کامنت روی میکروتیک ۱۵۱"
+          and all(u != "vpn151a" for u, _c in _pushed151))
+    _mt_comments151["vpn151b"] = ""
+    _pushed151.clear()
+    _r151d = provisioning.set_account_comment_for_admin(_cmt_b_id, "-")
+    check("ارسال «-» کامنت ربات را پاک می‌کند",
+          _r151d["comment"] == "" and not _pushed151)
+finally:
+    provisioning.um.get_user_comment = _old_guc151
+    provisioning.um.set_user_comment = _old_suc151
+
+class _FakeCmtApi151:
+    def __init__(self):
+        self.um_users = [{"name": "vpn151um", "disabled": "no", "shared-users": "2",
+                          ".id": "*U151", "comment": "کامنت UM روی روتر"}]
+        self.secrets = [{"name": "vpn151ppp", "disabled": "no", ".id": "*P151",
+                         "comment": "کامنت PPP روی روتر"}]
+        self.calls = []
+    def __call__(self, path, **kw):
+        self.calls.append((path, kw))
+        if path == "/user-manager/user/print":
+            for u in self.um_users:
+                yield dict(u)
+        elif path == "/ppp/secret/print":
+            for s in self.secrets:
+                yield dict(s)
+        elif path == "/user-manager/user/add":
+            self.um_users.append({
+                "name": kw.get("name") or kw.get("username"),
+                "shared-users": kw.get("shared-users"), ".id": "*N151",
+                "comment": kw.get("comment", "")})
+            yield {".id": "*N151"}
+        elif path == "/user-manager/user/set":
+            for u in self.um_users:
+                if u.get(".id") == kw.get(".id"):
+                    u["comment"] = kw.get("comment", u.get("comment"))
+            yield {}
+        elif path == "/ppp/secret/set":
+            for s in self.secrets:
+                if s.get(".id") == kw.get(".id"):
+                    s["comment"] = kw.get("comment", s.get("comment"))
+            yield {}
+        else:
+            yield {}
+
+_cmt_fake151 = _FakeCmtApi151()
+@_cm
+def _fake_cmt_get_api151(sid):
+    yield _cmt_fake151
+_old_ga151 = um.get_api
+um.get_api = _fake_cmt_get_api151
+try:
+    check("خواندن کامنت یک کاربر UM از روتر",
+          um.get_user_comment(server_id, "vpn151um") == "کامنت UM روی روتر")
+    check("خواندن کامنت کاربر PPP از روتر",
+          um.get_user_comment(server_id, "vpn151ppp") == "کامنت PPP روی روتر")
+    check("کاربر ناموجود کامنت None می‌دهد",
+          um.get_user_comment(server_id, "vpn151xx") is None)
+    _all151 = um.get_all_user_comments(server_id)
+    check("نقشه کامنت همه کاربران ساخته می‌شود",
+          _all151.get("vpn151um") == "کامنت UM روی روتر"
+          and _all151.get("vpn151ppp") == "کامنت PPP روی روتر")
+    check("ست کامنت روی UM اجرا می‌شود",
+          um.set_user_comment(server_id, "vpn151um", "جدید151") is True
+          and _cmt_fake151.um_users[0]["comment"] == "جدید151")
+    check("ست کامنت روی PPP Secret اجرا می‌شود",
+          um.set_user_comment(server_id, "vpn151ppp", "ppp151") is True
+          and _cmt_fake151.secrets[0]["comment"] == "ppp151")
+    _us151, _es151 = um.fetch_existing_users(server_id)
+    _by151 = {u["username"]: u for u in _us151}
+    check("fetch_existing_users کامنت UM و PPP را برمی‌گرداند",
+          _by151["vpn151um"].get("comment") == "جدید151"
+          and _by151["vpn151ppp"].get("comment") == "ppp151")
+    um.create_user(server_id, "vpn151new", "pw151", "prof151", 2, comment="سلام151")
+    check("ساخت کاربر با کامنت روی روتر ذخیره می‌شود",
+          any(u.get("comment") == "سلام151" for u in _cmt_fake151.um_users))
+finally:
+    um.get_api = _old_ga151
+
+_root151 = os.path.join(os.path.dirname(__file__), "..")
+def _read151(rel):
+    with open(os.path.join(_root151, rel), encoding="utf-8") as f:
+        return f.read()
+check("ستون comment در مدل و مهاجرت SQLite/PostgreSQL هست",
+      "comment: Mapped[str]" in _read151("app/models.py")
+      and _read151("app/database.py").count('"comment": "TEXT"') == 2)
+check("کارت اکانت کامنت را برمی‌گرداند",
+      '"comment": str(getattr(a, "comment"' in _read151("app/services/admin_service.py"))
+check("صفحه اکانت دکمه و فلو ثبت کامنت دارد",
+      "adm:acccomment:" in _read151("app/bot/admin_handlers.py")
+      and "adm_acc_comment" in _read151("app/bot/admin_handlers.py")
+      and "💬 کامنت:" in _read151("app/bot/admin_handlers.py"))
+check("سینک دوره‌ای کامنت‌ها را دوطرفه می‌کند",
+      "get_all_user_comments(server_id)" in _read151("app/scheduler/jobs.py")
+      and "um.set_user_comment(server_id" in _read151("app/scheduler/jobs.py"))
+check("ایمپورت، کامنت MikroTik را در اکانت ربات ذخیره می‌کند",
+      'comment=str(m.get("comment")' in _read151("app/services/provisioning.py")
+      and 'comment=str(item.get("comment")' in _read151("app/services/provisioning.py"))
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

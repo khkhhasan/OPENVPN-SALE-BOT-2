@@ -1868,6 +1868,7 @@ def _account_dict(db, a: UserAccount) -> dict:
         "reserve_duration_days": int(getattr(a, "reserve_duration_days", 0) or 0),
         "reserve_volume_bytes": int(getattr(a, "reserve_volume_bytes", 0) or 0),
         "volume_warned_90": bool(getattr(a, "volume_warned_90", False)),
+        "comment": str(getattr(a, "comment", "") or ""),
     }
     if a.reserve_product_id:
         _rp = db.get(Product, a.reserve_product_id)
