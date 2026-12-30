@@ -593,17 +593,18 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
 # ---------------------------------------------------------------------------
 PROD_FIELD_FA = {
     "name": "نام محصول", "price": "قیمت (تومان)", "duration_days": "مدت (ماه)",
-    "volume_gb": "حجم (گیگابایت، 0=نامحدود)",
+    "volume_gb": "حجم (گیگابایت)",
     "um_profile_name": "پروفایل MikroTik (نام دقیق در UM)",
     "description": "توضیحات", "sort": "ترتیب نمایش",
 }
 PROD_NEW_STEPS = [
     ("duration_months",
-     "⏱ تعداد ماه اعتبار را ارسال کنید (هر ماه = ۳۰ روز؛ مثلاً 4 یعنی 120 روز):\n\n"
+     "⏱ تعداد ماه اعتبار را ارسال کنید (هر ماه = ۳۰ روز؛ فقط عدد صحیح مثبت، "
+     "مثلاً 4 یعنی 120 روز):\n\n"
      "نام و قیمت محصول خودکار از روی مدت/حجم و فرمول قیمت (هر گیگ + هزینه "
      "ماهانه سرور) ساخته می‌شود و از شما پرسیده نمی‌شود."),
     ("volume_gb",
-     "📶 حجم به گیگابایت را ارسال کنید (0 = نامحدود):\n"
+     "📶 حجم را به گیگابایت ارسال کنید (فقط عدد صحیح مثبت):\n"
      "پروفایل MikroTik مناسبِ همین مدت و حجم هم خودکار پیدا یا ساخته می‌شود؛ "
      "از شما پرسیده نمی‌شود."),
 ]
@@ -646,7 +647,8 @@ def _create_product_from_new_buf(buf: dict, profile_name):
     _prof = (profile_name or "").strip()
     _duration = admin_service.duration_months_to_days(
         buf.get("duration_months", buf.get("duration_days")), "مدت (ماه)")
-    _vol_bytes = int(_float(buf["volume_gb"], "حجم") * 1024**3)
+    # ماه و حجم فقط عدد صحیح مثبت‌اند (نسخه 1.3.148)
+    _vol_bytes = admin_service.parse_positive_int(buf["volume_gb"], "حجم (گیگابایت)") * 1024**3
     if _prof in ("-", ""):
         # ساخت خودکار ربات: نام توکنی از روی مدت/حجم (مثل 120d-30g)؛ پروفایل و
         # لیمیتیشنش بعد از ساخت محصول روی سرور ساخته می‌شوند (نسخه 1.3.143).
@@ -711,7 +713,7 @@ async def _resolve_product_profile_for_new(buf: dict) -> str:
     try:
         _duration = admin_service.duration_months_to_days(
             buf.get("duration_months", buf.get("duration_days")), "مدت (ماه)")
-        _vol = int(_float(buf.get("volume_gb"), "حجم") * 1024**3)
+        _vol = admin_service.parse_positive_int(buf.get("volume_gb"), "حجم (گیگابایت)") * 1024**3
     except Exception:  # noqa: BLE001 — اعتبارسنجی عددی در ساخت محصول انجام می‌شود
         return ""
     _token = admin_service.um_profile_token_name(_duration, _vol)
@@ -3555,7 +3557,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 "description": _p_cur125.description, "sort": _p_cur125.sort,
             }.get(field)
         _p_line125 = _cur_line(_p_label125, _p_val125) if _p_cur125 else ""
-        await safe_edit(q, _p_line125 + f"✏️ مقدار جدید «{_p_label125}» را ارسال کنید:",
+        _p_hint148 = ("\n(فقط عدد صحیح مثبت بنویسید؛ اعشار، صفر و منفی پذیرفته نمی‌شود.)"
+                      if field in ("duration_days", "volume_gb") else "")
+        await safe_edit(q, _p_line125 + f"✏️ مقدار جدید «{_p_label125}» را ارسال کنید:{_p_hint148}",
                         reply_markup=back_only(f"adm:prod:{pid}"))
     elif route.startswith("prodtoggle:"):
         pid = int(route.split(":")[1])
@@ -5470,6 +5474,21 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return True
 
     if kind == "adm_prod_new":
+        # ماه و حجم فقط عدد صحیح مثبت قبول می‌شوند (نسخه 1.3.148)؛ مقدار
+        # نامعتبر همان‌جا رد می‌شود و مرحله عوض نمی‌شود تا مدیر دوباره بفرستد.
+        _step148 = int(state.get("step") or 0)
+        if 0 <= _step148 < len(PROD_NEW_STEPS):
+            _field148, _prompt148 = PROD_NEW_STEPS[_step148]
+            try:
+                if _field148 == "duration_months":
+                    admin_service.duration_months_to_days(text, "مدت (ماه)")
+                elif _field148 == "volume_gb":
+                    admin_service.parse_positive_int(text, "حجم (گیگابایت)")
+            except ValueError as _e148:
+                await update.message.reply_text(
+                    f"⚠️ {_e148}\n\n{_prompt148}",
+                    reply_markup=back_only("adm:products"))
+                return True
         buf = await _finish_step(update, context, PROD_NEW_STEPS, state, text, None)
         if buf is None:
             return True

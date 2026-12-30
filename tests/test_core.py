@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.147")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.148")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.147" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.148" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.147" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.148" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -8277,9 +8277,8 @@ check("برچسب مدت: 30 روز ← 1 ماه، 120 روز ← 4 ماه، 45 
       and admin_service.duration_days_e_label(60) == "2 ماهه"
       and _common.fmt_duration_days(90) == "3 ماه"
       and _common.fmt_duration_days_e(30) == "1 ماهه")
-check("ورودی مدت ماه است: 4 ← 120 روز، 1.5 ← 45 روز، رقم فارسی هم پذیرفته می‌شود",
+check("ورودی مدت ماه است: 4 ← 120 روز و رقم فارسی هم پذیرفته می‌شود",
       admin_service.duration_months_to_days("4") == 120
-      and admin_service.duration_months_to_days("1.5") == 45
       and admin_service.duration_months_to_days("۴") == 120
       and PROD_FIELD_FA.get("duration_days") == "مدت (ماه)"
       and "تعداد ماه" in PROD_NEW_STEPS[0][1]
@@ -8611,4 +8610,97 @@ check("اصلاح سراسری: حجم هر محصول (پروفایل وصل‌
       and ("l", server_id, "vpn-FixVolLegacy147-lim", 8 * 1024**3) in _fixvol_calls147
       and any(c["profile"] == "FixVol147Prof" and c["volume_bytes"] == 7 * 1024**3
               for c in _fixvol147.get("volume_changed") or []))
+print("== ورود ماه و حجم فقط عدد صحیح مثبت (نسخه 1.3.148) ==")
+
+
+def _int_rejected(fn, raw):
+    try:
+        fn(raw)
+        return False
+    except ValueError:
+        return True
+
+
+check("عدد صحیح مثبت: صحیح و رقم فارسی قبول؛ اعشار/صفر/منفی/متن/خالی رد",
+      admin_service.parse_positive_int("30", "حجم (گیگابایت)") == 30
+      and admin_service.parse_positive_int("۳۰", "حجم (گیگابایت)") == 30
+      and admin_service.parse_positive_int(" 12 ", "حجم (گیگابایت)") == 12
+      and _int_rejected(lambda r: admin_service.parse_positive_int(r, "حجم"), "1.5")
+      and _int_rejected(lambda r: admin_service.parse_positive_int(r, "حجم"), "2.0")
+      and _int_rejected(lambda r: admin_service.parse_positive_int(r, "حجم"), "1٫5")
+      and _int_rejected(lambda r: admin_service.parse_positive_int(r, "حجم"), "0")
+      and _int_rejected(lambda r: admin_service.parse_positive_int(r, "حجم"), "-5")
+      and _int_rejected(lambda r: admin_service.parse_positive_int(r, "حجم"), "abc")
+      and _int_rejected(lambda r: admin_service.parse_positive_int(r, "حجم"), ""))
+check("ماه فقط صحیح مثبت: 3 ← 90 روز؛ 1.5 و 0 و منفی رد می‌شوند",
+      admin_service.duration_months_to_days("3") == 90
+      and _int_rejected(admin_service.duration_months_to_days, "1.5")
+      and _int_rejected(admin_service.duration_months_to_days, "0")
+      and _int_rejected(admin_service.duration_months_to_days, "-2"))
+_vol148prod = admin_service.create_product({
+    "name": "Vol148Prod", "price": 1000, "duration_days": 30,
+    "volume_bytes": 5 * 1024**3})
+_okv148, _msgv148 = admin_service.update_product_field(_vol148prod.id, "volume_gb", "20")
+_bv1_148, _bm1_148 = admin_service.update_product_field(_vol148prod.id, "volume_gb", "2.5")
+_bv2_148, _bm2_148 = admin_service.update_product_field(_vol148prod.id, "volume_gb", "0")
+_bv3_148, _bm3_148 = admin_service.update_product_field(_vol148prod.id, "volume_gb", "-5")
+check("ویرایش حجم محصول: صحیح مثبت ذخیره می‌شود و اعشار/صفر/منفی رد و مقدار قبلی می‌ماند",
+      _okv148 and admin_service.get_product(_vol148prod.id).volume_bytes == 20 * 1024**3
+      and not _bv1_148 and not _bv2_148 and not _bv3_148
+      and admin_service.get_product(_vol148prod.id).volume_bytes == 20 * 1024**3
+      and "صحیح مثبت" in _bm1_148 and "صحیح مثبت" in _bm2_148)
+_okd148, _msgd148 = admin_service.update_product_field(_vol148prod.id, "duration_days", "2")
+_bd148, _bdm148 = admin_service.update_product_field(_vol148prod.id, "duration_days", "1.5")
+check("ویرایش مدت محصول: ماه صحیح مثبت ذخیره و ماه اعشاری رد می‌شود",
+      _okd148 and admin_service.get_product(_vol148prod.id).duration_days == 60
+      and not _bd148 and "صحیح مثبت" in _bdm148
+      and admin_service.get_product(_vol148prod.id).duration_days == 60)
+
+
+def _buf_create_rejected(buf):
+    try:
+        _adm_h._create_product_from_new_buf(buf, "-")  # noqa: SLF001
+        return False
+    except ValueError:
+        return True
+
+
+check("ساخت محصول از بافر مراحل: ماه/حجم اعشاری یا صفر رد می‌شود",
+      _buf_create_rejected({"duration_months": "1", "volume_gb": "2.5"})
+      and _buf_create_rejected({"duration_months": "1", "volume_gb": "0"})
+      and _buf_create_rejected({"duration_months": "1.5", "volume_gb": "10"})
+      and _buf_create_rejected({"duration_months": "0", "volume_gb": "10"}))
+_p148ok = _adm_h._create_product_from_new_buf(  # noqa: SLF001
+    {"duration_months": "2", "volume_gb": "30"}, "-")
+check("ساخت محصول با ماه و حجم صحیح مثبت درست انجام می‌شود",
+      _p148ok.duration_days == 60 and _p148ok.volume_bytes == 30 * 1024**3)
+check("متن مراحل و برچسب حجم: فقط صحیح مثبت (بدون اشاره به صفر=نامحدود)",
+      "فقط عدد صحیح مثبت" in PROD_NEW_STEPS[0][1]
+      and "فقط عدد صحیح مثبت" in PROD_NEW_STEPS[1][1]
+      and "نامحدود" not in PROD_NEW_STEPS[1][1]
+      and PROD_FIELD_FA.get("volume_gb") == "حجم (گیگابایت)")
+_u148 = _NS(effective_user=_NS(id=111),
+            message=_NS(text="1.5", reply_text=_AMock()))
+_c148 = _NS(user_data={"state": {"kind": "adm_prod_new", "step": 0, "buf": {}}},
+            bot=_AMock())
+_asyncio.run(_adm_h.handle_text(_u148, _c148, _c148.user_data["state"], "1.5"))
+_st148 = _c148.user_data.get("state") or {}
+check("ساخت محصول: ماه اعشاری همان‌جا رد می‌شود و مرحله جلو نمی‌رود",
+      "صحیح مثبت" in str(_u148.message.reply_text.call_args.args[0])
+      and _st148.get("kind") == "adm_prod_new" and int(_st148.get("step") or 0) == 0)
+_u148.message = _NS(text="2", reply_text=_AMock())
+_asyncio.run(_adm_h.handle_text(_u148, _c148, _c148.user_data["state"], "2"))
+_st148 = _c148.user_data.get("state") or {}
+check("ساخت محصول: ماه صحیح قبول و به مرحله حجم می‌رود",
+      int(_st148.get("step") or 0) == 1
+      and str((_st148.get("buf") or {}).get("duration_months")) == "2")
+_vol_stay148 = True
+for _badvol148 in ("2.5", "0", "-3"):
+    _u148.message = _NS(text=_badvol148, reply_text=_AMock())
+    _asyncio.run(_adm_h.handle_text(_u148, _c148, _c148.user_data["state"], _badvol148))
+    _st148 = _c148.user_data.get("state") or {}
+    _vol_stay148 = (_vol_stay148 and int(_st148.get("step") or 0) == 1
+                    and "صحیح مثبت" in str(_u148.message.reply_text.call_args.args[0]))
+check("ساخت محصول: حجم اعشاری/صفر/منفی در مرحله حجم رد می‌شود و همان‌جا می‌ماند",
+      _vol_stay148)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

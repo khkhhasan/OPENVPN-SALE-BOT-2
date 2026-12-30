@@ -1286,21 +1286,29 @@ def fix_all_product_profile_rates(server_id: Optional[int] = None) -> dict:
             "servers": len(_servers), "profiles": _n_profiles}
 
 
+def parse_positive_int(raw, field_fa: str = "مقدار") -> int:
+    """پارس ورودی عددی مدیر به‌صورت صحیحِ مثبت (نسخه 1.3.148).
+
+    فقط رقم‌های صحیح بزرگ‌تر از صفر پذیرفته‌اند: اعشار (مثل 1.5)، صفر، منفی
+    و متن رد می‌شوند. ارقام فارسی/عربی به انگلیسی برمی‌گردند و فاصله/ویرگول
+    جداکننده هزار حذف می‌شود؛ پس «۳۰» و «30» هر دو ۳۰‌اند.
+    """
+    _t = (_fa_to_en_digits(raw).replace(" ", "").replace("_", ""))
+    if not re.fullmatch(r"[0-9]+", _t or ""):
+        raise ValueError(f"مقدار «{field_fa}» باید یک عدد صحیح مثبت باشد؛ مثلاً 4")
+    _v = int(_t)
+    if _v <= 0:
+        raise ValueError(f"مقدار «{field_fa}» باید یک عدد صحیح مثبت باشد؛ مثلاً 4")
+    return _v
+
+
 def duration_months_to_days(raw, field_fa: str = "مدت (ماه)") -> int:
     """تبدیل تعداد ماهِ ورودی مدیر به روز ذخیره‌شده (هر ماه = ۳۰ روز؛ نسخه 1.3.145).
 
-    عدد اعشاری هم پذیرفته است (1.5 ← ۴۵ روز) و ارقام فارسی/فاصله/ویرگول حذف می‌شوند.
+    از نسخه 1.3.148 ماه فقط به‌صورت عدد صحیح مثبت گرفته می‌شود (اعشار مثل
+    1.5 و صفر/منفی رد می‌شوند)؛ ارقام فارسی هم پذیرفته‌اند.
     """
-    _t = (_fa_to_en_digits(raw).replace(",", "").replace("٬", "")
-          .replace(" ", "").replace("_", ""))
-    try:
-        _m = float(_t)
-    except (TypeError, ValueError):
-        raise ValueError(
-            f"مقدار «{field_fa}» باید تعداد ماه باشد؛ مثلاً 4 یعنی 120 روز") from None
-    if _m < 0:
-        raise ValueError(f"مقدار «{field_fa}» نمی‌تواند منفی باشد")
-    return int(_m * 30 + 0.5)
+    return parse_positive_int(raw, field_fa) * 30
 
 
 def _parse_int(raw: str, field_fa: str) -> int:
@@ -1362,7 +1370,8 @@ def update_product_field(product_id: int, field: str, raw: str) -> tuple[bool, s
                 # مدت در پنل به ماه گرفته می‌شود و به روز ذخیره می‌شود (1.3.145)
                 p.duration_days = duration_months_to_days(raw, "مدت (ماه)")
             elif field == "volume_gb":
-                gb = float(str(raw).replace(",", "").strip())
+                # حجم فقط عدد صحیح مثبت (گیگابایت) است (نسخه 1.3.148)
+                gb = parse_positive_int(raw, "حجم (گیگابایت)")
                 p.volume_bytes = int(gb * 1024**3)
             elif field == "concurrent_connections":
                 v = _parse_int(raw, "تعداد اتصال همزمان")
