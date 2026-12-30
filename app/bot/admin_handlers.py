@@ -27,7 +27,7 @@ from app.services.provisioning import (
     list_pending_identity_requests, provision_order, refresh_account_expiry_from_server,
     resume_account,
     review_identity_request, set_account_concurrent,
-    fetch_account_password_for_admin, suspend_account,
+    fetch_account_password_for_admin, suspend_account, attach_reserve_for_admin,
 )
 from app.mikrotik import client as mt_client
 from app.mikrotik import user_manager as um
@@ -783,6 +783,8 @@ async def _show_product_accounts_admin(update: Update, tg_id: int, pid: int, pag
             else:
                 _row.append(("▶️ فعال‌سازی/تمدید",
                              f"adm:accen:{a['id']}:p{data['product_id']}:{data['page']}"))
+            _row.append((("📦 رزرو دارد" if a.get("reserve_product_id") else "📦 ایجاد رزرو"),
+                         f"adm:accnewreserve:{a['id']}"))
             _row.append(("🗑 حذف",
                          f"adm:prodaccdel:{a['id']}:{data['product_id']}:{data['page']}"))
         rows.append(_row)
@@ -958,6 +960,8 @@ async def _show_user_card(update: Update, tg_id: int, user_id: int, notice: str 
                 _row.append(("⏸ غیرفعال‌سازی", f"adm:accdis:{a['id']}:u{user_id}"))
             else:
                 _row.append(("▶️ فعال‌سازی/تمدید", f"adm:accen:{a['id']}:u{user_id}"))
+            _row.append((("📦 رزرو دارد" if a.get("reserve_product_id") else "📦 ایجاد رزرو"),
+                         f"adm:accnewreserve:{a['id']}"))
             # حذف اکانت کاربر از همین‌جا هم در دسترس مدیر اصلی است (با صفحه تأیید)
             _row.append(("🗑 حذف", f"adm:accdel:{a['id']}"))
         _acc_rows.append(_row)
@@ -1010,6 +1014,12 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int, notice: s
         [("🔗 تعداد اتصال همزمان", f"adm:accconc:{acc_id}")],
         [("⏸ تعلیق", f"adm:accsusp:{acc_id}"), ("▶️ فعال‌سازی", f"adm:accres:{acc_id}")],
     ]
+    if _is_super_admin(tg_id):
+        if c.get("reserve_product_id"):
+            rows.append([("📦 بسته رزرو: " + str(c.get("reserve_product_name") or "ثبت شده"),
+                          f"adm:accnewreserve:{acc_id}")])
+        else:
+            rows.append([("📦 ایجاد بسته رزرو", f"adm:accnewreserve:{acc_id}")])
     if _is_super_admin(tg_id) and str(c.get("status") or "") != "active":
         # فعال‌سازی ساده اکانت منقضی رد می‌شود؛ تمدید با انتخاب پروفایل از همین‌جا (نسخه 1.3.122)
         rows.append([("▶️ فعال‌سازی/تمدید با انتخاب پروفایل", f"adm:accen:{acc_id}:d")])
@@ -1566,6 +1576,108 @@ async def _acc_activate_picker_admin(update: Update, tg_id: int, acc_id: int, sr
     await _render_mkt_profile_picker(
         q, _item, _profiles,
         f"adm:accplain:{acc_id}:{src}", f"adm:accprof:{acc_id}:{src}", _back)
+
+
+async def _acc_reserve_picker_admin(update: Update, tg_id: int, acc_id: int):
+    """ایجاد بسته رزرو برای اکانت از پنل مدیریت (نسخه 1.3.132؛ فقط مدیر اصلی).
+
+    هرجا امکان فعال‌سازی/تمدید اکانت هست این دکمه کنارش آمده؛ این صفحه انتخاب
+    محصول است و اگر اکانت رزرو داشته باشد اطلاعاتی از همان رزرو نشان می‌دهد.
+    """
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    _back_acc = f"adm:acc:{acc_id}"
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ایجاد بسته رزرو برای اکانت فقط برای مدیر اصلی است.",
+                        reply_markup=back_only(_back_acc))
+        return
+    _card = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+    if not _card:
+        await safe_edit(q, "⚠️ اکانت یافت نشد یا متعلق به شما نیست.",
+                        reply_markup=back_only("admin"))
+        return
+    if _card.get("reserve_product_id"):
+        _txt = ("📦 این اکانت همین حالا بسته رزرو دارد:\n\n"
+                f"📦 محصول: {_html.escape(str(_card.get('reserve_product_name') or 'ثبت شده'))}\n"
+                f"⏱ مدت: {int(_card.get('reserve_duration_days') or 0)} روز"
+                + (f"\n📊 حجم: {fmt_bytes(_card.get('reserve_volume_bytes') or 0)}"
+                   if _card.get("reserve_volume_bytes") else "")
+                + "\n\nهر اکانت فقط یک بسته رزرو هم‌زمان دارد؛ پس از فعال‌شدن آن می‌توانید رزرو جدید بسازید.")
+        await safe_edit(q, _txt, reply_markup=back_only(_back_acc))
+        return
+    _products = admin_service.list_products()
+    if not _products:
+        await safe_edit(q, "⚠️ محصول فعالی برای رزرو وجود ندارد.",
+                        reply_markup=back_only(_back_acc))
+        return
+    _items = [(f"📦 {p.name} — {rial(p.price)} — {p.duration_days} روز"
+               + (f" — {fmt_bytes(p.volume_bytes)}" if p.volume_bytes else ""),
+               f"adm:accnewreserveprod:{acc_id}:{p.id}") for p in _products]
+    await safe_edit(
+        q,
+        f"📦 ایجاد بسته رزرو برای اکانت «{_html.escape(str(_card.get('username') or ''))}»\n\n"
+        "محصول را انتخاب کنید؛ بسته رزرو فقط ثبت می‌شود و هنگام تمام‌شدن بسته فعلی "
+        "(حجم یا زمان) یا با فعال‌سازی دستی جایگزین آن می‌شود:",
+        reply_markup=list_keyboard(_items, _back_acc))
+
+
+async def _acc_reserve_confirm_admin(update: Update, tg_id: int, acc_id: int, pid: int):
+    """صفحه تأیید ایجاد بسته رزرو برای اکانت (نسخه 1.3.132)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    _back_acc = f"adm:acc:{acc_id}"
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ایجاد بسته رزرو برای اکانت فقط برای مدیر اصلی است.",
+                        reply_markup=back_only(_back_acc))
+        return
+    _card = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+    if not _card:
+        await safe_edit(q, "⚠️ اکانت یافت نشد یا متعلق به شما نیست.",
+                        reply_markup=back_only("admin"))
+        return
+    if _card.get("reserve_product_id"):
+        await _acc_reserve_picker_admin(update, tg_id, acc_id)
+        return
+    _prod = next((p for p in admin_service.list_products() if p.id == int(pid)), None)
+    if not _prod:
+        await safe_edit(q, "⚠️ محصول یافت نشد یا غیرفعال است.",
+                        reply_markup=back_only(f"adm:accnewreserve:{acc_id}"))
+        return
+    _txt = (f"📦 ایجاد بسته رزرو برای اکانت «{_html.escape(str(_card.get('username') or ''))}»\n\n"
+            f"📦 محصول رزرو: {_html.escape(str(_prod.name))}\n"
+            f"💰 قیمت: {rial(_prod.price)}\n"
+            f"⏱ مدت: {_prod.duration_days} روز"
+            + (f"\n📊 حجم: {fmt_bytes(_prod.volume_bytes)}" if _prod.volume_bytes else "")
+            + "\n\nبسته فعلی تغییری نمی‌کند و هزینه‌ای هم دریافت نمی‌شود؛ رزرو هنگام "
+              "تمام‌شدن بسته فعلی یا با فعال‌سازی دستی اعمال می‌شود. مطمئن هستید؟")
+    await safe_edit(q, _txt,
+                    reply_markup=menu([[("✅ بله، ایجاد کن",
+                                          f"adm:accnewreserveadd:{acc_id}:{int(pid)}")]],
+                                      f"adm:accnewreserve:{acc_id}"))
+
+
+async def _acc_reserve_add_admin(update: Update, tg_id: int, acc_id: int, pid: int):
+    """اجرای ایجاد بسته رزرو برای اکانت (نسخه 1.3.132)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    _back_acc = f"adm:acc:{acc_id}"
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ایجاد بسته رزرو برای اکانت فقط برای مدیر اصلی است.",
+                        reply_markup=back_only(_back_acc))
+        return
+    try:
+        _res = await asyncio.to_thread(attach_reserve_for_admin, acc_id, pid, tg_id)
+    except ValueError as e:
+        await safe_edit(q, f"⚠️ ایجاد بسته رزرو انجام نشد: {e}",
+                        reply_markup=back_only(_back_acc))
+        return
+    await _show_account_admin(
+        update, tg_id, acc_id,
+        notice=f"\n✅ بسته رزرو «{_res['product']}» برای اکانت ایجاد شد؛ "
+               "هنگام تمام‌شدن بسته فعلی یا با فعال‌سازی دستی اعمال می‌شود.")
 
 
 async def _acc_plain_enable_admin(update: Update, tg_id: int, acc_id: int, src: str):
@@ -3580,6 +3692,17 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _ap = route.split(":")
         await _acc_profile_confirm_admin(update, tg_id, int(_ap[1]),
                                          ":".join(_ap[2:-1]) or "d", int(_ap[-1]))
+        return True
+    elif route.startswith("accnewreserveprod:"):
+        _ap = route.split(":")
+        await _acc_reserve_confirm_admin(update, tg_id, int(_ap[1]), int(_ap[2]))
+        return True
+    elif route.startswith("accnewreserveadd:"):
+        _ap = route.split(":")
+        await _acc_reserve_add_admin(update, tg_id, int(_ap[1]), int(_ap[2]))
+        return True
+    elif route.startswith("accnewreserve:"):
+        await _acc_reserve_picker_admin(update, tg_id, int(route.split(":")[1]))
         return True
     elif route.startswith("acc:"):
         await _show_account_admin(update, tg_id, int(route.split(":")[1]))

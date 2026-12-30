@@ -411,6 +411,46 @@ def _attach_reserve_db(db, order: Order, acc: UserAccount, product: Product) -> 
     return _result(acc, server, decrypt(acc.password_encrypted))
 
 
+def attach_reserve_for_admin(account_id: int, product_id: int,
+                             actor_id: Optional[int] = None) -> dict:
+    """ایجاد بسته رزرو برای اکانت از پنل مدیریت (نسخه 1.3.132).
+
+    مثل خرید رزرو توسط کاربر، فقط روی دیتابیس ثبت می‌شود و روی سرور اثری ندارد؛
+    بسته هنگام تمام‌شدن بسته فعلی یا با فعال‌سازی دستی جایگزین می‌شود.
+    هر اکانت فقط یک بسته رزرو هم‌زمان دارد؛ اگر از قبل داشته باشد خطا می‌دهد.
+    برمی‌گرداند: {account_id, username, product, duration_days, volume_bytes}
+    """
+    with SessionLocal() as db:
+        acc = db.get(UserAccount, int(account_id))
+        if not acc:
+            raise ValueError("اکانت یافت نشد")
+        product = db.get(Product, int(product_id))
+        if not product or not product.is_active:
+            raise ValueError("محصول یافت نشد یا غیرفعال است")
+        if acc.reserve_product_id:
+            _cur = db.get(Product, acc.reserve_product_id)
+            raise ValueError(
+                "این اکانت همین حالا بسته رزرو دارد"
+                + (f" («{_cur.name}»)" if _cur else "")
+                + "؛ برای تغییر، اول آن را فعال کنید")
+        acc.reserve_product_id = product.id
+        acc.reserve_duration_days = int(product.duration_days or 0)
+        acc.reserve_volume_bytes = int(product.volume_bytes or 0)
+        acc.reserve_order_id = None
+        db.add(AuditLog(
+            actor_type="admin", actor_id=actor_id, action="reserve_attached_admin",
+            entity="user_account", entity_id=acc.id,
+            detail={"username": acc.username, "product": product.name,
+                    "duration_days": product.duration_days,
+                    "volume_bytes": product.volume_bytes, "source": "admin_panel"},
+        ))
+        db.commit()
+        return {"account_id": acc.id, "username": acc.username,
+                "product": product.name,
+                "duration_days": acc.reserve_duration_days,
+                "volume_bytes": acc.reserve_volume_bytes}
+
+
 def activate_reserve_package(account_id: int, actor_type: str = "system",
                              actor_id: Optional[int] = None) -> dict:
     """فعال‌کردن بسته رزروِ ثبت‌شده روی اکانت (نسخه 1.3.128).

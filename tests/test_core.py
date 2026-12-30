@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.131")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.132")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.131" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.132" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.131" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.132" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -7567,5 +7567,61 @@ check("ورودی تومان ذخیره ریال می‌شود: تغییر دس�
       and admin_service.parse_price_delta("-5000") == -50000)
 check("کارت‌به‌کارت: مبلغ راهنما به تومان نمایش داده می‌شود",
       "15,000 تومان" in _common.card_payment_lines(150000))
+
+
+print("== ایجاد بسته رزرو از پنل مدیریت کنار تمدید/فعال‌سازی (نسخه 1.3.132) ==")
+_rp132 = admin_service.create_product({"name": "Reserve132Prod", "price": 500000,
+                                       "duration_days": 30, "volume_bytes": 2 * 1024**3})
+_future132 = _dt125.datetime.now(_dt125.timezone.utc) + _dt125.timedelta(days=15)
+with SessionLocal() as _db132:
+    _u132 = User(telegram_id=8881321, first_name="Res132", status="active")
+    _db132.add(_u132); _db132.flush()
+    _a132 = UserAccount(user_id=_u132.id, username="res132acc", password_encrypted="",
+                        server_id=server_id, product_id=None, status="active",
+                        concurrent_limit=3, expires_at=_future132)
+    _db132.add(_a132); _db132.commit()
+    _acc132_id, _acc132_pid = _a132.id, _rp132.id
+_upd132d, _q132d = _fake_cb(f"adm:acc:{_acc132_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd132d, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_acc132_id}", 111))
+check("صفحه اکانت مدیر اصلی: دکمه ایجاد بسته رزرو کنار کنترل‌های اکانت هست",
+      f"adm:accnewreserve:{_acc132_id}" in _markup_cbs(
+          _q132d.edit_message_text.call_args.kwargs["reply_markup"]))
+_upd132p, _q132p = _fake_cb(f"adm:accnewreserve:{_acc132_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd132p, _NS(user_data={}, bot=_AMock()), f"adm:accnewreserve:{_acc132_id}", 111))
+_btntxt132p = [b.text for _r132p in _q132p.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in _r132p]
+check("انتخاب محصول رزرو: محصولات فعال با دکمه انتخاب نشان داده می‌شوند",
+      any("Reserve132Prod" in _t for _t in _btntxt132p)
+      and f"adm:accnewreserveprod:{_acc132_id}:{_acc132_pid}" in _markup_cbs(
+          _q132p.edit_message_text.call_args.kwargs["reply_markup"]))
+_upd132c, _q132c = _fake_cb(f"adm:accnewreserveprod:{_acc132_id}:{_acc132_pid}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd132c, _NS(user_data={}, bot=_AMock()),
+    f"adm:accnewreserveprod:{_acc132_id}:{_acc132_pid}", 111))
+check("تأیید ایجاد رزرو: صفحه تأیید با دکمه اجرا نشان داده می‌شود",
+      "Reserve132Prod" in str(_q132c.edit_message_text.call_args.args[0])
+      and f"adm:accnewreserveadd:{_acc132_id}:{_acc132_pid}" in _markup_cbs(
+          _q132c.edit_message_text.call_args.kwargs["reply_markup"]))
+_upd132a, _q132a = _fake_cb(f"adm:accnewreserveadd:{_acc132_id}:{_acc132_pid}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd132a, _NS(user_data={}, bot=_AMock()),
+    f"adm:accnewreserveadd:{_acc132_id}:{_acc132_pid}", 111))
+with SessionLocal() as _db132b:
+    _acc132_now = _db132b.get(UserAccount, _acc132_id)
+    _res132_ok = (_acc132_now.reserve_product_id == _acc132_pid
+                  and _acc132_now.reserve_duration_days == 30
+                  and _acc132_now.reserve_volume_bytes == 2 * 1024**3)
+check("اجرای ایجاد رزرو: بسته روی اکانت ثبت می‌شود و پیام موفقیت برمی‌گردد",
+      _res132_ok and "بسته رزرو" in str(_q132a.edit_message_text.call_args.args[0]))
+_upd132b, _q132b = _fake_cb(f"adm:accnewreserveadd:{_acc132_id}:{_acc132_pid}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd132b, _NS(user_data={}, bot=_AMock()),
+    f"adm:accnewreserveadd:{_acc132_id}:{_acc132_pid}", 111))
+with SessionLocal() as _db132c:
+    _acc132_still = _db132c.get(UserAccount, _acc132_id)
+check("ایجاد رزرو دوم روی همان اکانت رد می‌شود و رزرو قبلی دست‌نخورده می‌ماند",
+      "همین حالا بسته رزرو دارد" in str(_q132b.edit_message_text.call_args.args[0])
+      and _acc132_still.reserve_product_id == _acc132_pid)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
