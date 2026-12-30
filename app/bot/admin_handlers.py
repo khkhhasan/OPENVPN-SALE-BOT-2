@@ -788,29 +788,51 @@ async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
         await safe_edit(q, f"⚠️ روی سرور «{_html.escape(str(_srv_name))}» پروفایل User Manager پیدا نشد.",
                         reply_markup=back_only("adm:prodsync"))
         return
-    _lines = [f"🛰 پروفایل‌های سرور «{_html.escape(str(_srv_name))}» ({len(_items)} پروفایل):\n"]
+    _lines = [f"🛰 پروفایل‌های سرور «{_html.escape(str(_srv_name))}» ({len(_items)} مورد یکتا):\n"]
     _new_count = 0
     _fix_count = 0
+    _dup_count = 0
+    _rename_count = 0
     for _it in _items:
         _st = "✅ موجود" if _it["exists"] else "🆕 جدید"
         if not _it["exists"]:
             _new_count += 1
-        _vol = fmt_bytes(_it["volume_bytes"]) if _it["volume_bytes"] else "نامحدود"
+        _disp = _it.get("display_name") or _it["name"]
+        _prof = f" (پروفایل MikroTik: {_it['name']})" if _it["name"] != _disp else ""
         _rate = f" — سرعت {_it['rate']}" if _it.get("rate") else ""
         _fix = ""
         if _it.get("fix_needed"):
             _fix_count += 1
             _fix = (f" — ⚠️ قیمت فعلی: {toman(_it.get('current_price_rial') or 0)}"
                     f" ← صحیح: {int(_it['price_toman']):,} تومان")
-        _lines.append(f"{_st} {_it['name']} — {_it['duration_days']} روزه، حجم {_vol}{_rate}"
-                      f" — {int(_it['price_toman']):,} تومان{_fix}")
+        if _it.get("rename_needed"):
+            _rename_count += 1
+            _fix += " — ✏️ نام فارسی می‌شود"
+        _merged = ""
+        if _it.get("duplicate_profiles"):
+            _merged = (" — 🔁 پروفایل تکراری ادغام می‌شود: "
+                       + "، ".join(_it["duplicate_profiles"]))
+        _dupprod = ""
+        if _it.get("duplicate_products"):
+            _dup_count += len(_it["duplicate_products"])
+            _dupprod = (" — 🗑 محصول تکراری حذف می‌شود: "
+                        + "، ".join(str(_d.get("name") or "") for _d in _it["duplicate_products"]))
+        _lines.append(f"{_st} {_disp}{_prof} — {int(_it['price_toman']):,} تومان{_rate}{_fix}{_merged}{_dupprod}")
     _txt = "\n".join(_lines)
     if len(_txt) > 3400:
         _txt = _txt[:3400] + "\n… (ادامه در دکمه‌های زیر نیست؛ همه موارد در ایجاد لحاظ می‌شوند)"
     _rows = []
-    if _new_count or _fix_count:
-        _lbl = ("✅ ساخت جدیدها + اصلاح قیمت‌ها" if (_new_count and _fix_count)
-                else "✅ اصلاح قیمت‌های اشتباه" if _fix_count else "✅ ایجاد محصولات جدید")
+    if _new_count or _fix_count or _dup_count or _rename_count:
+        _parts = []
+        if _new_count:
+            _parts.append("ساخت جدیدها")
+        if _fix_count:
+            _parts.append("اصلاح قیمت‌ها")
+        if _rename_count:
+            _parts.append("تبدیل نام‌ها")
+        if _dup_count:
+            _parts.append("حذف تکراری‌ها")
+        _lbl = "✅ " + " + ".join(_parts)
         _rows = [[(_lbl, f"adm:prodsyncall:{sid}")]]
     await safe_edit(q, _txt, reply_markup=menu(_rows, "adm:products"))
 
@@ -832,8 +854,9 @@ async def _prodsync_all_admin(update: Update, tg_id: int, sid: int):
     if _res["created"]:
         _lines.append(f"\n🆕 محصولات ساخته‌شده ({len(_res['created'])}):")
         for _c in _res["created"]:
-            _lines.append(f"• {_c['name']} — {int(_c['price_toman']):,} تومان "
-                          f"({_c['duration_days']} روزه)")
+            _prof_c = (f" (پروفایل: {_c.get('profile')})"
+                       if _c.get("profile") and _c.get("profile") != _c["name"] else "")
+            _lines.append(f"• {_c['name']} — {int(_c['price_toman']):,} تومان{_prof_c}")
     else:
         _lines.append("\nمحصول جدیدی ساخته نشد؛ همه پروفایل‌ها از قبل در ربات بودند.")
     if _res.get("fixed"):
@@ -841,6 +864,19 @@ async def _prodsync_all_admin(update: Update, tg_id: int, sid: int):
         for _f in _res["fixed"]:
             _lines.append(f"• {_f['name']}: {toman(_f.get('from_rial') or 0)}"
                           f" ← {int(_f['to_toman']):,} تومان")
+    if _res.get("renamed"):
+        _lines.append(f"\n✏️ نام‌های تبدیل‌شده به فارسی ({len(_res['renamed'])}):")
+        for _r in _res["renamed"]:
+            _lines.append(f"• {_r.get('from')} ← {_r.get('to')}")
+    if _res.get("removed_duplicates"):
+        _lines.append(f"\n🗑 تکراری‌های حذف‌شده ({len(_res['removed_duplicates'])}):")
+        for _d in _res["removed_duplicates"]:
+            _how = "حذف شد" if _d.get("mode") == "deleted" else "غیرفعال شد (سابقه دارد)"
+            _lines.append(f"• {_d.get('name')} — {_how}")
+    if _res.get("merged"):
+        _lines.append(f"\n🔁 پروفایل‌های تکراری ادغام‌شده ({len(_res['merged'])}):")
+        for _m in _res["merged"]:
+            _lines.append(f"• {_m.get('name')}: {'، '.join(_m.get('profiles') or [])}")
     if _res["skipped"]:
         _lines.append(f"\n✅ از قبل موجود ({len(_res['skipped'])}): " + "، ".join(_res["skipped"][:12]))
     await safe_edit(q, "\n".join(_lines), reply_markup=back_only("adm:products"))
@@ -1574,8 +1610,10 @@ async def _newuser_product_picker_admin(update: Update, tg_id: int):
         await safe_edit(q, "⚠️ محصول فعالی برای انتخاب وجود ندارد؛ اول از بخش محصولات بسازید.",
                         reply_markup=back_only("adm:userssplit"))
         return
-    _items = [(f"📦 {p.name} — {rial(p.price)} — {p.duration_days} روز"
-               + (f" — {fmt_bytes(p.volume_bytes)}" if p.volume_bytes else ""),
+    _items = [(f"📦 {p.name} — {rial(p.price)}"
+               + ("" if "روز" in str(p.name) else f" — {p.duration_days} روز")
+               + (f" — {fmt_bytes(p.volume_bytes)}"
+                  if p.volume_bytes and "گیگ" not in str(p.name) else ""),
                f"adm:newuserprod:{p.id}") for p in _products]
     await safe_edit(
         q,
@@ -1815,8 +1853,10 @@ async def _acc_reserve_picker_admin(update: Update, tg_id: int, acc_id: int):
         await safe_edit(q, "⚠️ محصول فعالی برای رزرو وجود ندارد.",
                         reply_markup=back_only(_back_acc))
         return
-    _items = [(f"📦 {p.name} — {rial(p.price)} — {p.duration_days} روز"
-               + (f" — {fmt_bytes(p.volume_bytes)}" if p.volume_bytes else ""),
+    _items = [(f"📦 {p.name} — {rial(p.price)}"
+               + ("" if "روز" in str(p.name) else f" — {p.duration_days} روز")
+               + (f" — {fmt_bytes(p.volume_bytes)}"
+                  if p.volume_bytes and "گیگ" not in str(p.name) else ""),
                f"adm:accnewreserveprod:{acc_id}:{p.id}") for p in _products]
     await safe_edit(
         q,

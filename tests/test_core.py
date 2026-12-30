@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.137")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.138")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.137" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.138" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.137" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.138" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -7793,10 +7793,10 @@ check("پیش‌نمایش همگام‌سازی: پروفایل موجود از
       and "180,000 تومان" in str(_q137v.edit_message_text.call_args.args[0])
       and "قیمت فعلی" in str(_q137v.edit_message_text.call_args.args[0]))
 check("همگام‌سازی: محصولات جدید با پروفایل متصل و قیمت فرمول ساخته می‌شوند؛ موجود رد می‌شود",
-      _prods137["30d-30g"].price == 1800000
-      and _prods137["30d-30g"].um_profile_name == "30d-30g"
-      and server_id in _prods137["30d-30g"].server_ids
-      and _prods137["45d-20g"].price == 1600000
+      _prods137["30 روز - 30 گیگ"].price == 1800000
+      and _prods137["30 روز - 30 گیگ"].um_profile_name == "30d-30g"
+      and server_id in _prods137["30 روز - 30 گیگ"].server_ids
+      and _prods137["45 روز - 20 گیگ"].price == 1600000
       and "محصول جدیدی ساخته نشد" in str(_q137a2.edit_message_text.call_args.args[0]))
 check("اصلاح قیمت محصول موجود: قیمت اشتباه محصول متصل به پروفایل با فرمول درست شد",
       _prods137["Sync137Existing"].price == 3600000
@@ -7815,5 +7815,96 @@ check("تغییر نرخ از پنل: قیمت هر گیگ ذخیره می‌ش�
       and admin_service.um_profile_price_toman(30, 30 * 1024**3, per_gb_toman=7000) == 240000
       and any("7,000 تومان" in str(c.args[0])
               for c in _msg137r.message.reply_text.call_args_list))
+
+print("== نام فارسی پروفایل همگام‌شده، حذف تکراری‌ها و قیمت روی دکمه محصول (نسخه 1.3.138) ==")
+check("نام نمایشی پروفایل UM: 30g-30d به «30 روز - 30 گیگ» تبدیل می‌شود",
+      admin_service.um_profile_display_name(30, 30 * 1024**3) == "30 روز - 30 گیگ"
+      and admin_service.um_profile_display_name(30, 0, parsed={"unlimited": True}) == "30 روز - نامحدود"
+      and admin_service.um_profile_display_name(1, 1 * 1024**3, validity_seconds=3600) == "1 ساعت - 1 گیگ"
+      and admin_service._is_raw_um_name("30g-30d") is True
+      and admin_service._is_raw_um_name("بسته اقتصادی") is False)
+_dup138 = admin_service.create_product({
+    "name": "30g-30d", "price": 1800000, "duration_days": 30,
+    "volume_bytes": 30 * 1024**3, "um_profile_name": "30g-30d",
+    "server_ids": [server_id]})
+_raw138 = admin_service.create_product({
+    "name": "90d-30g", "price": 111000, "duration_days": 90,
+    "volume_bytes": 30 * 1024**3, "um_profile_name": "90d-30g",
+    "server_ids": [server_id]})
+_only138 = admin_service.create_product({
+    "name": "7d-5g", "price": 550000, "duration_days": 7,
+    "volume_bytes": 5 * 1024**3, "um_profile_name": "7d-5g",
+    "server_ids": [server_id]})
+_only138_id = _only138.id
+_fake_prof138 = [
+    {"name": "30g-30d", "validity": "30d", "validity_seconds": 30 * 86400,
+     "starts_when": "first auth", "transfer_limit": 30 * 1024**3,
+     "limitations": [{"name": "30g-30d", "transfer_limit": 30 * 1024**3,
+                      "rate_rx": "7M", "rate_tx": "7M"}]},
+    {"name": "30d-30g", "validity": "30d", "validity_seconds": 30 * 86400,
+     "starts_when": "first auth", "transfer_limit": 32319628902,
+     "limitations": [{"name": "30d-30g", "transfer_limit": 32319628902,
+                      "rate_rx": "7M", "rate_tx": "7M"}]},
+    {"name": "1hour-1g", "validity": "1h", "validity_seconds": 3600,
+     "starts_when": "first auth", "transfer_limit": 1 * 1024**3,
+     "limitations": [{"name": "1hour-1g", "transfer_limit": 1 * 1024**3,
+                      "rate_rx": "", "rate_tx": ""}]},
+    {"name": "90d-30g", "validity": "90d", "validity_seconds": 90 * 86400,
+     "starts_when": "first auth", "transfer_limit": 30 * 1024**3,
+     "limitations": [{"name": "90d-30g", "transfer_limit": 30 * 1024**3,
+                      "rate_rx": "", "rate_tx": ""}]},
+    {"name": "7d-5g", "validity": "7d", "validity_seconds": 7 * 86400,
+     "starts_when": "first auth", "transfer_limit": 5 * 1024**3,
+     "limitations": [{"name": "7d-5g", "transfer_limit": 5 * 1024**3,
+                      "rate_rx": "", "rate_tx": ""}]},
+]
+_orig_prof138 = _adm_h.um.list_um_profiles_detailed
+_adm_h.um.list_um_profiles_detailed = lambda sid: list(_fake_prof138)  # type: ignore
+try:
+    _prev138 = {i["display_name"]: i for i in admin_service.preview_um_profiles(server_id)}
+    _upd138v, _q138v = _fake_cb(f"adm:prodsyncsrv:{server_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd138v, _NS(user_data={}, bot=_AMock()), f"adm:prodsyncsrv:{server_id}", 111))
+    _txt138v = str(_q138v.edit_message_text.call_args.args[0])
+    _upd138a, _q138a = _fake_cb(f"adm:prodsyncall:{server_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd138a, _NS(user_data={}, bot=_AMock()), f"adm:prodsyncall:{server_id}", 111))
+    _txt138a = str(_q138a.edit_message_text.call_args.args[0])
+finally:
+    _adm_h.um.list_um_profiles_detailed = _orig_prof138  # type: ignore
+_kept138 = [p for p in admin_service.list_products()
+            if p.um_profile_name in ("30d-30g", "30g-30d")]
+_raw138_after = admin_service.get_product(_raw138.id)
+_btn138 = _product_list131(_kept138).inline_keyboard[0][0].text if _kept138 else ""
+check("پیش‌نمایش همگام‌سازی: پروفایل‌های تکراری معنایی یکی می‌شوند و محصول تکراری مشخص است",
+      _prev138["30 روز - 30 گیگ"]["duplicate_profiles"] != []
+      and _prev138["30 روز - 30 گیگ"]["exists"] is True
+      and any(d["name"] == "30g-30d" for d in _prev138["30 روز - 30 گیگ"]["duplicate_products"])
+      and _prev138["1 ساعت - 1 گیگ"]["price_toman"] == 35000
+      and _prev138["90 روز - 30 گیگ"]["rename_needed"] is True
+      and _prev138["90 روز - 30 گیگ"]["fix_needed"] is True
+      and _prev138["7 روز - 5 گیگ"]["rename_needed"] is True
+      and _prev138["7 روز - 5 گیگ"]["fix_needed"] is False
+      and _txt138v.count("30 روز - 30 گیگ") == 1
+      and "محصول تکراری حذف می‌شود" in _txt138v
+      and any("حذف تکراری‌ها" in b.text
+              for row in _q138v.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard
+              for b in row))
+check("همگام‌سازی 1.3.138: تکراری حذف، اسم خام فارسی و قیمت محصول اصلاح شد",
+      len(_kept138) == 1
+      and admin_service.get_product(_dup138.id) is None
+      and _raw138_after is not None
+      and _raw138_after.name == "90 روز - 30 گیگ"
+      and _raw138_after.price == 2400000
+      and admin_service.get_product(_only138_id).name == "7 روز - 5 گیگ"
+      and admin_service.get_product(_only138_id).price == 550000
+      and "تکراری‌های حذف‌شده" in _txt138a
+      and "نام‌های تبدیل‌شده" in _txt138a
+      and "90d-30g" in _txt138a)
+check("دکمه خرید محصول همگام‌شده: نام فارسی + قیمت تومان روی دکمه است",
+      bool(_kept138)
+      and "30 روز - 30 گیگ" in _btn138
+      and "180,000 تومان" in _btn138
+      and _btn138.count("روز") == 1)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

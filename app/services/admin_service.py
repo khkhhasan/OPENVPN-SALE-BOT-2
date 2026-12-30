@@ -663,18 +663,85 @@ def um_profile_price_toman(duration_days: int, volume_bytes: int,
     return gb * int(per_gb_toman) + months * int(monthly_toman)
 
 
+def _um_gb_key(volume_bytes) -> int:
+    """کلید حجم به گیگ صحیح (برای تشخیص پروفایل/محصول تکراری معنایی)."""
+    v = int(volume_bytes or 0)
+    return int(v / 1024**3 + 0.5) if v else 0
+
+
+def _is_raw_um_name(name: str) -> bool:
+    """آیا نام محصول همان اسم خام پروفایل UM است (مثل 30g-30d) و باید فارسی شود؟"""
+    s = str(name or "").strip().lower()
+    if not s:
+        return False
+    parsed = parse_um_profile_name(s)
+    if parsed["days"] is None and parsed["gb"] is None and not parsed["unlimited"]:
+        return False
+    toks = [t for t in re.split(r"[-_\s]+", s) if t]
+    if not toks:
+        return False
+    for tok in toks:
+        if tok in ("unlimited", "infinity", "inf"):
+            continue
+        if re.fullmatch(r"\d+(?:\.\d+)?(d|day|days|hour|hours|h|g|gb|m|mk)", tok):
+            continue
+        return False
+    return True
+
+
+def um_profile_display_name(duration_days: int, volume_bytes: int,
+                            validity_seconds=None, parsed=None) -> str:
+    """نام نمایشی فارسی محصول همگام‌شده از پروفایل UM (نسخه 1.3.138).
+
+    مثال: پروفایل 30g-30d می‌شود «30 روز - 30 گیگ»؛ مدت کمتر از یک روز به
+    ساعت (1hour-1g ← «1 ساعت - 1 گیگ») و حجم نامحدود «نامحدود» نمایش داده می‌شود.
+    اسم خام پروفایل همچنان در um_profile_name برای اتصال به MikroTik می‌ماند.
+    """
+    parsed = parsed or {}
+    dur = None
+    if validity_seconds:
+        sec = int(validity_seconds)
+        if sec < 86400:
+            dur = f"{max(1, round(sec / 3600))} ساعت"
+    if dur is None and parsed.get("days") is not None and float(parsed["days"]) < 1:
+        dur = f"{max(1, round(float(parsed['days']) * 24))} ساعت"
+    if dur is None:
+        dur = f"{int(duration_days or 30)} روز"
+    vol_bytes = int(volume_bytes or 0)
+    if vol_bytes:
+        gb = vol_bytes / 1024**3
+        gbi = int(gb + 0.5)
+        vol = f"{gbi} گیگ" if abs(gb - gbi) <= 0.2 else f"{gb:.1f} گیگ"
+    elif parsed.get("gb"):
+        gb = float(parsed["gb"])
+        vol = f"{int(gb)} گیگ" if gb == int(gb) else f"{gb:.1f} گیگ"
+    else:
+        vol = "نامحدود"
+    return f"{dur} - {vol}"
+
+
 def preview_um_profiles(server_id: int) -> list[dict]:
-    """پیش‌نمایش همگام‌سازی پروفایل‌های UM یک سرور به محصول (نسخه 1.3.137).
+    """پیش‌نمایش همگام‌سازی پروفایل‌های UM یک سرور به محصول (نسخه 1.3.138).
 
     مدت از validity پروفایل و حجم از transfer-limit لیمیتیشن لینک‌شده خوانده
-    می‌شود؛ نام پروفایل فقط جای خالی‌ها را پر می‌کند. exists یعنی محصولی با
-    همین پروفایل متصل روی این سرور از قبل در ربات هست.
+    می‌شود؛ نام پروفایل فقط جای خالی‌ها را پر می‌کند. پروفایل‌هایی که از نظر
+    مدت+حجم یکی‌اند (مثل 30d-30g و 30g-30d) یک مورد یکتا شمرده می‌شوند و
+    بقیه «تکراری» اعلام می‌شوند. نام نمایشی محصول فارسی است (30 روز - 30 گیگ).
+    exists یعنی محصول همگام‌شده‌ای با اتصال به همین پروفایل از قبل در ربات هست.
     """
     from app.mikrotik import user_manager as um
     rows = um.list_um_profiles_detailed(int(server_id))
     with SessionLocal() as db:
         prods = db.scalars(select(Product)).all()
-    items = []
+
+    def _srv_ok(p) -> bool:
+        return (not p.server_ids or int(server_id) in p.server_ids)
+
+    def _vol_key(v) -> object:
+        v = int(v or 0)
+        return _um_gb_key(v) if v else "inf"
+
+    raw_items = []
     for r in rows:
         parsed = parse_um_profile_name(r["name"])
         if r.get("validity_seconds"):
@@ -687,69 +754,159 @@ def preview_um_profiles(server_id: int) -> list[dict]:
         volume = int(r.get("transfer_limit") or 0)
         if not volume and parsed["gb"]:
             volume = int(float(parsed["gb"]) * 1024**3)
-        _match = [p for p in prods
-                  if p.um_profile_name == r["name"]
-                  and (not p.server_ids or int(server_id) in p.server_ids)]
-        exists = bool(_match)
         rate = ""
         if r.get("limitations"):
             _l0 = r["limitations"][0]
             if _l0.get("rate_rx") or _l0.get("rate_tx"):
                 rate = f"{_l0.get('rate_rx') or '0'}/{_l0.get('rate_tx') or '0'}"
-        _price_toman = um_profile_price_toman(duration_days, volume)
-        _cur_rial = int(_match[0].price or 0) if _match else None
-        items.append({
+        raw_items.append({
             "name": r["name"], "validity": r.get("validity") or "",
             "duration_days": duration_days, "volume_bytes": volume,
             "gb": round(volume / 1024**3, 1) if volume else (float(parsed["gb"]) if parsed["gb"] else 0),
-            "price_toman": _price_toman,
-            "exists": exists, "rate": rate,
-            "product_id": _match[0].id if _match else None,
-            "current_price_rial": _cur_rial,
-            "fix_needed": bool(_match) and _cur_rial != _price_toman * 10,
+            "price_toman": um_profile_price_toman(duration_days, volume),
+            "rate": rate,
+            "display_name": um_profile_display_name(
+                duration_days, volume, r.get("validity_seconds"), parsed),
+        })
+    # گروه‌بندی پروفایل‌های تکراری معنایی (مدت+حجم یکسان، اسم متفاوت)
+    groups: dict = {}
+    order: list = []
+    for ri in raw_items:
+        key = (int(ri["duration_days"]), _vol_key(ri["volume_bytes"]))
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(ri)
+    items = []
+    for key in order:
+        grp = groups[key]
+        names = [ri["name"] for ri in grp]
+        # نماینده گروه: پروفایلی که محصول موجود به آن وصل است اولویت دارد
+        rep = grp[0]
+        for ri in grp:
+            if any(p.um_profile_name == ri["name"] and _srv_ok(p) for p in prods):
+                rep = ri
+                break
+        def _is_candidate(p) -> bool:
+            # فقط محصول همگام‌شده قبلی کاندید است: وصل به یکی از پروفایل‌های
+            # گروه، یا اسمش اسم خام/فارسی‌شده همان پروفایل است (محصول دستیِ
+            # هم‌مدت/هم‌حجم دست نمی‌خورد تا اشتباهی تکراری شمرده نشود).
+            if not _srv_ok(p):
+                return False
+            if p.um_profile_name in names or p.name in names:
+                return True
+            return (str(p.name or "") == rep["display_name"]
+                    and int(p.duration_days or 0) == int(rep["duration_days"])
+                    and _vol_key(p.volume_bytes) == key[1])
+
+        exact = sorted((p for p in prods if _is_candidate(p)),
+                       key=lambda p: p.id)
+        keeper = exact[0] if exact else None
+        exact_ids = {p.id for p in exact}
+        dup_prods = []
+        seen_ids = set()
+        for p in exact:
+            if keeper and p.id == keeper.id:
+                continue
+            if p.id in seen_ids:
+                continue
+            seen_ids.add(p.id)
+            dup_prods.append(p)
+        fix_eligible = bool(keeper and (keeper.id in exact_ids
+                                        or _is_raw_um_name(keeper.name)))
+        cur_rial = int(keeper.price or 0) if keeper else None
+        price_toman = int(rep["price_toman"])
+        items.append({
+            "name": rep["name"], "profile_names": names,
+            "duplicate_profiles": [n for n in names if n != rep["name"]],
+            "display_name": rep["display_name"],
+            "validity": rep["validity"],
+            "duration_days": int(rep["duration_days"]),
+            "volume_bytes": int(rep["volume_bytes"]), "gb": rep["gb"],
+            "price_toman": price_toman, "exists": bool(keeper),
+            "rate": rep["rate"],
+            "product_id": keeper.id if keeper else None,
+            "current_price_rial": cur_rial,
+            "fix_needed": bool(fix_eligible and keeper
+                               and cur_rial != price_toman * 10),
+            "rename_needed": bool(
+                keeper and (keeper.name in names
+                            or _is_raw_um_name(keeper.name))
+                and keeper.name != rep["display_name"]),
+            "duplicate_products": [
+                {"id": p.id, "name": p.name, "price": int(p.price or 0)}
+                for p in dup_prods],
         })
     return items
 
 
 def import_um_profiles(server_id: int, names: Optional[list] = None) -> dict:
-    """ساخت/اصلاح محصولات ربات از پروفایل‌های UM سرور (نسخه 1.3.137).
+    """ساخت/اصلاح محصولات ربات از پروفایل‌های UM سرور (نسخه 1.3.138).
 
-    پروفایل‌های جدید با قیمت فرمول (نرخ‌های پنل مدیریت) ساخته و به پروفایل و سرور
-    متصل می‌شوند؛ محصول موجودِ متصل به پروفایل اگر قیمتش با فرمول نمی‌خواند
-    اصلاح می‌شود. برمی‌گرداند: {created, skipped, fixed, server_id}
+    پروفایل‌های جدید با نام نمایشی فارسی و قیمت فرمول (نرخ‌های پنل مدیریت)
+    ساخته و به پروفایل و سرور متصل می‌شوند؛ محصول موجودِ متصل اگر قیمتش با
+    فرمول نمی‌خواند اصلاح و اسم خامش فارسی می‌شود. محصولات تکراری (همان
+    مدت+حجم روی سرور) حذف می‌شوند؛ اگر سابقه اکانت/سفارش داشته باشند فقط
+    غیرفعال می‌شوند. برمی‌گرداند: {created, skipped, fixed, removed_duplicates,
+    renamed, merged, server_id}
     """
     created, skipped, fixed = [], [], []
+    removed_duplicates, renamed, merged = [], [], []
     for it in preview_um_profiles(int(server_id)):
-        if names is not None and it["name"] not in names:
+        if names is not None and it["name"] not in names \
+                and not any(n in names for n in it.get("profile_names") or []):
             continue
+        display = it.get("display_name") or it["name"]
+        if it.get("duplicate_profiles"):
+            merged.append({"name": display,
+                           "profiles": list(it.get("profile_names") or [])})
         if it["exists"]:
-            skipped.append(it["name"])
-            if it.get("fix_needed"):
+            skipped.append(display)
+            if it.get("product_id") and (it.get("fix_needed")
+                                         or it.get("rename_needed")):
                 _want = int(it["price_toman"]) * 10
                 with SessionLocal() as db:
-                    for _p in db.scalars(select(Product).where(
-                            Product.um_profile_name == it["name"])).all():
-                        if (_p.server_ids and int(server_id) not in _p.server_ids) \
-                                or int(_p.price or 0) == _want:
-                            continue
-                        _old = int(_p.price or 0)
-                        _p.price = _want
-                        fixed.append({"name": it["name"], "from_rial": _old,
-                                      "to_toman": int(it["price_toman"])})
+                    _kp = db.get(Product, int(it["product_id"]))
+                    if _kp:
+                        if it.get("rename_needed"):
+                            renamed.append({"from": _kp.name, "to": display})
+                            _kp.name = display
+                        if it.get("fix_needed"):
+                            _old = int(_kp.price or 0)
+                            _kp.price = _want
+                            fixed.append({"name": display, "from_rial": _old,
+                                          "to_toman": int(it["price_toman"])})
                     db.commit()
+            for _dup in it.get("duplicate_products") or []:
+                try:
+                    delete_product(int(_dup["id"]))
+                    removed_duplicates.append(
+                        {"name": _dup["name"], "mode": "deleted"})
+                except Exception:  # noqa: BLE001
+                    _mode = "deleted"
+                    with SessionLocal() as db:
+                        _dp = db.get(Product, int(_dup["id"]))
+                        if _dp:
+                            _dp.is_active = False
+                            db.commit()
+                            _mode = "deactivated"
+                    removed_duplicates.append(
+                        {"name": _dup["name"], "mode": _mode})
             continue
         p = create_product({
-            "name": it["name"], "price": int(it["price_toman"]) * 10,
+            "name": display, "price": int(it["price_toman"]) * 10,
             "duration_days": int(it["duration_days"]),
             "volume_bytes": int(it["volume_bytes"]),
             "um_profile_name": it["name"], "server_ids": [int(server_id)],
-            "description": f"همگام‌سازی خودکار از پروفایل MikroTik سرور #{int(server_id)} (نسخه 1.3.137)",
+            "description": f"همگام‌سازی خودکار از پروفایل MikroTik سرور #{int(server_id)} (نسخه 1.3.138)",
         })
-        created.append({"name": p.name, "price_toman": int(it["price_toman"]),
+        created.append({"name": p.name, "profile": it["name"],
+                        "price_toman": int(it["price_toman"]),
                         "duration_days": int(it["duration_days"]),
                         "volume_bytes": int(it["volume_bytes"])})
     return {"created": created, "skipped": skipped, "fixed": fixed,
-            "server_id": int(server_id)}
+            "removed_duplicates": removed_duplicates, "renamed": renamed,
+            "merged": merged, "server_id": int(server_id)}
 
 
 def _parse_int(raw: str, field_fa: str) -> int:

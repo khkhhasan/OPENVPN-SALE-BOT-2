@@ -100,7 +100,9 @@ def main_menu(is_admin: bool = False, is_seller: bool = False) -> InlineKeyboard
 
 def product_list(products: list, back: str = "main") -> InlineKeyboardMarkup:
     from app.bot.common import toman
-    rows = [[(f"{p.name} — {toman(p.price)} — {p.duration_days} روز", f"buy:{p.id}")] for p in products]
+    rows = [[(f"{p.name} — {toman(p.price)}"
+              + ("" if "روز" in str(p.name) else f" — {p.duration_days} روز"),
+              f"buy:{p.id}")] for p in products]
     return menu(rows, back)
 
 
