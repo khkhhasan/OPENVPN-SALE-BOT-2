@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.151")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.152")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.151" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.152" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.151" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.152" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -8859,4 +8859,38 @@ check("سینک دوره‌ای کامنت‌ها را دوطرفه می‌کن�
 check("ایمپورت، کامنت MikroTik را در اکانت ربات ذخیره می‌کند",
       'comment=str(m.get("comment")' in _read151("app/services/provisioning.py")
       and 'comment=str(item.get("comment")' in _read151("app/services/provisioning.py"))
+print("== نمایش کامنت اکانت در اعلان رسید تمدید (نسخه 1.3.152) ==")
+_pr152 = admin_service.create_product({
+    "name": "Receipt152Prod", "price": 333000, "duration_days": 30,
+    "volume_bytes": 1024 ** 3})
+with SessionLocal() as _db152:
+    _u152 = User(telegram_id=8881520, first_name="Renew152", username="renew152", status="active")
+    _db152.add(_u152); _db152.flush(); _u152_id = _u152.id
+    _a152 = UserAccount(user_id=_u152_id, username="vpn152acc", password_encrypted="",
+                        server_id=server_id, status="active", is_imported=True,
+                        volume_limit_bytes=10 * 1024 ** 3,
+                        comment="مشتری VIP — تمدید ماهانه ۱۵۲")
+    _db152.add(_a152); _db152.flush(); _a152_id = _a152.id; _db152.commit()
+_o152 = orders.create_order(_u152_id, _pr152.id, "card", server_id=server_id,
+                            account_id=_a152_id, idempotency_key="v152-receipt-cmt")
+_bot152 = _AMock()
+_upd152 = _NS(
+    message=_NS(photo=[_NS(file_id="FID152")], from_user=_NS(id=8881520),
+                reply_text=_AMock()),
+    effective_user=_NS(id=8881520))
+_ctx152 = _NS(user_data={}, bot=_bot152)
+_asyncio.run(_bot_main.receipt_handler(_upd152, _ctx152))
+_sent152 = [c.kwargs.get("text", "") for c in _bot152.send_message.await_args_list]
+check("اعلان رسید تمدید: کامنت اکانت در پیام مدیر هست",
+      any("مشتری VIP — تمدید ماهانه ۱۵۲" in t and "💬 کامنت اکانت" in t for t in _sent152))
+_root152 = os.path.join(os.path.dirname(__file__), "..")
+def _read152(rel):
+    with open(os.path.join(_root152, rel), encoding="utf-8") as f:
+        return f.read()
+check("اعلان رسید: کامنت درصورت خالی‌بودن از MikroTik خوانده می‌شود",
+      "💬 کامنت اکانت" in _read152("app/bot/main.py")
+      and "refresh_account_comment" in _read152("app/bot/main.py"))
+check("فهرست رسیدهای در انتظار مدیر کامنت اکانت را نشان می‌دهد",
+      "💬 کامنت:" in _read152("app/bot/admin_handlers.py")
+      and "_cmt_part152" in _read152("app/bot/admin_handlers.py"))
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

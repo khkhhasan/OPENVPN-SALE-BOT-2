@@ -10,6 +10,7 @@
 فراخوانی‌های MikroTik با asyncio.to_thread اجرا می‌شوند تا Event Loop بلاک نشود.
 """
 from __future__ import annotations
+import asyncio
 import logging
 
 from sqlalchemy import select
@@ -25,7 +26,7 @@ from app.version import APP_VERSION
 
 logger = logging.getLogger(__name__)
 from app.database import SessionLocal
-from app.models import Admin, Order, PaymentReceipt, Product, Seller, User
+from app.models import Admin, Order, PaymentReceipt, Product, Seller, User, UserAccount
 from app.bot import admin_handlers, common, user_handlers
 from app.bot.common import build_ovpn_config, get_or_create_user  # re-export (تست‌ها/سازگاری)
 from app.bot.i18n import PAYMENT_RECEIPT_SENT
@@ -170,6 +171,13 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _amt = int(order.amount or 0)
         _wu = int((order.commission_snapshot or {}).get("wallet_used_amount") or 0)
         _buyer = f"@{user.username}" if user.username else (user.first_name or "")
+        # کامنت اکانت تمدیدی در اعلان رسید به مدیر نشان داده می‌شود (نسخه 1.3.152)
+        _acc_cmt152 = ""
+        _acc_id152 = order.account_id
+        if _acc_id152:
+            _acc152 = db.get(UserAccount, _acc_id152)
+            if _acc152:
+                _acc_cmt152 = str(getattr(_acc152, "comment", "") or "")
         db.commit()
         order_id, user_id = order.id, user.id
     # اعلان بر اساس صاحب کارت پرداخت (نسخه 1.3.94): اگر پشتیبان فروش کارت
@@ -189,6 +197,14 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 Admin.is_active.is_(True))).all()]
     if seller_tg:
         admin_ids = [seller_tg, *admin_ids]
+    # اگر کامنت در ربات خالی بود، یک‌بار از MikroTik خوانده شود تا در اعلان باشد (نسخه 1.3.152)
+    if _acc_id152 and not _acc_cmt152:
+        try:
+            from app.services import provisioning as _prov152
+            _r152 = await asyncio.to_thread(_prov152.refresh_account_comment, _acc_id152)
+            _acc_cmt152 = str(_r152.get("comment") or "")
+        except Exception:  # noqa: BLE001 — اعلان رسید نباید به‌خاطر خواندن کامنت متوقف شود
+            pass
     await update.message.reply_text(
         PAYMENT_RECEIPT_SENT + f"\nشماره سفارش: {order_id}",
         reply_markup=common.result_keyboard(tg_id, "main"))
@@ -201,7 +217,8 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                      f"💰 مبلغ سفارش: {common.rial(_amt)}\n"
                      + (f"💳 از کیف پول کسر شده: {common.rial(_wu)} — مبلغ قابل پرداخت با کارت: {common.rial(_amt - _wu)}\n" if _wu else "")
                      + f"👤 خریدار: {_buyer}\n"
-                     f"🧾 رسید را با محصول و مبلغ بالا تطبیق دهید و از پنل مدیریت بررسی کنید.",
+                     + (f"💬 کامنت اکانت: {_acc_cmt152}\n" if _acc_cmt152 else "")
+                     + f"🧾 رسید را با محصول و مبلغ بالا تطبیق دهید و از پنل مدیریت بررسی کنید.",
                 reply_markup=common.result_nav(
                     "admin", is_admin=True,
                     extra_rows=[[("🧾 مشاهده رسیدها", "adm_receipts")]])))

@@ -313,9 +313,16 @@ async def _show_pending_receipts(update: Update, tg_id: int, notice: str | None 
                 _pr = db.get(Product, o.product_id)
                 _prod_name = _pr.name if _pr else "محصول"
             _card_part = f" — 💳 قابل پرداخت با کارت: {rial(_amt - _wu)}" if _wu else ""
+            # کامنت اکانت تمدیدی کنار رسید نشان داده می‌شود (نسخه 1.3.152)
+            _cmt_part152 = ""
+            if o and o.account_id:
+                _racc152 = db.get(UserAccount, o.account_id)
+                _rcmt152 = str(getattr(_racc152, "comment", "") or "").strip() if _racc152 else ""
+                if _rcmt152:
+                    _cmt_part152 = f"\n   💬 کامنت: {_rcmt152}"
             lines.append(f"رسید #{r.id} — سفارش #{r.order_id} — 📦 {_prod_name} — "
                          f"💰 {rial(_amt)}{_card_part} — "
-                         f"{(u.username if u else '') or (u.first_name if u else '') or ''}{_sup}")
+                         f"{(u.username if u else '') or (u.first_name if u else '') or ''}{_sup}{_cmt_part152}")
             rows.append([(f"✅ تأیید #{r.id}", f"receipt:{r.id}:a"),
                          (f"❌ رد #{r.id}", f"receipt:{r.id}:r")])
             if len(rows) >= 20:
