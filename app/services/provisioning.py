@@ -166,8 +166,11 @@ def _ensure_bound_profile(server_id: int, product: Product) -> str:
     profiles = um.list_um_profiles(server_id)
     if profiles and bound in profiles:
         try:
-            um.ensure_profile_rates(server_id, bound)
-        except Exception:  # noqa: BLE001 — اصلاح سرعت نباید فروش/تمدید را بخواباند
+            # سرعت استاندارد + حجم دقیق محصول روی لیمیتیشن‌های پروفایل موجود هم
+            # اصلاح می‌شود تا مقدار transfer-limit در MikroTik با محصول یکی باشد (1.3.147)
+            um.ensure_profile_rates(
+                server_id, bound, volume_bytes=int(product.volume_bytes or 0))
+        except Exception:  # noqa: BLE001 — اصلاح سرعت/حجم نباید فروش/تمدید را بخواباند
             pass
         return bound
     return um.ensure_profile_exact(

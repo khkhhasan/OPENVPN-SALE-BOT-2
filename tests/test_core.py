@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.146")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.147")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.146" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.147" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.146" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.147" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -8448,4 +8448,167 @@ with open(os.path.join(os.path.dirname(__file__), "..", "app", "scheduler", "job
 check("اصلاح سرعت هنگام استارت ربات هم اجرا می‌شود (جاب پس‌زمینه)",
       'id="repair_profile_rates"' in _jobs146_src
       and "repair_profile_rates_job" in _jobs146_src)
+print("== حجم (transfer-limit) دقیقاً مطابق محصول روی MikroTik (نسخه 1.3.147) ==")
+check("ابزار اعمال حجم روی پروفایل/لیمیت وجود دارد",
+      callable(getattr(um, "ensure_profile_volume", None))
+      and callable(getattr(um, "ensure_limitation_volume", None))
+      and callable(getattr(um, "_set_limitation_volume_on_api", None)))
+_vol_state147 = {
+    "profiles": [{"name": "VolBad147", ".id": "*21"},
+                 {"name": "VolHuman147", ".id": "*22"},
+                 {"name": "VolGood147", ".id": "*23"},
+                 {"name": "vpn-VolLeg147", ".id": "*24"}],
+    "limitations": [
+        {"name": "VolBad147", "transfer-limit": "536870912",
+         "rate-limit-rx": "7M", "rate-limit-tx": "7M", ".id": "*31"},
+        {"name": "VolHuman147", "transfer-limit": "986.6MiB",
+         "download-limit": "100MB", "upload-limit": "",
+         "rate-limit-rx": "7M", "rate-limit-tx": "7M", ".id": "*32"},
+        {"name": "VolGood147", "transfer-limit": "1073741824",
+         "rate-limit-rx": "7M", "rate-limit-tx": "7M", ".id": "*33"},
+        {"name": "vpn-VolLeg147-lim", "transfer-limit": "1073741824",
+         "rate-limit-rx": "7M", "rate-limit-tx": "7M", ".id": "*34"}],
+    "links": [{"profile": "VolBad147", "limitation": "VolBad147"},
+              {"profile": "VolHuman147", "limitation": "VolHuman147"},
+              {"profile": "VolGood147", "limitation": "VolGood147"}],
+    "calls": [],
+}
+
+
+class _VolApi147:
+    def __call__(self, path, **kw):
+        _vol_state147["calls"].append((path, kw))
+        if path == "/user-manager/profile/print":
+            for _r in _vol_state147["profiles"]:
+                yield dict(_r)
+        elif path == "/user-manager/limitation/print":
+            for _r in _vol_state147["limitations"]:
+                yield dict(_r)
+        elif path == "/user-manager/profile-limitation/print":
+            for _r in _vol_state147["links"]:
+                yield dict(_r)
+        elif path == "/user-manager/limitation/set":
+            for _r in _vol_state147["limitations"]:
+                if kw.get(".id") == _r.get(".id") or kw.get("numbers") == _r.get("name"):
+                    for _k in ("transfer-limit", "download-limit", "upload-limit",
+                               "rate-limit-rx", "rate-limit-tx"):
+                        if _k in kw:
+                            _r[_k] = kw[_k]
+            yield {}
+        elif path == "/user-manager/limitation/add":
+            _vol_state147["limitations"].append(dict(kw))
+            yield {}
+        elif path == "/user-manager/profile/add":
+            _vol_state147["profiles"].append(dict(kw))
+            yield {}
+        else:
+            yield {}
+
+
+_vol_api147 = _VolApi147()
+
+
+@_cm
+def _vol_get_api147(sid):
+    yield _vol_api147
+
+
+def _vollim147(_n):
+    return next(r for r in _vol_state147["limitations"] if r["name"] == _n)
+
+
+_il147 = _il146  # importlib از بخش 1.3.146
+_il147.reload(um)  # توابع واقعی جدید برگردند (استاب‌های قبلی کنار بروند)
+_orig_api147 = um.get_api
+um.get_api = _vol_get_api147  # type: ignore
+try:
+    _vr147 = um.ensure_profile_volume(server_id, "VolBad147", 2 * 1024**3)
+    check("پروفایل موجود با حجم اشتباه: transfer-limit دقیقاً برابر حجم محصول می‌شود",
+          _vr147.get("volume_changed") == ["VolBad147"]
+          and int(_vollim147("VolBad147")["transfer-limit"]) == 2 * 1024**3)
+    _vr147b = um.ensure_profile_rates(server_id, "VolBad147", volume_bytes=2 * 1024**3)
+    check("حجم درست از قبل: دوباره دست نمی‌خورد (idempotent)",
+          _vr147b.get("volume_changed") == [] and _vr147b.get("changed") == [])
+    _vr147c = um.ensure_profile_volume(server_id, "VolHuman147", 1024**3)
+    _lh147 = _vollim147("VolHuman147")
+    check("حجم انسانی/جداگانه دانلود-آپلود روی لیمیت: به transfer-limit دقیق محصول تبدیل می‌شود",
+          _vr147c.get("volume_changed") == ["VolHuman147"]
+          and int(_lh147["transfer-limit"]) == 1024**3
+          and _lh147.get("download-limit") == "0B")
+    _vol_state147["calls"] = []
+    _vr147d = um.ensure_profile_rates(server_id, "VolGood147", volume_bytes=1024**3)
+    check("پروفایل با حجم و سرعت درست: هیچ set روی MikroTik نمی‌شود",
+          _vr147d.get("changed") == []
+          and not [1 for pth, _ in _vol_state147["calls"] if pth.endswith("/set")])
+    _vollim147("VolBad147")["transfer-limit"] = "1073741824"
+    um.ensure_profile_exact(server_id, "VolBad147", 3 * 1024**3, "30d")
+    check("ensure_profile_exact روی لیمیت هم‌نام موجود هم حجم را اصلاح می‌کند",
+          int(_vollim147("VolBad147")["transfer-limit"]) == 3 * 1024**3)
+    _vol_state147["calls"] = []
+    um.ensure_profile_exact(server_id, "VolNew147", 4 * 1024**3, "30d")
+    _add147 = [kw for pth, kw in _vol_state147["calls"] if pth == "/user-manager/limitation/add"]
+    check("پروفایل تازه‌ساخته: لیمیت با transfer-limit دقیق محصول ساخته می‌شود",
+          bool(_add147) and int(_add147[0].get("transfer-limit") or 0) == 4 * 1024**3)
+    um.ensure_profile_and_limitation(server_id, "VolLeg147", 5 * 1024**3, "30d")
+    check("لیمیت قدیمی vpn- موجود: حجمش هم مطابق محصول اصلاح می‌شود",
+          int(_vollim147("vpn-VolLeg147-lim")["transfer-limit"]) == 5 * 1024**3)
+    _vollim147("VolBad147")["transfer-limit"] = "1073741824"
+    _boundprod147 = admin_service.create_product({
+        "name": "Bound147Prod", "price": 1000, "duration_days": 30,
+        "volume_bytes": 6 * 1024**3, "um_profile_name": "VolBad147",
+        "server_ids": [server_id]})
+    provisioning._ensure_bound_profile(server_id, _boundprod147)  # noqa: SLF001
+    check("موقع فروش/تمدید: حجم پروفایل وصل‌شده موجود هم مطابق محصول اصلاح می‌شود",
+          int(_vollim147("VolBad147")["transfer-limit"]) == 6 * 1024**3)
+    _vollim147("VolBad147")["transfer-limit"] = "1073741824"
+    _lv147 = um.ensure_limitation_volume(server_id, "VolBad147", 2 * 1024**3)
+    check("ensure_limitation_volume روی یک لیمیت مشخص درست کار می‌کند",
+          _lv147 is True
+          and int(_vollim147("VolBad147")["transfer-limit"]) == 2 * 1024**3)
+finally:
+    um.get_api = _orig_api147  # type: ignore
+_fake_vol147 = [
+    {"name": "VolOk147", "validity": "30d", "validity_seconds": 30 * 86400,
+     "starts_when": "first auth", "transfer_limit": 1024**3,
+     "limitations": [{"name": "VolOk147", "transfer_limit": 1024**3,
+                      "rate_rx": "7M", "rate_tx": "7M"}]},
+    {"name": "VolMismatch147", "validity": "60d", "validity_seconds": 60 * 86400,
+     "starts_when": "first auth", "transfer_limit": 2 * 1024**3,
+     "limitations": [{"name": "VolMismatch147", "transfer_limit": 2 * 1024**3,
+                      "rate_rx": "7M", "rate_tx": "7M"}]},
+]
+admin_service.create_product({
+    "name": "SyncVol147Prod", "price": 1000, "duration_days": 60,
+    "volume_bytes": 5 * 1024**3, "um_profile_name": "VolMismatch147",
+    "server_ids": [server_id]})
+_orig_ld147 = _adm_h.um.list_um_profiles_detailed
+_adm_h.um.list_um_profiles_detailed = lambda sid: list(_fake_vol147)  # type: ignore
+try:
+    _prev147 = {i["name"]: i for i in admin_service.preview_um_profiles(server_id)}
+finally:
+    _adm_h.um.list_um_profiles_detailed = _orig_ld147  # type: ignore
+check("پیش‌نمایش سینک: ناهماهنگی حجم لیمیت با حجم محصول مشخص و هدف درست تعیین می‌شود",
+      _prev147["VolOk147"]["volume_fix_needed"] is False
+      and _prev147["VolOk147"]["volume_target_bytes"] == 1024**3
+      and _prev147["VolMismatch147"]["volume_fix_needed"] is True
+      and _prev147["VolMismatch147"]["volume_target_bytes"] == 5 * 1024**3)
+_fixvol_calls147 = []
+um.ensure_profile_rates = lambda _sid, _n, *a, **k: (_fixvol_calls147.append(("p", _sid, _n, k.get("volume_bytes"))), {"profile": _n, "limitations": [_n], "changed": [_n] if _n == "FixVol147Prof" else [], "rate_changed": [], "volume_changed": [_n] if _n == "FixVol147Prof" else []})[1]  # type: ignore
+um.ensure_limitation_rates = lambda _sid, _n, *a, **k: (_fixvol_calls147.append(("l", _sid, _n, k.get("volume_bytes"))), True)[1]  # type: ignore
+try:
+    admin_service.create_product({
+        "name": "FixVol147Prod", "price": 1000, "duration_days": 30,
+        "volume_bytes": 7 * 1024**3, "um_profile_name": "FixVol147Prof",
+        "server_ids": [server_id]})
+    admin_service.create_product({
+        "name": "FixVolLegacy147", "price": 1000, "duration_days": 30,
+        "volume_bytes": 8 * 1024**3})
+    _fixvol147 = admin_service.fix_all_product_profile_rates(server_id)
+finally:
+    _il147.reload(um)  # type: ignore
+check("اصلاح سراسری: حجم هر محصول (پروفایل وصل‌شده و لیمیت قدیمی vpn-) روی MikroTik اعمال می‌شود",
+      ("p", server_id, "FixVol147Prof", 7 * 1024**3) in _fixvol_calls147
+      and ("l", server_id, "vpn-FixVolLegacy147-lim", 8 * 1024**3) in _fixvol_calls147
+      and any(c["profile"] == "FixVol147Prof" and c["volume_bytes"] == 7 * 1024**3
+              for c in _fixvol147.get("volume_changed") or []))
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

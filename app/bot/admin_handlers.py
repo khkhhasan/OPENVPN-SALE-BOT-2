@@ -683,8 +683,12 @@ async def _ensure_created_product_profile(p, buf: dict) -> bool:
         _names = await asyncio.to_thread(um.list_um_profiles, _sid)
         if _prof in _names:
             try:
-                await asyncio.to_thread(um.ensure_profile_rates, _sid, _prof)
-            except Exception:  # noqa: BLE001 — اصلاح سرعت در فروش/سینک بعدی هم انجام می‌شود
+                # پروفایل موجود: هم سرعت 7M/7M و هم حجم دقیق محصول روی لیمیتیشنش
+                # اصلاح می‌شود تا transfer-limit میکروتیک با محصول یکی باشد (1.3.147)
+                await asyncio.to_thread(
+                    um.ensure_profile_rates, _sid, _prof,
+                    volume_bytes=int(p.volume_bytes or 0))
+            except Exception:  # noqa: BLE001 — اصلاح سرعت/حجم در فروش/سینک بعدی هم انجام می‌شود
                 pass
             return True
         await asyncio.to_thread(
@@ -908,6 +912,7 @@ async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
     _dup_count = 0
     _rename_count = 0
     _rate_fix_count = 0
+    _vol_fix_count147 = 0
     for _it in _items:
         _st = "✅ موجود" if _it["exists"] else "🆕 جدید"
         if not _it["exists"]:
@@ -918,6 +923,11 @@ async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
         if _it.get("rate_fix_needed"):
             _rate_fix_count += 1
             _rate = f" — ⚠️ سرعت فعلی {_it.get('rate') or '—'} ← صحیح: 7M/7M"
+        _vol_note147 = ""
+        if _it.get("volume_fix_needed"):
+            _vol_fix_count147 += 1
+            _vol_note147 = (f" — ⚠️ حجم لیمیتیشن ← صحیح: "
+                            f"{fmt_bytes(int(_it.get('volume_target_bytes') or 0))}")
         _fix = ""
         if _it.get("fix_needed"):
             _fix_count += 1
@@ -938,12 +948,12 @@ async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
         _hidden_note = ""
         if not _it.get("user_visible", True):
             _hidden_note = " — 👁‍🗨 به کاربر نمایش داده نمی‌شود (زیر ۱ ماه یا نامحدود)"
-        _lines.append(f"{_st} {_disp}{_prof} — {int(_it['price_toman']):,} تومان{_rate}{_fix}{_merged}{_dupprod}{_hidden_note}")
+        _lines.append(f"{_st} {_disp}{_prof} — {int(_it['price_toman']):,} تومان{_rate}{_vol_note147}{_fix}{_merged}{_dupprod}{_hidden_note}")
     _txt = "\n".join(_lines)
     if len(_txt) > 3400:
         _txt = _txt[:3400] + "\n… (ادامه در دکمه‌های زیر نیست؛ همه موارد در ایجاد لحاظ می‌شوند)"
     _rows = []
-    if _new_count or _fix_count or _dup_count or _rename_count or _rate_fix_count:
+    if _new_count or _fix_count or _dup_count or _rename_count or _rate_fix_count or _vol_fix_count147:
         _parts = []
         if _new_count:
             _parts.append("ساخت جدیدها")
@@ -951,6 +961,8 @@ async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
             _parts.append("اصلاح قیمت‌ها")
         if _rate_fix_count:
             _parts.append("اصلاح سرعت‌ها")
+        if _vol_fix_count147:
+            _parts.append("اصلاح حجم‌ها")
         if _rename_count:
             _parts.append("تبدیل نام‌ها")
         if _dup_count:
@@ -995,6 +1007,14 @@ async def _prodsync_all_admin(update: Update, tg_id: int, sid: int):
         _lines.append(f"\n⚠️ اصلاح سرعت ناموفق بود ({len(_res['rate_errors'])}):")
         for _re146 in _res["rate_errors"]:
             _lines.append(f"• {_re146.get('name')} ({_re146.get('profile')}): {_re146.get('error')}")
+    if _res.get("volume_fixed"):
+        _lines.append(f"\n📦 حجم‌های اصلاح‌شده روی MikroTik ({len(_res['volume_fixed'])}):")
+        for _vf147 in _res["volume_fixed"]:
+            _lines.append(f"• {_vf147['name']} — پروفایل {_vf147.get('profile')} — لیمیت {_vf147.get('limitation')} ← {fmt_bytes(int(_vf147.get('volume_bytes') or 0))}")
+    if _res.get("volume_errors"):
+        _lines.append(f"\n⚠️ اصلاح حجم ناموفق بود ({len(_res['volume_errors'])}):")
+        for _ve147 in _res["volume_errors"]:
+            _lines.append(f"• {_ve147.get('name')} ({_ve147.get('profile')}): {_ve147.get('error')}")
     if _res.get("renamed"):
         _lines.append(f"\n✏️ نام‌های تبدیل‌شده به فارسی ({len(_res['renamed'])}):")
         for _r in _res["renamed"]:
@@ -5383,10 +5403,30 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if kind == "adm_prod_edit":
         clear_state(context)
+        _pid147 = int(state["pid"])
         ok, msg = admin_service.update_product_field(
-            int(state["pid"]), state["field"], text)
+            _pid147, state["field"], text)
+        if ok and state.get("field") == "volume_gb":
+            # حجم محصول منبع حقیقت است: همان لحظه روی MikroTik هم اعمال می‌شود (نسخه 1.3.147)
+            try:
+                _p147 = admin_service.get_product(_pid147)
+                _bound147 = (str(getattr(_p147, "um_profile_name", None) or "").strip()
+                             if _p147 else "")
+                if _p147 and _bound147:
+                    _sids147 = [int(x) for x in (_p147.server_ids or [])] or [
+                        int(s.id) for s in admin_service.list_servers() if s.is_active]
+                    _done147 = False
+                    for _sid147 in _sids147:
+                        await asyncio.to_thread(
+                            um.ensure_profile_volume, _sid147, _bound147,
+                            int(_p147.volume_bytes or 0))
+                        _done147 = True
+                    if _done147:
+                        msg += "\n📦 حجم جدید روی MikroTik هم اعمال شد."
+            except Exception:  # noqa: BLE001 — ویرایش محصول ذخیره شده؛ اصلاح MikroTik در job دوره‌ای هم می‌آید
+                pass
         await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg,
-                                        reply_markup=back_only(f"adm:prod:{int(state['pid'])}"))
+                                        reply_markup=back_only(f"adm:prod:{_pid147}"))
         return True
 
     if kind == "adm_prod_bulk_price":

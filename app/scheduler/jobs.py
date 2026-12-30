@@ -515,12 +515,19 @@ def auto_renew_job():
 
 
 def repair_profile_rates_job():
-    """اصلاح سرعت (7M/7M) لیمیتیشن پروفایل همه محصولات روی MikroTik (نسخه 1.3.146)."""
+    """اصلاح سرعت (7M/7M، نسخه 1.3.146) و حجم (transfer-limit، نسخه 1.3.147) لیمیتیشن پروفایل همه محصولات روی MikroTik.
+
+    حجم هر لیمیتیشن دقیقاً برابر حجم محصولش می‌شود تا مقدار حجم در MikroTik
+    با محصول ربات یکی باشد.
+    """
     try:
         from app.services.admin_service import fix_all_product_profile_rates
         _res146 = fix_all_product_profile_rates()
         if _res146.get("changed"):
-            logger.info("سرعت محصولات اصلاح شد: %s مورد", len(_res146["changed"]))
+            logger.info("سرعت/حجم محصولات اصلاح شد: %s مورد", len(_res146["changed"]))
+        if _res146.get("volume_changed"):
+            logger.info("حجم (transfer-limit) محصولات اصلاح شد: %s مورد",
+                        len(_res146["volume_changed"]))
     except Exception:  # noqa: BLE001 - اجرای دوره‌ای بعدی دوباره امتحان می‌شود
         pass
 
