@@ -135,6 +135,7 @@ async def _show_products(update: Update):
             Product.is_active.is_(True), Product.is_hidden.is_(False)
         ).order_by(Product.sort).all()
         db.expunge_all()
+    products = admin_service.user_visible_products(products)
     if not products:
         await safe_edit(update.callback_query, "⚠️ در حال حاضر بسته‌ای برای فروش فعال نیست.",
                         reply_markup=back_only("main"))
@@ -406,6 +407,7 @@ async def _show_renew_products(update: Update, context, acc_id: int, tg_id: int)
             Product.is_active.is_(True), Product.is_hidden.is_(False)
         ).order_by(Product.sort).all()
         db.expunge_all()
+    products = admin_service.user_visible_products(products)
     context.user_data["mode"] = "renew"
     context.user_data["renew_acc_id"] = acc_id
     rows = [[(f"{p.name} — {rial(p.price)}", f"renewprod:{p.id}")] for p in products]
@@ -489,6 +491,7 @@ async def _show_reserve_products(update: Update, context, acc_id: int, tg_id: in
             Product.is_active.is_(True), Product.is_hidden.is_(False)
         ).order_by(Product.sort).all()
         db.expunge_all()
+    products = admin_service.user_visible_products(products)
     context.user_data["mode"] = "reserve"
     context.user_data["reserve_acc_id"] = acc_id
     context.user_data.pop("renew_acc_id", None)

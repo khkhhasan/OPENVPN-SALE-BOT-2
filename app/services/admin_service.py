@@ -536,6 +536,50 @@ def get_product(product_id: int) -> Optional[Product]:
         return p
 
 
+PRODUCT_MIN_DURATION_DAYS = 30
+PRODUCT_UNLIMITED_DURATION_DAYS = 3650
+
+
+def is_user_visible_product(p) -> bool:
+    """آیا محصول باید در لیست محصولات کاربر نمایش داده شود؟ (نسخه 1.3.140)
+
+    محصول زیر ۳۰ روز، یا با حجم نامحدود (volume_bytes=0)، یا با مدت عملاً
+    نامحدود به کاربر نمایش داده نمی‌شود؛ در پنل مدیریت همچنان هست.
+    """
+    d = int(getattr(p, "duration_days", 0) or 0)
+    v = int(getattr(p, "volume_bytes", 0) or 0)
+    return PRODUCT_MIN_DURATION_DAYS <= d < PRODUCT_UNLIMITED_DURATION_DAYS and v > 0
+
+
+def sort_products_display(products) -> list:
+    """مرتب‌سازی نمایشی محصولات: مدت کم به زیاد، بعد حجم کم به زیاد (نسخه 1.3.140).
+
+    حجم نامحدود داخل یک مدت آخر می‌آید؛ محصول جدید خودکار سر جایش قرار می‌گیرد.
+    """
+    def _key(p):
+        v = int(getattr(p, "volume_bytes", 0) or 0)
+        return (int(getattr(p, "duration_days", 0) or 0),
+                v if v > 0 else 1 << 62,
+                int(getattr(p, "id", 0) or 0))
+
+    return sorted(list(products or []), key=_key)
+
+
+def user_visible_products(products) -> list:
+    """محصولات قابل نمایش به کاربر، مرتب‌شده (نسخه 1.3.140)."""
+    return sort_products_display(
+        [p for p in (products or []) if is_user_visible_product(p)])
+
+
+def is_formula_product(p) -> bool:
+    """آیا محصول فرمولی است (همگام‌شده از MikroTik یا اسم مدت/حجم دارد)؟ (نسخه 1.3.140)"""
+    if getattr(p, "um_profile_name", None):
+        return True
+    return canonical_product_name(
+        getattr(p, "name", ""), getattr(p, "duration_days", None),
+        getattr(p, "volume_bytes", None)) is not None
+
+
 def list_product_accounts(product_id: int, page: int = 1,
                           per_page: int = 10) -> Optional[dict]:
     """اکانت‌های یک محصول برای پنل محصول (مشاهده و حذف مدیر اصلی)؛ صفحه‌بندی‌شده."""
@@ -637,12 +681,42 @@ def um_profile_rates() -> tuple[int, int]:
 
 def set_um_profile_rates(per_gb_toman: Optional[int] = None,
                          monthly_toman: Optional[int] = None) -> tuple[int, int]:
-    """ذخیره نرخ‌های فرمول قیمت پروفایل UM (تومان) و برگرداندن نرخ‌های جاری."""
+    """ذخیره نرخ‌های فرمول قیمت پروفایل UM (تومان) و برگرداندن نرخ‌های جاری.
+
+    با تغییر نرخ، همه محصولات فرمولی خودکار با فرمول جدید قیمت‌گذاری می‌شوند
+    (نسخه 1.3.140).
+    """
     if per_gb_toman is not None:
         set_setting(UM_PRICE_PER_GB_KEY, str(max(0, int(per_gb_toman))))
     if monthly_toman is not None:
         set_setting(UM_PRICE_MONTHLY_KEY, str(max(0, int(monthly_toman))))
+    if per_gb_toman is not None or monthly_toman is not None:
+        reprice_formula_products()
     return um_profile_rates()
+
+
+def reprice_formula_products() -> dict:
+    """به‌روزرسانی قیمت همه محصولات فرمولی با نرخ‌های جاری پنل (نسخه 1.3.140).
+
+    محصول فرمولی = محصول همگام‌شده از پروفایل MikroTik یا با اسم مدت/حجم.
+    محصولات دستی با اسم سفارشی دست نمی‌خورند.
+    برمی‌گرداند: {updated: [{id, name, from_rial, to_toman}], total}
+    """
+    updated = []
+    with SessionLocal() as db:
+        prods = db.scalars(select(Product)).all()
+        for p in prods:
+            if not is_formula_product(p):
+                continue
+            want = int(um_profile_price_toman(
+                int(p.duration_days or 30), int(p.volume_bytes or 0))) * 10
+            if int(p.price or 0) != want:
+                updated.append({"id": p.id, "name": p.name,
+                                "from_rial": int(p.price or 0),
+                                "to_toman": want // 10})
+                p.price = want
+        db.commit()
+    return {"updated": updated, "total": len(updated)}
 
 
 def um_profile_price_toman(duration_days: int, volume_bytes: int,
@@ -918,6 +992,10 @@ def preview_um_profiles(server_id: int) -> list[dict]:
             "duration_days": int(rep["duration_days"]),
             "volume_bytes": int(rep["volume_bytes"]), "gb": rep["gb"],
             "price_toman": price_toman, "exists": bool(keeper),
+            "user_visible": bool(
+                PRODUCT_MIN_DURATION_DAYS <= int(rep["duration_days"])
+                < PRODUCT_UNLIMITED_DURATION_DAYS
+                and int(rep["volume_bytes"]) > 0),
             "rate": rep["rate"],
             "product_id": keeper.id if keeper else None,
             "current_price_rial": cur_rial,
@@ -957,7 +1035,8 @@ def import_um_profiles(server_id: int, names: Optional[list] = None) -> dict:
         if it["exists"]:
             skipped.append(display)
             if it.get("product_id") and (it.get("fix_needed")
-                                         or it.get("rename_needed")):
+                                         or it.get("rename_needed")
+                                         or not it.get("user_visible", True)):
                 _want = int(it["price_toman"]) * 10
                 with SessionLocal() as db:
                     _kp = db.get(Product, int(it["product_id"]))
@@ -970,6 +1049,8 @@ def import_um_profiles(server_id: int, names: Optional[list] = None) -> dict:
                             _kp.price = _want
                             fixed.append({"name": display, "from_rial": _old,
                                           "to_toman": int(it["price_toman"])})
+                        if not it.get("user_visible", True):
+                            _kp.is_hidden = True
                     db.commit()
             for _dup in it.get("duplicate_products") or []:
                 try:
@@ -992,6 +1073,7 @@ def import_um_profiles(server_id: int, names: Optional[list] = None) -> dict:
             "duration_days": int(it["duration_days"]),
             "volume_bytes": int(it["volume_bytes"]),
             "um_profile_name": it["name"], "server_ids": [int(server_id)],
+            "is_hidden": not bool(it.get("user_visible", True)),
             "description": f"همگام‌سازی خودکار از پروفایل MikroTik سرور #{int(server_id)} (نسخه 1.3.138)",
         })
         created.append({"name": p.name, "profile": it["name"],

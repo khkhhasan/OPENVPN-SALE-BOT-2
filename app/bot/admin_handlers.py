@@ -817,7 +817,10 @@ async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
             _dup_count += len(_it["duplicate_products"])
             _dupprod = (" — 🗑 محصول تکراری حذف می‌شود: "
                         + "، ".join(str(_d.get("name") or "") for _d in _it["duplicate_products"]))
-        _lines.append(f"{_st} {_disp}{_prof} — {int(_it['price_toman']):,} تومان{_rate}{_fix}{_merged}{_dupprod}")
+        _hidden_note = ""
+        if not _it.get("user_visible", True):
+            _hidden_note = " — 👁‍🗨 به کاربر نمایش داده نمی‌شود (زیر ۳۰ روز یا نامحدود)"
+        _lines.append(f"{_st} {_disp}{_prof} — {int(_it['price_toman']):,} تومان{_rate}{_fix}{_merged}{_dupprod}{_hidden_note}")
     _txt = "\n".join(_lines)
     if len(_txt) > 3400:
         _txt = _txt[:3400] + "\n… (ادامه در دکمه‌های زیر نیست؛ همه موارد در ایجاد لحاظ می‌شوند)"
@@ -885,7 +888,7 @@ async def _prodsync_all_admin(update: Update, tg_id: int, sid: int):
 async def _show_products_admin(update: Update, tg_id: int):
     if await _deny(update, tg_id, "products"):
         return
-    products = admin_service.list_products()
+    products = admin_service.sort_products_display(admin_service.list_products())
     items = []
     for p in products:
         _lname = (admin_service.canonical_product_name(
@@ -1628,7 +1631,8 @@ async def _newuser_product_picker_admin(update: Update, tg_id: int):
         await safe_edit(q, "⛔ ساخت کاربر جدید فقط برای مدیر اصلی است.",
                         reply_markup=back_only("adm:userssplit"))
         return
-    _products = admin_service.list_products(include_inactive=False)
+    _products = admin_service.sort_products_display(
+        admin_service.list_products(include_inactive=False))
     if not _products:
         await safe_edit(q, "⚠️ محصول فعالی برای انتخاب وجود ندارد؛ اول از بخش محصولات بسازید.",
                         reply_markup=back_only("adm:userssplit"))
@@ -1871,7 +1875,7 @@ async def _acc_reserve_picker_admin(update: Update, tg_id: int, acc_id: int):
                 + "\n\nهر اکانت فقط یک بسته رزرو هم‌زمان دارد؛ پس از فعال‌شدن آن می‌توانید رزرو جدید بسازید.")
         await safe_edit(q, _txt, reply_markup=back_only(_back_acc))
         return
-    _products = admin_service.list_products()
+    _products = admin_service.sort_products_display(admin_service.list_products())
     if not _products:
         await safe_edit(q, "⚠️ محصول فعالی برای رزرو وجود ندارد.",
                         reply_markup=back_only(_back_acc))
@@ -4878,10 +4882,13 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _per137, _mon137 = admin_service.set_um_profile_rates(
             per_gb_toman=_v137 if _is_gb137 else None,
             monthly_toman=None if _is_gb137 else _v137)
+        _formula_n140 = sum(
+            1 for _p140 in admin_service.list_products()
+            if admin_service.is_formula_product(_p140))
         await update.message.reply_text(
             f"✅ نرخ ذخیره شد.\n💰 قیمت هر گیگ: {int(_per137):,} تومان\n"
             f"🗓 هزینه ماهانه سرور: {int(_mon137):,} تومان\n"
-            "از این به بعد پیش‌نمایش و ساخت/اصلاح محصولات با همین نرخ‌ها انجام می‌شود.",
+            f"🔄 همه محصولات فرمولی ({_formula_n140} محصول) با نرخ جدید به‌روز شدند.",
             reply_markup=back_only("adm:prodsync"))
         return True
 

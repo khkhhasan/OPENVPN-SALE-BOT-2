@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.139")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.140")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.139" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.140" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.139" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.140" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -6742,7 +6742,7 @@ _txt125p = str(_q125p.edit_message_text.call_args.args[0])
 check("ویرایش سرور: مقدار فعلی هاست نشان داده می‌شود و رمز عبور ماسک می‌ماند",
       "127.0.0.1" in _txt125s and "•••" in _txt125p and "mkpass" not in _txt125p)
 _p125 = admin_service.create_product({"name": "Cur125Prod", "price": 123000,
-                                      "duration_days": 45})
+                                      "duration_days": 45, "volume_bytes": 1024**3})
 _upd125pr, _q125pr = _fake_cb(f"adm:prodedit:{_p125.id}:price", tg=111)
 _asyncio.run(_adm_h.handle_callback(
     _upd125pr, _NS(user_data={}, bot=_AMock()), f"adm:prodedit:{_p125.id}:price", 111))
@@ -7973,5 +7973,82 @@ check("صفحه محصولات: دکمه یکدست‌سازی نام‌ها ه�
       and "یکدست شد" in _txt139n
       and "adm:products" in _markup_cbs(
           _q139n.edit_message_text.call_args.kwargs["reply_markup"]))
+
+print("== حذف زیر ۳۰ روز/نامحدود از محصولات کاربر، مرتب‌سازی خودکار و آپدیت قیمت با نرخ (نسخه 1.3.140) ==")
+_v140_short = admin_service.create_product({
+    "name": "Vis140Short", "price": 1000, "duration_days": 7,
+    "volume_bytes": 5 * 1024**3})
+_v140_unlimv = admin_service.create_product({
+    "name": "Vis140UnlimVol", "price": 1000, "duration_days": 30,
+    "volume_bytes": 0})
+_v140_unlimt = admin_service.create_product({
+    "name": "Vis140UnlimTime", "price": 1000, "duration_days": 3650,
+    "volume_bytes": 10 * 1024**3})
+_v140_a = admin_service.create_product({
+    "name": "Vis140A30", "price": 1000, "duration_days": 30,
+    "volume_bytes": 30 * 1024**3})
+_v140_b = admin_service.create_product({
+    "name": "Vis140B10", "price": 1000, "duration_days": 30,
+    "volume_bytes": 10 * 1024**3})
+_v140_c = admin_service.create_product({
+    "name": "Vis140C60", "price": 1000, "duration_days": 60,
+    "volume_bytes": 20 * 1024**3})
+_vis140 = admin_service.user_visible_products(
+    [_v140_a, _v140_short, _v140_c, _v140_unlimv, _v140_b, _v140_unlimt])
+_btns140 = [b.callback_data for row in
+            _product_list131([_v140_a, _v140_short, _v140_b, _v140_unlimv]).inline_keyboard
+            for b in row if b.callback_data and b.callback_data.startswith("buy:")]
+check("نمایش کاربر: زیر ۳۰ روز و نامحدود (حجم/زمان) حذف و بقیه بر اساس مدت و حجم مرتب‌اند",
+      [p.id for p in _vis140] == [_v140_b.id, _v140_a.id, _v140_c.id]
+      and not admin_service.is_user_visible_product(_v140_short)
+      and not admin_service.is_user_visible_product(_v140_unlimv)
+      and not admin_service.is_user_visible_product(_v140_unlimt)
+      and _btns140 == [f"buy:{_v140_b.id}", f"buy:{_v140_a.id}"])
+_f140 = admin_service.create_product({
+    "name": "Formula140Prod", "price": 111000, "duration_days": 30,
+    "volume_bytes": 10 * 1024**3, "um_profile_name": "30d-10g140",
+    "server_ids": [server_id]})
+_m140 = admin_service.create_product({
+    "name": "Manual140Prod", "price": 222000, "duration_days": 30,
+    "volume_bytes": 10 * 1024**3})
+admin_service.set_um_profile_rates(per_gb_toman=6000)
+_f140_after6 = admin_service.get_product(_f140.id)
+admin_service.set_um_profile_rates(per_gb_toman=5000)
+check("تغییر نرخ هر گیگ: همه محصولات فرمولی خودکار با فرمول جدید آپدیت می‌شوند و دستی دست نمی‌خورد",
+      _f140_after6.price == 900000
+      and admin_service.get_product(_m140.id).price == 222000
+      and admin_service.get_product(_f140.id).price == 800000)
+_fake_prof140 = [
+    {"name": "3d-2g", "validity": "3d", "validity_seconds": 3 * 86400,
+     "starts_when": "first auth", "transfer_limit": 2 * 1024**3,
+     "limitations": [{"name": "3d-2g", "transfer_limit": 2 * 1024**3,
+                      "rate_rx": "", "rate_tx": ""}]},
+    {"name": "unlimited", "validity": "30d", "validity_seconds": 30 * 86400,
+     "starts_when": "first auth", "transfer_limit": 0,
+     "limitations": [{"name": "unlimited", "transfer_limit": 0,
+                      "rate_rx": "", "rate_tx": ""}]},
+]
+_orig_prof140 = _adm_h.um.list_um_profiles_detailed
+_adm_h.um.list_um_profiles_detailed = lambda sid: list(_fake_prof140)  # type: ignore
+try:
+    _prev140 = {i["name"]: i for i in admin_service.preview_um_profiles(server_id)}
+    _res140s = admin_service.import_um_profiles(server_id)
+finally:
+    _adm_h.um.list_um_profiles_detailed = _orig_prof140  # type: ignore
+_prods140 = {p.um_profile_name: p for p in admin_service.list_products()}
+check("همگام‌سازی: محصول جدید زیر ۳۰ روز/نامحدود ساخته می‌شود اما مخفی از کاربر است",
+      _prev140["3d-2g"]["user_visible"] is False
+      and _prev140["unlimited"]["user_visible"] is False
+      and _prods140["3d-2g"].is_hidden is True
+      and _prods140["unlimited"].is_hidden is True
+      and _prods140["3d-2g"].name == "3 روز - 2 گیگ")
+_ctx140r = _NS(user_data={}, bot=_AMock())
+_upd140r, _q140r = _fake_cb("adm:syncrategb", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd140r, _ctx140r, "adm:syncrategb", 111))
+_msg140r = _NS(effective_user=_NS(id=111), message=_NS(text="5000", reply_text=_AMock()))
+_asyncio.run(_adm_h.handle_text(_msg140r, _ctx140r, _ctx140r.user_data["state"], "5000"))
+check("تغییر نرخ از پنل: پیام تأیید می‌گوید محصولات فرمولی با نرخ جدید به‌روز شدند",
+      any("به‌روز شدند" in str(c.args[0])
+          for c in _msg140r.message.reply_text.call_args_list))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

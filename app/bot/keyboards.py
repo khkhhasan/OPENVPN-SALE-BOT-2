@@ -101,11 +101,15 @@ def main_menu(is_admin: bool = False, is_seller: bool = False) -> InlineKeyboard
 def product_list(products: list, back: str = "main") -> InlineKeyboardMarkup:
     from app.bot.common import toman
     try:
-        from app.services.admin_service import canonical_product_name as _canon139
+        from app.services.admin_service import (
+            canonical_product_name as _canon139,
+            user_visible_products as _vis140,
+        )
     except Exception:  # noqa: BLE001
         _canon139 = lambda *a, **k: None  # type: ignore
+        _vis140 = lambda ps: list(ps or [])  # type: ignore
     rows = []
-    for p in products:
+    for p in _vis140(products):
         _nm = _canon139(p.name, p.duration_days, p.volume_bytes) or p.name
         _lbl = (f"{_nm} — {toman(p.price)}"
                 + ("" if ("روز" in str(_nm) or "ساعت" in str(_nm))
