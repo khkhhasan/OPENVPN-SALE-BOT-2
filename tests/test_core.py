@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.142")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.143")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.142" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.143" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.142" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.143" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -631,7 +631,7 @@ check("با پروفایل متصل هم shared-users روی یوزر UM ست م
        if pth == "/user-manager/user/add"] == [3]
       and _bound_state["users"] and _bound_state["users"][0]["shared-users"] == 3)
 
-# پروفایل ناموجود روی سرور → خطای واضح قبل از ساخت کاربر
+# پروفایل ناموجود روی سرور → خودکار ساخته می‌شود (نسخه 1.3.143)
 _bound_state["profiles"] = ["OTHER"]
 _bound_state["calls"] = []
 _o_missing = orders.create_order(_u4_id, _bound_prod.id, "wallet", server_id=server_id,
@@ -641,8 +641,19 @@ try:
     provisioning.provision_order(_o_missing.id)
 except Exception as e:  # noqa: BLE001
     _missing_msg = str(e)
-check("پروفایل ناموجود روی سرور خطای واضح می‌دهد و کاربری ساخته نمی‌شود",
-      "یافت نشد" in _missing_msg and "/user-manager/user/add" not in [p for p, _ in _bound_state["calls"]])
+_missing_paths = [p for p, _ in _bound_state["calls"]]
+check("پروفایل ناموجود روی سرور خودکار (پروفایل+لیمیت+لینک) ساخته می‌شود و کاربر ساخته می‌شود",
+      not _missing_msg
+      and "/user-manager/profile/add" in _missing_paths
+      and "/user-manager/limitation/add" in _missing_paths
+      and "/user-manager/profile-limitation/add" in _missing_paths
+      and "/user-manager/user/add" in _missing_paths
+      and any(kw.get("name") == "VIP30" and kw.get("validity") == "30d"
+              for pth, kw in _bound_state["calls"]
+              if pth == "/user-manager/profile/add")
+      and any(kw.get("name") == "VIP30"
+              for pth, kw in _bound_state["calls"]
+              if pth == "/user-manager/limitation/add"))
 
 # تمدید با پروفایل متصل: حذف انتساب قبلی و فعال‌سازی دوباره همان پروفایل
 _bound_state["profiles"] = ["VIP30"]
@@ -1422,7 +1433,7 @@ _upd, _q = _fake_cb("adm:prodnewprofauto", tg=111)
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx_p3, "adm:prodnewprofauto", 111))
 _prod_auto = _prod_by_name("30 روز - 9 گیگ")
 check("ساخت خودکار ربات محصول بدون پروفایل اختصاصی می‌سازد",
-      _prod_auto is not None and _prod_auto.um_profile_name is None)
+      _prod_auto is not None and _prod_auto.um_profile_name == "30d-9g")
 _adm_h.um.list_um_profiles = _orig_list_profiles  # type: ignore
 for _pn in ("10 روز - 5 گیگ", "20 روز - 7 گیگ", "30 روز - 9 گیگ"):
     _pp = _prod_by_name(_pn)
@@ -8198,5 +8209,57 @@ check("محصول ۱۲۰ روزه ۳۰ گیگ: اسم خودکار «120 روز 
       and _p142.price == 2700000
       and "120 روز - 30 گیگ" in str(_q142.edit_message_text.call_args.args[0])
       and "270,000 تومان" in str(_q142.edit_message_text.call_args.args[0]))
+
+print("== ساخت خودکار پروفایل/لیمیت/لینک وقتی پروفایل روی MikroTik نیست (نسخه 1.3.143) ==")
+check("نام توکنی پروفایل خودکار: 120 روز/30 گیگ ← 120d-30g و نامحدود ← unlimited",
+      admin_service.um_profile_token_name(120, 30 * 1024**3) == "120d-30g"
+      and admin_service.um_profile_token_name(30, 0) == "30d-unlimited")
+_ens143 = []
+
+
+def _fake_ensure143(server_id, profile_name, volume_bytes, validity="30d"):
+    _ens143.append({"server_id": server_id, "name": profile_name,
+                    "volume": volume_bytes, "validity": validity})
+    return profile_name
+
+
+_orig_ex143 = _adm_h.um.ensure_profile_exact
+_orig_lp143b = _adm_h.um.list_um_profiles
+_adm_h.um.ensure_profile_exact = _fake_ensure143  # type: ignore
+_adm_h.um.list_um_profiles = lambda _sid: []  # type: ignore
+try:
+    _miss143 = admin_service.create_product({
+        "name": "MissProf143Prod", "price": 1000, "duration_days": 30,
+        "volume_bytes": 10 * 1024**3, "um_profile_name": "MissProf143",
+        "server_ids": [server_id]})
+    _got143 = provisioning._ensure_bound_profile(server_id, _miss143)  # noqa: SLF001
+    _ctx143 = _NS(user_data={}, bot=_AMock())
+    _fill_prod_new(_ctx143, 120, 30)
+    _upd143, _q143 = _fake_cb("adm:prodnewprofauto", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd143, _ctx143, "adm:prodnewprofauto", 111))
+    _ctx143m = _NS(user_data={}, bot=_AMock())
+    _fill_prod_new(_ctx143m, 10, 5)
+    _upd143m, _q143m = _fake_cb("adm:prodnewprofmanual", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd143m, _ctx143m, "adm:prodnewprofmanual", 111))
+    _send_adm_text(_ctx143m, "ManualMiss143")
+finally:
+    _adm_h.um.ensure_profile_exact = _orig_ex143  # type: ignore
+    _adm_h.um.list_um_profiles = _orig_lp143b  # type: ignore
+_p143auto = _prod_by_name("120 روز - 30 گیگ")
+_p143man = _prod_by_name("10 روز - 5 گیگ")
+check("پروفایل وصل‌شده غایب موقع ساخت/تمدید اکانت خودکار با حجم/مدت محصول ساخته می‌شود",
+      _got143 == "MissProf143"
+      and _ens143[0]["name"] == "MissProf143"
+      and _ens143[0]["volume"] == 10 * 1024**3
+      and _ens143[0]["validity"] == "30d")
+check("ساخت محصول با «ساخت خودکار» و پروفایل دستی غایب: پروفایل+لیمیت+لینک خودکار ساخته می‌شود",
+      _p143auto is not None and _p143auto.um_profile_name == "120d-30g"
+      and any(c["name"] == "120d-30g" and c["volume"] == 30 * 1024**3
+              and c["validity"] == "120d" for c in _ens143)
+      and _p143man is not None and _p143man.um_profile_name == "ManualMiss143"
+      and any(c["name"] == "ManualMiss143" and c["volume"] == 5 * 1024**3
+              and c["validity"] == "10d" for c in _ens143))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

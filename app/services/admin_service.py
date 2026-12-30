@@ -897,6 +897,18 @@ def normalize_product_names() -> dict:
     return {"renamed": renamed, "total": len(renamed)}
 
 
+def um_profile_token_name(duration_days: int, volume_bytes: int) -> str:
+    """نام توکنی پروفایل UM از روی مدت/حجم برای ساخت خودکار (نسخه 1.3.143).
+
+    مثال: ۱۲۰ روز و ۳۰ گیگ ← «120d-30g»؛ حجم نامحدود ← «120d-unlimited».
+    """
+    d = max(1, int(duration_days or 30))
+    v = int(volume_bytes or 0)
+    if not v:
+        return f"{d}d-unlimited"
+    return f"{d}d-{int(v / 1024**3 + 0.5)}g"
+
+
 def preview_um_profiles(server_id: int) -> list[dict]:
     """پیش‌نمایش همگام‌سازی پروفایل‌های UM یک سرور به محصول (نسخه 1.3.138).
 

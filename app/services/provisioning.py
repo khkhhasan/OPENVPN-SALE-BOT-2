@@ -153,13 +153,20 @@ def _bound_profile(product: Product) -> Optional[str]:
     return name or None
 
 
-def _assert_bound_profile_exists(server_id: int, profile_name: str) -> None:
-    """بررسی وجود پروفایل متصل روی سرور؛ نبودنش خطای واضح می‌دهد (قبل از ساخت کاربر)."""
+def _ensure_bound_profile(server_id: int, product: Product) -> str:
+    """اطمینان از وجود پروفایل متصل محصول روی سرور؛ در صورت نبودن خودکار ساخته می‌شود (نسخه 1.3.143).
+
+    پروفایل + لیمیتیشن هم‌نام (با حجم محصول) + لینک پروفایل‌لیمیت روی همان
+    سرور ساخته می‌شوند تا ساخت/تمدید اکانت به‌خاطر نبودن پروفایل گیر نکند.
+    نام پروفایل (دقیقاً نام متصل محصول) برمی‌گردد.
+    """
+    bound = _bound_profile(product)
     profiles = um.list_um_profiles(server_id)
-    if profiles and profile_name not in profiles:
-        raise MikroTikClientError(
-            f"پروفایل «{profile_name}» روی این سرور یافت نشد. "
-            "از پنل مدیریت ← محصولات ← پروفایل MikroTik را اصلاح کنید.")
+    if profiles and bound in profiles:
+        return bound
+    return um.ensure_profile_exact(
+        server_id, bound, int(product.volume_bytes or 0),
+        f"{int(product.duration_days or 30)}d")
 
 
 def _result(acc: UserAccount, server: MikroTikServer, password: str,
@@ -255,7 +262,7 @@ def provision_order(order_id: int) -> dict:
             if bound:
                 # محصول به پروفایل مشخص MikroTik وصل است: همان پروفایل فعال می‌شود
                 # و shared-users هم صریحاً ۳ ست می‌شود تا یوزر سه‌کاربره شود.
-                _assert_bound_profile_exists(server.id, bound)
+                bound = _ensure_bound_profile(server.id, product)
                 um.create_user(server.id, username, password, bound,
                                _BOT_CREATED_SHARED_USERS)
             else:
@@ -341,7 +348,7 @@ def _renew_account_db(db, order: Order, acc: UserAccount, product: Product) -> d
         if bound:
             # تمدید با پروفایل متصل: انتساب قبلی حذف و همان پروفایل دوباره فعال می‌شود
             # (validity پروفایل از همین لحظه شروع می‌شود)؛ پس انقضای دیتابیس هم از امروز است.
-            _assert_bound_profile_exists(server.id, bound)
+            bound = _ensure_bound_profile(server.id, product)
             um.renew_user(server.id, acc.username, bound, _shared, password=_pw)
         else:
             profile = um.ensure_profile_and_limitation(
@@ -485,7 +492,7 @@ def activate_reserve_package(account_id: int, actor_type: str = "system",
     bound = _bound_profile(product) if product else None
     try:
         if bound:
-            _assert_bound_profile_exists(_sid, bound)
+            bound = _ensure_bound_profile(_sid, product)
             um.renew_user(_sid, _uname, bound, _BOT_CREATED_SHARED_USERS, password=_pw)
         else:
             profile = um.ensure_profile_and_limitation(_sid, _pname, _volume, f"{_duration}d")
@@ -1077,7 +1084,7 @@ def create_account_for_admin(product_id: int, server_id: int,
         bound = _bound_profile(product)
         try:
             if bound:
-                _assert_bound_profile_exists(server.id, bound)
+                bound = _ensure_bound_profile(server.id, product)
                 um.create_user(server.id, username, password, bound,
                                _BOT_CREATED_SHARED_USERS)
             else:

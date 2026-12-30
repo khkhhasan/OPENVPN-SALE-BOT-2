@@ -140,6 +140,44 @@ def ensure_profile_and_limitation(
     return profile_name
 
 
+def ensure_profile_exact(server_id: int, profile_name: str, volume_bytes: int,
+                         validity: str = "30d") -> str:
+    """ساخت (در صورت نبودن) پروفایل UM با نام دقیق + لیمیت هم‌نام + لینک (نسخه 1.3.143).
+
+    برخلاف ensure_profile_and_limitation، پیشوند vpn- اضافه نمی‌شود؛ نام
+    پروفایل دقیقاً همان نامی است که محصول به آن وصل است (مثل 120d-30g).
+    لیمیتیشن هم‌نام پروفایل با transfer-limit = حجم محصول ساخته و برای همه
+    ساعت (0s تا 23h59m59s) لینک می‌شود. نام پروفایل برمی‌گردد.
+    """
+    _name = str(profile_name or "").strip()
+    if not _name:
+        raise MikroTikClientError("نام پروفایل User Manager خالی است")
+    try:
+        with get_api(server_id) as api:
+            if not _rows_where(api, "/user-manager/profile/print", "name", _name):
+                _exec(api, "/user-manager/profile/add",
+                      **{"name": _name, "validity": validity})
+            if not _rows_where(api, "/user-manager/limitation/print", "name", _name):
+                _exec(api, "/user-manager/limitation/add", **{
+                    "name": _name,
+                    "transfer-limit": int(volume_bytes or 0),
+                })
+            if not _rows_where(api, "/user-manager/profile-limitation/print",
+                               "profile", _name):
+                _exec(api, "/user-manager/profile-limitation/add", **{
+                    "profile": _name,
+                    "limitation": _name,
+                    "from-time": "0s",
+                    "till-time": "23h59m59s",
+                })
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(
+            f"ساخت خودکار پروفایل/لیمیت روی MikroTik ناموفق بود: {e}") from e
+    return _name
+
+
 def list_um_profiles(server_id: int) -> list[str]:
     """نام همه پروفایل‌های User Manager روی سرور (برای اتصال محصول به پروفایل)."""
     names: list[str] = []

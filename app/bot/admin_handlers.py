@@ -606,7 +606,7 @@ PROD_NEW_STEPS = [
     ("um_profile_name",
      "🔗 پروفایل User Manager روی MikroTik را از لیست انتخاب کنید:\n"
      "اگر پروفایل در لیست نبود «✍️ ورود دستی نام پروفایل» را بزنید و نام دقیق را ارسال کنید. "
-     "برای ساخت خودکار توسط ربات «🧹 ساخت خودکار ربات» را بزنید."),
+     "با «🧹 ساخت خودکار ربات» پروفایل و لیمیتیشن آن (مثل 120d-30g) خودکار روی سرور ساخته می‌شود."),
 ]
 
 
@@ -646,14 +646,47 @@ def _create_product_from_new_buf(buf: dict, profile_name):
     _prof = (profile_name or "").strip()
     _duration = _num(buf["duration_days"], "مدت")
     _vol_bytes = int(_float(buf["volume_gb"], "حجم") * 1024**3)
+    if _prof in ("-", ""):
+        # ساخت خودکار ربات: نام توکنی از روی مدت/حجم (مثل 120d-30g)؛ پروفایل و
+        # لیمیتیشنش بعد از ساخت محصول روی سرور ساخته می‌شوند (نسخه 1.3.143).
+        _prof = admin_service.um_profile_token_name(_duration, _vol_bytes)
     data = {
         "name": admin_service.um_profile_display_name(_duration, _vol_bytes),
         "price": admin_service.um_profile_price_toman(_duration, _vol_bytes) * 10,
         "duration_days": _duration,
         "volume_bytes": _vol_bytes,
-        "um_profile_name": None if _prof in ("-", "") else _prof,
+        "um_profile_name": _prof,
     }
     return admin_service.create_product(data)
+
+
+async def _ensure_created_product_profile(p, buf: dict) -> bool:
+    """ساخت خودکار پروفایل/لیمیتیشن محصول تازه‌ساخته روی MikroTik (نسخه 1.3.143).
+
+    اگر پروفایل روی سرور هدف (سرور انتخاب‌شده در فلو یا اولین سرور فعال)
+    نبود، با حجم/مدت محصول ساخته می‌شود. بهترین تلاش: خطای اتصال ساخت
+    محصول را خراب نمی‌کند (موقع اولین فروش هم خودکار ساخته می‌شود).
+    True یعنی پروفایل روی سرور هست/ساخته شد.
+    """
+    _prof = (getattr(p, "um_profile_name", None) or "").strip()
+    if not _prof:
+        return True
+    _sid = int((buf or {}).get("_profile_server_id") or 0)
+    if not _sid:
+        _act = [sv for sv in admin_service.list_servers() if sv.is_active]
+        if not _act:
+            return False
+        _sid = int(_act[0].id)
+    try:
+        _names = await asyncio.to_thread(um.list_um_profiles, _sid)
+        if _prof in _names:
+            return True
+        await asyncio.to_thread(
+            um.ensure_profile_exact, _sid, _prof,
+            int(p.volume_bytes or 0), f"{int(p.duration_days or 30)}d")
+        return True
+    except Exception:  # noqa: BLE001 — ساخت محصول نباید به‌خاطر سرور خراب شود
+        return False
 
 
 def _product_new_success_text(p) -> str:
@@ -676,8 +709,11 @@ async def _finish_product_new_callback(q, context, buf: dict, profile_name):
     except ValueError as e:
         await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("adm:products"))
         return
-    await safe_edit(q, _product_new_success_text(p),
-                    reply_markup=back_only(f"adm:prod:{p.id}"))
+    _built143 = await _ensure_created_product_profile(p, buf)
+    _txt143 = _product_new_success_text(p)
+    if p.um_profile_name and not _built143:
+        _txt143 += "\n⚠️ ساخت پروفایل روی MikroTik انجام نشد؛ هنگام اولین فروش خودکار ساخته می‌شود."
+    await safe_edit(q, _txt143, reply_markup=back_only(f"adm:prod:{p.id}"))
 
 
 async def _confirm_delete_order(update: Update, tg_id: int, oid: int,
@@ -5301,13 +5337,18 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if kind == "adm_prod_new_profile":
         clear_state(context)
+        _buf143 = dict(state.get("buf") or {})
         try:
-            p = _create_product_from_new_buf(dict(state.get("buf") or {}), text.strip())
+            p = _create_product_from_new_buf(_buf143, text.strip())
         except ValueError as e:
             await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("adm:products"))
             return True
+        _built143 = await _ensure_created_product_profile(p, _buf143)
+        _txt143 = _product_new_success_text(p)
+        if p.um_profile_name and not _built143:
+            _txt143 += "\n⚠️ ساخت پروفایل روی MikroTik انجام نشد؛ هنگام اولین فروش خودکار ساخته می‌شود."
         await update.message.reply_text(
-            _product_new_success_text(p),
+            _txt143,
             reply_markup=back_only(f"adm:prod:{p.id}"))
         return True
 
@@ -5320,8 +5361,12 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         except ValueError as e:
             await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("adm:products"))
             return True
+        _built143 = await _ensure_created_product_profile(p, buf)
+        _txt143 = _product_new_success_text(p)
+        if p.um_profile_name and not _built143:
+            _txt143 += "\n⚠️ ساخت پروفایل روی MikroTik انجام نشد؛ هنگام اولین فروش خودکار ساخته می‌شود."
         await update.message.reply_text(
-            _product_new_success_text(p),
+            _txt143,
             reply_markup=back_only(f"adm:prod:{p.id}"))
         return True
 
