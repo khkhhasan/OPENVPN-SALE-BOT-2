@@ -1117,6 +1117,61 @@ def create_account_for_admin(product_id: int, server_id: int,
         return _res
 
 
+def create_ppp_secret_for_admin(server_id: int, name: str, password: str,
+                                service: str = "any", profile: str = "default",
+                                template_name: Optional[str] = None,
+                                actor_id: Optional[int] = None) -> dict:
+    """ساخت مستقیم PPP Secret روی MikroTik توسط مدیر اصلی (نسخه 1.3.141).
+
+    اگر template_name داده شود (مثلاً hasan)، سرویس/پروفایل و آدرس‌های سکرت
+    قالب از همان سکرت موجود روی سرور کپی می‌شود؛ فقط نام/رمز جدید است.
+    رمز «-» یا خالی یعنی رمز = نام کاربری (الگوی hasan/hasan در PPP Secrets).
+    برمی‌گرداند: {name, password, service, profile, server_id, server_name, template}
+    """
+    _name = str(name or "").strip()
+    if not _name or any(ch.isspace() for ch in _name):
+        raise ValueError("نام کاربری سکرت PPP باید بدون فاصله و غیرخالی باشد")
+    _pw = str(password or "").strip()
+    if _pw in ("", "-"):
+        _pw = _name
+    with SessionLocal() as db:
+        server = db.get(MikroTikServer, int(server_id))
+        if not server or not server.is_active:
+            raise ValueError("سرور یافت نشد یا غیرفعال است")
+        _sid, _sname = server.id, server.name
+    _svc = str(service or "any")
+    _prof = str(profile or "default")
+    _tpl: dict = {}
+    if template_name:
+        _tpl = um.get_ppp_secret(_sid, str(template_name)) or {}
+        if _tpl:
+            _svc = _tpl.get("service") or _svc
+            _prof = _tpl.get("profile") or _prof
+    try:
+        um.create_ppp_secret(
+            _sid, _name, _pw, _svc, _prof,
+            caller_id=_tpl.get("caller_id", ""),
+            local_address=_tpl.get("local_address", ""),
+            remote_address=_tpl.get("remote_address", ""),
+            comment=_tpl.get("comment", ""),
+        )
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(f"ساخت سکرت PPP ناموفق بود: {e}") from e
+    with SessionLocal() as db:
+        db.add(AuditLog(
+            actor_type="admin", actor_id=actor_id,
+            action="ppp_secret_created_admin", entity="ppp_secret",
+            entity_id=None,
+            detail={"name": _name, "server_id": _sid, "service": _svc,
+                    "profile": _prof, "template": template_name},
+        ))
+        db.commit()
+    return {"name": _name, "password": _pw, "service": _svc, "profile": _prof,
+            "server_id": _sid, "server_name": _sname, "template": template_name}
+
+
 def add_extra_account(parent_id: int, user_id: int) -> dict:
     """افزودن اکانت اضافی برای همان محصول (تا سقف allowed_accounts)."""
     with SessionLocal() as db:

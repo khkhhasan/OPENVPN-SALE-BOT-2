@@ -28,7 +28,7 @@ from app.services.provisioning import (
     resume_account,
     review_identity_request, set_account_concurrent,
     fetch_account_password_for_admin, suspend_account, attach_reserve_for_admin,
-    create_account_for_admin,
+    create_account_for_admin, create_ppp_secret_for_admin,
 )
 from app.mikrotik import client as mt_client
 from app.mikrotik import user_manager as um
@@ -104,6 +104,7 @@ _SETTINGS_SEARCH_INDEX = [
      "adm:servers", "servers"),
     ("👥 کاربران", "کاربر مشتری جستجوی کاربر کیف پول", "adm:userssplit", "users"),
     ("➕ ساخت کاربر جدید", "کاربر جدید ساخت کاربر انتخاب محصول اکانت جدید ایجاد کاربر", "adm:newuser", "users"),
+    ("🔐 افزودن سکرت PPP", "سکرت پی پی پی ppp secret ساخت سکرت hasan", "adm:pppsecret", "users"),
     ("📋 همه کاربران یکجا", "همه کاربران یکجا وضعیت فعال مسدود اکانت فعال فهرست کاربران",
      "adm:allusers", "users"),
     ("🧾 سفارش‌ها", "سفارش خرید پرداخت", "adm:orders", "orders"),
@@ -888,7 +889,7 @@ async def _prodsync_all_admin(update: Update, tg_id: int, sid: int):
 async def _show_products_admin(update: Update, tg_id: int):
     if await _deny(update, tg_id, "products"):
         return
-    products = admin_service.sort_products_display(admin_service.list_products())
+    products = admin_service.admin_visible_products(admin_service.list_products())
     items = []
     for p in products:
         _lname = (admin_service.canonical_product_name(
@@ -1631,7 +1632,7 @@ async def _newuser_product_picker_admin(update: Update, tg_id: int):
         await safe_edit(q, "⛔ ساخت کاربر جدید فقط برای مدیر اصلی است.",
                         reply_markup=back_only("adm:userssplit"))
         return
-    _products = admin_service.sort_products_display(
+    _products = admin_service.admin_visible_products(
         admin_service.list_products(include_inactive=False))
     if not _products:
         await safe_edit(q, "⚠️ محصول فعالی برای انتخاب وجود ندارد؛ اول از بخش محصولات بسازید.",
@@ -1701,6 +1702,169 @@ async def _newuser_owner_prompt_admin(update: Update, context, tg_id: int, sid: 
         reply_markup=back_only("adm:userssplit"))
 
 
+async def _pppsecret_start_admin(update: Update, tg_id: int):
+    """شروع ساخت PPP Secret توسط مدیر اصلی: انتخاب سرور (نسخه 1.3.141)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ساخت سکرت PPP فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    _servers = [sv for sv in admin_service.list_servers() if sv.is_active]
+    if not _servers:
+        await safe_edit(q, "⚠️ سرور فعالی وجود ندارد؛ اول از بخش سرورها اضافه کنید.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    _items = [(f"🖥 {sv.name} ({sv.host})", f"adm:pppsecsrv:{sv.id}") for sv in _servers]
+    await safe_edit(
+        q,
+        "🔐 افزودن سکرت PPP روی MikroTik (مثل WinBox ▸ PPP ▸ Secrets)\n\n"
+        "سرور را انتخاب کنید؛ می‌توانید یک سکرت موجود (مثل hasan) را قالب بگیرید "
+        "تا سرویس/پروفایلش کپی شود، یا دستی کامل بسازید:",
+        reply_markup=list_keyboard(_items, "adm:userssplit"))
+
+
+async def _pppsecret_server_admin(update: Update, context, tg_id: int, sid: int):
+    """انتخاب قالب سکرت PPP (سکرت موجود سرور یا ساخت دستی؛ نسخه 1.3.141)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ساخت سکرت PPP فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    try:
+        _secrets = await asyncio.to_thread(um.list_ppp_secrets, int(sid))
+    except MikroTikClientError as e:
+        await safe_edit(q, f"⚠️ خواندن سکرت‌های PPP از سرور ناموفق بود:\n{e}",
+                        reply_markup=back_only("adm:pppsecret"))
+        return
+    _srv = admin_service.get_server(int(sid))
+    _srv_name = _srv.name if _srv else f"#{sid}"
+    set_state(context, "adm_ppp_secret",
+              buf={"server_id": int(sid),
+                   "templates": [s["name"] for s in _secrets]})
+    _items = [("✍️ بدون قالب — ساخت دستی کامل", f"adm:pppmanual:{int(sid)}")]
+    for _i, _s in enumerate(_secrets):
+        _items.append((f"📋 {_s['name']} — سرویس {_s['service']} — پروفایل {_s['profile']}",
+                       f"adm:pppstpl:{_i}"))
+    await safe_edit(
+        q,
+        f"🔐 سکرت PPP — سرور «{_html.escape(str(_srv_name))}»\n\n"
+        "قالب را انتخاب کنید؛ تنظیمات سکرت انتخاب‌شده (سرویس/پروفایل) برای سکرت "
+        "جدید کپی می‌شود. یا «بدون قالب» را بزنید و همه‌چیز را دستی وارد کنید:",
+        reply_markup=list_keyboard(_items, "adm:pppsecret"))
+
+
+async def _pppsecret_template_admin(update: Update, context, tg_id: int, idx: int):
+    """انتخاب سکرت قالب PPP و پرسیدن نام کاربری سکرت جدید (نسخه 1.3.141)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ساخت سکرت PPP فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    _buf = dict((context.user_data.get("state") or {}).get("buf") or {})
+    _templates = list(_buf.get("templates") or [])
+    if not (0 <= int(idx) < len(_templates)):
+        await safe_edit(q, "⚠️ قالب انتخاب‌شده یافت نشد؛ از اول شروع کنید.",
+                        reply_markup=back_only("adm:pppsecret"))
+        return
+    _buf["template_name"] = _templates[int(idx)]
+    set_state(context, "adm_ppp_secret", buf=_buf)
+    await safe_edit(
+        q,
+        f"📋 قالب انتخاب‌شده: «{_html.escape(str(_buf['template_name']))}»\n\n"
+        "نام کاربری سکرت جدید را ارسال کنید:",
+        reply_markup=back_only("adm:userssplit"))
+
+
+async def _pppsecret_manual_admin(update: Update, context, tg_id: int, sid: int):
+    """ساخت دستی کامل سکرت PPP: پرسیدن نام کاربری (نسخه 1.3.141)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ساخت سکرت PPP فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    _buf = dict((context.user_data.get("state") or {}).get("buf") or {})
+    _buf["server_id"] = int(sid)
+    _buf["template_name"] = None
+    set_state(context, "adm_ppp_secret", buf=_buf)
+    await safe_edit(q, "✍️ ساخت دستی سکرت PPP\n\nنام کاربری سکرت را ارسال کنید:",
+                    reply_markup=back_only("adm:userssplit"))
+
+
+async def _pppsecret_service_admin(update: Update, context, tg_id: int, service: str):
+    """انتخاب پروفایل PPP پس از انتخاب سرویس (نسخه 1.3.141)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ساخت سکرت PPP فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    _buf = dict((context.user_data.get("state") or {}).get("buf") or {})
+    _buf["service"] = str(service or "any")
+    try:
+        _profiles = await asyncio.to_thread(
+            um.list_ppp_profiles, int(_buf.get("server_id") or 0))
+    except MikroTikClientError:
+        _profiles = []
+    if "default" not in _profiles:
+        _profiles.append("default")
+    _buf["profiles"] = list(_profiles)
+    set_state(context, "adm_ppp_secret", buf=_buf)
+    _items = [(f"📋 {_p}", f"adm:pppprof:{_i}") for _i, _p in enumerate(_profiles)]
+    await safe_edit(
+        q,
+        f"🔐 سکرت «{_html.escape(str(_buf.get('name') or ''))}» — سرویس {_html.escape(_buf['service'])}\n\n"
+        "پروفایل PPP را انتخاب کنید:",
+        reply_markup=list_keyboard(_items, "adm:userssplit"))
+
+
+async def _pppsecret_profile_admin(update: Update, context, tg_id: int, idx: int):
+    """ساخت نهایی سکرت PPP دستی و نمایش مشخصات (نسخه 1.3.141)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ساخت سکرت PPP فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    _buf = dict((context.user_data.get("state") or {}).get("buf") or {})
+    _profiles = list(_buf.get("profiles") or [])
+    if not (0 <= int(idx) < len(_profiles)) or not _buf.get("name"):
+        clear_state(context)
+        await safe_edit(q, "⚠️ اطلاعات ساخت سکرت کامل نیست؛ از «افزودن سکرت PPP» دوباره شروع کنید.",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    clear_state(context)
+    await safe_edit(q, "🔄 در حال ساخت سکرت PPP روی MikroTik… لطفاً صبر کنید.",
+                    reply_markup=back_only("adm:userssplit"))
+    try:
+        _res = await asyncio.to_thread(
+            create_ppp_secret_for_admin, int(_buf.get("server_id") or 0),
+            str(_buf["name"]), str(_buf.get("password") or ""),
+            str(_buf.get("service") or "any"), str(_profiles[int(idx)]),
+            None, tg_id)
+    except (ValueError, MikroTikClientError) as e:
+        await safe_edit(q, f"⚠️ ساخت سکرت PPP انجام نشد: {e}",
+                        reply_markup=back_only("adm:userssplit"))
+        return
+    _txt = ("✅ سکرت PPP ساخته شد!\n\n"
+            f"👤 نام: <code>{_html.escape(str(_res['name']))}</code>\n"
+            f"🔑 رمز: <code>{_html.escape(str(_res['password']))}</code>\n"
+            f"🔐 سرویس: {_html.escape(str(_res['service']))}\n"
+            f"📋 پروفایل: {_html.escape(str(_res['profile']))}\n"
+            f"🖥 سرور: {_html.escape(str(_res['server_name']))}")
+    await safe_edit(q, _txt, reply_markup=back_only("adm:userssplit"),
+                    parse_mode="HTML")
+
+
 async def _show_users_split_admin(update: Update, tg_id: int):
     """صفحه انتخاب منبع کاربران: ربات (دیتابیس) یا میکروتیک (زنده از سرور)."""
     if await _deny(update, tg_id, "users"):
@@ -1709,6 +1873,7 @@ async def _show_users_split_admin(update: Update, tg_id: int):
     if _is_super_admin(tg_id):
         rows.append([("🛰 کاربران میکروتیک (زنده از سرور)", "adm:mktusers")])
         rows.append([("➕ ساخت کاربر جدید", "adm:newuser")])
+        rows.append([("🔐 افزودن سکرت PPP", "adm:pppsecret")])
     await safe_edit(update.callback_query,
                     "👥 کاربران — به تفکیک منبع:\n\n"
                     "🤖 کاربران ربات: کاربران تلگرامی ثبت‌شده در ربات و اکانت‌هایشان؛ "
@@ -1875,7 +2040,7 @@ async def _acc_reserve_picker_admin(update: Update, tg_id: int, acc_id: int):
                 + "\n\nهر اکانت فقط یک بسته رزرو هم‌زمان دارد؛ پس از فعال‌شدن آن می‌توانید رزرو جدید بسازید.")
         await safe_edit(q, _txt, reply_markup=back_only(_back_acc))
         return
-    _products = admin_service.sort_products_display(admin_service.list_products())
+    _products = admin_service.admin_visible_products(admin_service.list_products())
     if not _products:
         await safe_edit(q, "⚠️ محصول فعالی برای رزرو وجود ندارد.",
                         reply_markup=back_only(_back_acc))
@@ -3828,6 +3993,29 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _newuser_owner_prompt_admin(
             update, context, tg_id, int(route.split(":")[1]))
         return True
+    elif route == "pppsecret":
+        await _pppsecret_start_admin(update, tg_id)
+        return True
+    elif route.startswith("pppsecsrv:"):
+        await _pppsecret_server_admin(
+            update, context, tg_id, int(route.split(":")[1]))
+        return True
+    elif route.startswith("pppstpl:"):
+        await _pppsecret_template_admin(
+            update, context, tg_id, int(route.split(":")[1]))
+        return True
+    elif route.startswith("pppmanual:"):
+        await _pppsecret_manual_admin(
+            update, context, tg_id, int(route.split(":")[1]))
+        return True
+    elif route.startswith("pppsvc:"):
+        await _pppsecret_service_admin(
+            update, context, tg_id, route.split(":", 1)[1])
+        return True
+    elif route.startswith("pppprof:"):
+        await _pppsecret_profile_admin(
+            update, context, tg_id, int(route.split(":")[1]))
+        return True
     elif route == "usersearch":
         if await _deny(update, tg_id, "users"):
             return True
@@ -4806,6 +4994,69 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             reply_markup=menu(
                 [[(f"🔍 مشاهده نتایج «{_sq124}»", f"adm:allmktflt:q_{_sq124}")]],
                 "adm:allusersmkt"))
+        return True
+
+    if kind == "adm_ppp_secret":
+        _buf141 = dict(state.get("buf") or {})
+        if not _is_super_admin(tg_id):
+            clear_state(context)
+            await update.message.reply_text(
+                "⛔ ساخت سکرت PPP فقط برای مدیر اصلی است.",
+                reply_markup=back_only("adm:userssplit"))
+            return True
+        _raw141 = str(text or "").strip()
+        if not _buf141.get("name"):
+            if not _raw141 or any(ch.isspace() for ch in _raw141) or len(_raw141) > 64:
+                await update.message.reply_text(
+                    "⚠️ نام کاربری سکرت باید بدون فاصله و بین ۱ تا ۶۴ نویسه باشد؛ دوباره ارسال کنید:",
+                    reply_markup=back_only("adm:userssplit"))
+                return True
+            _buf141["name"] = _raw141
+            set_state(context, "adm_ppp_secret", buf=_buf141)
+            await update.message.reply_text(
+                "🔑 رمز سکرت را ارسال کنید؛ برای رمز = نام کاربری (مثل hasan/hasan) فقط «-» بفرستید:",
+                reply_markup=back_only("adm:userssplit"))
+            return True
+        _buf141["password"] = _buf141["name"] if _raw141 in ("-", "") else _raw141
+        if _buf141.get("template_name"):
+            clear_state(context)
+            await update.message.reply_text(
+                "🔄 در حال ساخت سکرت PPP روی MikroTik… لطفاً صبر کنید.",
+                reply_markup=back_only("adm:userssplit"))
+            try:
+                _res141 = await asyncio.to_thread(
+                    create_ppp_secret_for_admin,
+                    int(_buf141.get("server_id") or 0), str(_buf141["name"]),
+                    str(_buf141["password"]), "any", "default",
+                    str(_buf141["template_name"]), tg_id)
+            except (ValueError, MikroTikClientError) as e:
+                await update.message.reply_text(
+                    f"⚠️ ساخت سکرت PPP انجام نشد: {e}",
+                    reply_markup=back_only("adm:userssplit"))
+                return True
+            _txt141 = ("✅ سکرت PPP ساخته شد!\n\n"
+                       f"👤 نام: <code>{_html.escape(str(_res141['name']))}</code>\n"
+                       f"🔑 رمز: <code>{_html.escape(str(_res141['password']))}</code>\n"
+                       f"🔐 سرویس: {_html.escape(str(_res141['service']))}\n"
+                       f"📋 پروفایل: {_html.escape(str(_res141['profile']))} "
+                       f"(از قالب «{_html.escape(str(_res141.get('template') or ''))}»)\n"
+                       f"🖥 سرور: {_html.escape(str(_res141['server_name']))}")
+            await update.message.reply_text(
+                _txt141, reply_markup=back_only("adm:userssplit"),
+                parse_mode="HTML")
+            return True
+        set_state(context, "adm_ppp_secret", buf=_buf141)
+        _svc_rows141 = [
+            [("any — همه سرویس‌ها", "adm:pppsvc:any")],
+            [("ovpn", "adm:pppsvc:ovpn")],
+            [("pppoe", "adm:pppsvc:pppoe")],
+            [("l2tp", "adm:pppsvc:l2tp")],
+            [("pptp", "adm:pppsvc:pptp")],
+            [("sstp", "adm:pppsvc:sstp")],
+        ]
+        await update.message.reply_text(
+            f"🔐 سکرت «{_buf141['name']}» ساخته می‌شود.\nسرویس PPP را انتخاب کنید:",
+            reply_markup=menu(_svc_rows141, "adm:userssplit"))
         return True
 
     if kind == "adm_new_user":

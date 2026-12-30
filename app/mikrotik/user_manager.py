@@ -446,6 +446,100 @@ def delete_user(server_id: int, username: str) -> None:
             _exec(api, "/ppp/secret/remove", **_args)
 
 
+def list_ppp_profiles(server_id: int) -> list[str]:
+    """نام همه پروفایل‌های PPP روی سرور (برای ساخت سکرت PPP؛ نسخه 1.3.141)."""
+    names: list[str] = []
+    try:
+        with get_api(server_id) as api:
+            for row in list(api("/ppp/profile/print")):
+                n = row.get("name")
+                if n is not None and str(n).strip():
+                    names.append(str(n).strip())
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(f"دریافت پروفایل‌های PPP ناموفق بود: {e}") from e
+    return names
+
+
+def list_ppp_secrets(server_id: int) -> list[dict]:
+    """فهرست سکرت‌های PPP سرور برای انتخاب قالب (نسخه 1.3.141).
+
+    برمی‌گرداند: [{name, service, profile, caller_id, local_address,
+                    remote_address, comment}]
+    """
+    out: list[dict] = []
+    try:
+        with get_api(server_id) as api:
+            for row in list(api("/ppp/secret/print")):
+                n = row.get("name")
+                if n is not None and str(n).strip():
+                    out.append({
+                        "name": str(n).strip(),
+                        "service": str(row.get("service") or "any"),
+                        "profile": str(row.get("profile") or "default"),
+                        "caller_id": str(row.get("caller-id") or ""),
+                        "local_address": str(row.get("local-address") or ""),
+                        "remote_address": str(row.get("remote-address") or ""),
+                        "comment": str(row.get("comment") or ""),
+                    })
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(f"دریافت سکرت‌های PPP ناموفق بود: {e}") from e
+    return out
+
+
+def get_ppp_secret(server_id: int, name: str) -> Optional[dict]:
+    """یک سکرت PPP با نام مشخص یا None (نسخه 1.3.141)."""
+    target = str(name or "").strip()
+    for s in list_ppp_secrets(server_id):
+        if s["name"] == target:
+            return s
+    return None
+
+
+def create_ppp_secret(server_id: int, name: str, password: str,
+                      service: str = "any", profile: str = "default",
+                      caller_id: str = "", local_address: str = "",
+                      remote_address: str = "", comment: str = "") -> str:
+    """ساخت سکرت PPP روی MikroTik دقیقاً مثل PPP ▸ Secrets (نسخه 1.3.141).
+
+    /ppp/secret/add با name/password/service/profile؛ فیلدهای خالی (caller-id،
+    آدرس‌ها، comment) ارسال نمی‌شوند تا پیش‌فرض‌های خود روتر اعمال شوند.
+    اگر سکرتی با این نام از قبل باشد خطا می‌دهد. نام سکرت برمی‌گردد.
+    """
+    _name = str(name or "").strip()
+    if not _name:
+        raise MikroTikClientError("نام کاربری سکرت PPP خالی است")
+    _pw = str(password or "").strip() or _name
+    try:
+        with get_api(server_id) as api:
+            if _rows_where(api, "/ppp/secret/print", "name", _name):
+                raise MikroTikClientError(
+                    f"سکرت PPP «{_name}» روی این سرور از قبل وجود دارد")
+            _args = {
+                "name": _name, "password": _pw,
+                "service": str(service or "any"),
+                "profile": str(profile or "default"),
+                "disabled": "no",
+            }
+            if caller_id:
+                _args["caller-id"] = str(caller_id)
+            if local_address:
+                _args["local-address"] = str(local_address)
+            if remote_address:
+                _args["remote-address"] = str(remote_address)
+            if comment:
+                _args["comment"] = str(comment)
+            _exec(api, "/ppp/secret/add", **_args)
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(f"ساخت سکرت PPP ناموفق بود: {e}") from e
+    return _name
+
+
 def parse_ros_bytes(value) -> int:
     """تبدیل مقدار بایت RouterOS به int؛ عدد خام یا انسانی مثل 4.7GiB / 986.6MiB."""
     if value is None:

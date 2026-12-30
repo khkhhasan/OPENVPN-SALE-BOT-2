@@ -571,6 +571,15 @@ def user_visible_products(products) -> list:
         [p for p in (products or []) if is_user_visible_product(p)])
 
 
+def admin_visible_products(products) -> list:
+    """محصولات قابل نمایش در پنل مدیریت (نسخه 1.3.141).
+
+    زیر ۳۰ روز و نامحدود (حجم یا زمان) در خودِ پنل مدیریت هم نمایش داده
+    نمی‌شوند؛ در دیتابیس می‌مانند ولی در لیست‌ها/انتخابگرهای مدیریتی نیستند.
+    """
+    return user_visible_products(products)
+
+
 def is_formula_product(p) -> bool:
     """آیا محصول فرمولی است (همگام‌شده از MikroTik یا اسم مدت/حجم دارد)؟ (نسخه 1.3.140)"""
     if getattr(p, "um_profile_name", None):

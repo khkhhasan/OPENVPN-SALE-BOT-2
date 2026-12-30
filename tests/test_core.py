@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.140")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.141")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.140" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.141" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.140" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.141" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -8050,5 +8050,128 @@ _asyncio.run(_adm_h.handle_text(_msg140r, _ctx140r, _ctx140r.user_data["state"],
 check("تغییر نرخ از پنل: پیام تأیید می‌گوید محصولات فرمولی با نرخ جدید به‌روز شدند",
       any("به‌روز شدند" in str(c.args[0])
           for c in _msg140r.message.reply_text.call_args_list))
+
+print("== مخفی‌سازی زیر ۳۰ روز/نامحدود در پنل مدیریت + ساخت سکرت PPP (نسخه 1.3.141) ==")
+_h141_short = admin_service.create_product({
+    "name": "Hide141Short", "price": 1000, "duration_days": 7,
+    "volume_bytes": 5 * 1024**3})
+_h141_unlim = admin_service.create_product({
+    "name": "Hide141Unlim", "price": 1000, "duration_days": 30,
+    "volume_bytes": 0})
+_h141_ok = admin_service.create_product({
+    "name": "Hide141Ok", "price": 1000, "duration_days": 30,
+    "volume_bytes": 20 * 1024**3})
+_adm141 = [p.id for p in admin_service.admin_visible_products(
+    [_h141_short, _h141_unlim, _h141_ok])]
+_upd141p, _q141p = _fake_cb("adm:products", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd141p, _NS(user_data={}, bot=_AMock()), "adm:products", 111))
+_cbs141p = _markup_cbs(_q141p.edit_message_text.call_args.kwargs["reply_markup"])
+check("پنل مدیریت: زیر ۳۰ روز و نامحدود در لیست محصولات مدیریتی هم نمایش داده نمی‌شوند",
+      _adm141 == [_h141_ok.id]
+      and f"adm:prod:{_h141_short.id}" not in _cbs141p
+      and f"adm:prod:{_h141_unlim.id}" not in _cbs141p
+      and f"adm:prod:{_h141_ok.id}" in _cbs141p)
+_fake_secrets141 = [
+    {"name": "hasan", "service": "any", "profile": "hasan", "caller_id": "",
+     "local_address": "", "remote_address": "", "comment": ""},
+    {"name": "Kar-100", "service": "ovpn", "profile": "IRANACCESS",
+     "caller_id": "", "local_address": "", "remote_address": "", "comment": ""},
+]
+_fake_ppp_profiles141 = ["default", "hasan", "SSTP", "IRANACCESS"]
+_created141 = []
+
+
+def _fake_create141(server_id, name, password, service="any",
+                    profile="default", caller_id="", local_address="",
+                    remote_address="", comment=""):
+    _created141.append({"server_id": server_id, "name": name,
+                        "password": password, "service": service,
+                        "profile": profile})
+    return name
+
+
+_orig_ls141 = _adm_h.um.list_ppp_secrets
+_orig_lp141 = _adm_h.um.list_ppp_profiles
+_orig_cr141 = _adm_h.um.create_ppp_secret
+_adm_h.um.list_ppp_secrets = lambda sid: list(_fake_secrets141)  # type: ignore
+_adm_h.um.list_ppp_profiles = lambda sid: list(_fake_ppp_profiles141)  # type: ignore
+_adm_h.um.create_ppp_secret = _fake_create141  # type: ignore
+try:
+    _ctx141 = _NS(user_data={}, bot=_AMock())
+    _upd141h, _q141h = _fake_cb("adm:userssplit", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd141h, _ctx141, "adm:userssplit", 111))
+    _hub141_ok = "adm:pppsecret" in _markup_cbs(
+        _q141h.edit_message_text.call_args.kwargs["reply_markup"])
+    _upd141s, _q141s = _fake_cb("adm:pppsecret", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd141s, _ctx141, "adm:pppsecret", 111))
+    _srv141_ok = f"adm:pppsecsrv:{server_id}" in _markup_cbs(
+        _q141s.edit_message_text.call_args.kwargs["reply_markup"])
+    _upd141v, _q141v = _fake_cb(f"adm:pppsecsrv:{server_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd141v, _ctx141, f"adm:pppsecsrv:{server_id}", 111))
+    _cbs141v = _markup_cbs(_q141v.edit_message_text.call_args.kwargs["reply_markup"])
+    _tpl141_ok = ("adm:pppstpl:0" in _cbs141v
+                  and f"adm:pppmanual:{server_id}" in _cbs141v)
+    _upd141t, _q141t = _fake_cb("adm:pppstpl:0", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd141t, _ctx141, "adm:pppstpl:0", 111))
+    _msg141a = _NS(effective_user=_NS(id=111),
+                   message=_NS(text="new141", reply_text=_AMock()))
+    _asyncio.run(_adm_h.handle_text(
+        _msg141a, _ctx141, _ctx141.user_data["state"], "new141"))
+    _pw_prompt141 = any("رمز سکرت" in str(c.args[0])
+                        for c in _msg141a.message.reply_text.call_args_list)
+    _msg141b = _NS(effective_user=_NS(id=111),
+                   message=_NS(text="-", reply_text=_AMock()))
+    _asyncio.run(_adm_h.handle_text(
+        _msg141b, _ctx141, _ctx141.user_data["state"], "-"))
+    _tpl_done141 = any("سکرت PPP ساخته شد" in str(c.args[0])
+                       for c in _msg141b.message.reply_text.call_args_list)
+    _state141_clear = _ctx141.user_data.get("state") is None
+    _ctx141m = _NS(user_data={}, bot=_AMock())
+    _upd141m1, _q141m1 = _fake_cb("adm:pppsecret", tg=111)
+    _asyncio.run(_adm_h.handle_callback(_upd141m1, _ctx141m, "adm:pppsecret", 111))
+    _upd141m2, _q141m2 = _fake_cb(f"adm:pppsecsrv:{server_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd141m2, _ctx141m, f"adm:pppsecsrv:{server_id}", 111))
+    _upd141m3, _q141m3 = _fake_cb(f"adm:pppmanual:{server_id}", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd141m3, _ctx141m, f"adm:pppmanual:{server_id}", 111))
+    _msg141m = _NS(effective_user=_NS(id=111),
+                   message=_NS(text="manual141", reply_text=_AMock()))
+    _asyncio.run(_adm_h.handle_text(
+        _msg141m, _ctx141m, _ctx141m.user_data["state"], "manual141"))
+    _msg141n = _NS(effective_user=_NS(id=111),
+                   message=_NS(text="secret141", reply_text=_AMock()))
+    _asyncio.run(_adm_h.handle_text(
+        _msg141n, _ctx141m, _ctx141m.user_data["state"], "secret141"))
+    _svc141_ok = "adm:pppsvc:any" in _markup_cbs(
+        _msg141n.message.reply_text.call_args.kwargs["reply_markup"])
+    _upd141svc, _q141svc = _fake_cb("adm:pppsvc:ovpn", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd141svc, _ctx141m, "adm:pppsvc:ovpn", 111))
+    _prof141_ok = "adm:pppprof:0" in _markup_cbs(
+        _q141svc.edit_message_text.call_args.kwargs["reply_markup"])
+    _upd141pr, _q141pr = _fake_cb("adm:pppprof:2", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd141pr, _ctx141m, "adm:pppprof:2", 111))
+    _man_done141 = "manual141" in str(
+        _q141pr.edit_message_text.call_args.args[0])
+finally:
+    _adm_h.um.list_ppp_secrets = _orig_ls141  # type: ignore
+    _adm_h.um.list_ppp_profiles = _orig_lp141  # type: ignore
+    _adm_h.um.create_ppp_secret = _orig_cr141  # type: ignore
+check("سکرت PPP با قالب hasan: سرویس/پروفایل قالب کپی و رمز «-» یعنی نام کاربری می‌شود",
+      _hub141_ok and _srv141_ok and _tpl141_ok and _pw_prompt141 and _tpl_done141
+      and _state141_clear
+      and _created141[0] == {"server_id": server_id, "name": "new141",
+                             "password": "new141", "service": "any",
+                             "profile": "hasan"})
+check("سکرت PPP دستی: نام/رمز/سرویس/پروفایل از پنل گرفته و روی سرور ساخته می‌شود",
+      _svc141_ok and _prof141_ok and _man_done141
+      and _created141[1] == {"server_id": server_id, "name": "manual141",
+                             "password": "secret141", "service": "ovpn",
+                             "profile": "SSTP"})
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
