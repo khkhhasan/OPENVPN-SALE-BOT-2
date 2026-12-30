@@ -951,6 +951,15 @@ def um_profile_token_name(duration_days: int, volume_bytes: int) -> str:
     return f"{d}d-{int(v / 1024**3 + 0.5)}g"
 
 
+UM_PRODUCT_RATE_RX = "7M"
+UM_PRODUCT_RATE_TX = "7M"
+
+
+def _um_rate_ok(v) -> bool:
+    """آیا نرخ لیمیتیشن دقیقاً استاندارد محصول (7M) است؟ (نسخه 1.3.146)"""
+    return str(v or "").strip().upper().replace(" ", "") == "7M"
+
+
 def preview_um_profiles(server_id: int) -> list[dict]:
     """پیش‌نمایش همگام‌سازی پروفایل‌های UM یک سرور به محصول (نسخه 1.3.138).
 
@@ -986,16 +995,21 @@ def preview_um_profiles(server_id: int) -> list[dict]:
         if not volume and parsed["gb"]:
             volume = int(float(parsed["gb"]) * 1024**3)
         rate = ""
-        if r.get("limitations"):
-            _l0 = r["limitations"][0]
+        _lims137 = list(r.get("limitations") or [])
+        if _lims137:
+            _l0 = _lims137[0]
             if _l0.get("rate_rx") or _l0.get("rate_tx"):
                 rate = f"{_l0.get('rate_rx') or '0'}/{_l0.get('rate_tx') or '0'}"
+        _rate_ok = bool(_lims137) and all(
+            _um_rate_ok(_l.get("rate_rx")) and _um_rate_ok(_l.get("rate_tx"))
+            for _l in _lims137)
         raw_items.append({
             "name": r["name"], "validity": r.get("validity") or "",
             "duration_days": duration_days, "volume_bytes": volume,
             "gb": round(volume / 1024**3, 1) if volume else (float(parsed["gb"]) if parsed["gb"] else 0),
             "price_toman": um_profile_price_toman(duration_days, volume),
-            "rate": rate,
+            "rate": rate, "rate_ok": bool(_rate_ok),
+            "rate_fix_needed": not bool(_rate_ok),
             "display_name": um_profile_display_name(
                 duration_days, volume, r.get("validity_seconds"), parsed),
         })
@@ -1060,6 +1074,8 @@ def preview_um_profiles(server_id: int) -> list[dict]:
                 < PRODUCT_UNLIMITED_DURATION_DAYS
                 and int(rep["volume_bytes"]) > 0),
             "rate": rep["rate"],
+            "rate_ok": not any(ri.get("rate_fix_needed") for ri in grp),
+            "rate_fix_needed": any(ri.get("rate_fix_needed") for ri in grp),
             "product_id": keeper.id if keeper else None,
             "current_price_rial": cur_rial,
             "fix_needed": bool(fix_eligible and keeper
@@ -1080,13 +1096,17 @@ def import_um_profiles(server_id: int, names: Optional[list] = None) -> dict:
 
     پروفایل‌های جدید با نام نمایشی فارسی و قیمت فرمول (نرخ‌های پنل مدیریت)
     ساخته و به پروفایل و سرور متصل می‌شوند؛ محصول موجودِ متصل اگر قیمتش با
-    فرمول نمی‌خواند اصلاح و اسم خامش فارسی می‌شود. محصولات تکراری (همان
-    مدت+حجم روی سرور) حذف می‌شوند؛ اگر سابقه اکانت/سفارش داشته باشند فقط
-    غیرفعال می‌شوند. برمی‌گرداند: {created, skipped, fixed, removed_duplicates,
-    renamed, merged, server_id}
+    فرمول نمی‌خواند اصلاح و اسم خامش فارسی می‌شود. سرعت لیمیتیشن همه
+    پروفایل‌های این گروه روی MikroTik هم استاندارد محصول (7M/7M) می‌شود و
+    اگر رعایت نشده بود همان‌جا اصلاح می‌گردد (نسخه 1.3.146). محصولات تکراری
+    (همان مدت+حجم روی سرور) حذف می‌شوند؛ اگر سابقه اکانت/سفارش داشته باشند
+    فقط غیرفعال می‌شوند. برمی‌گرداند: {created, skipped, fixed, removed_duplicates,
+    renamed, merged, rate_fixed, rate_errors, server_id}
     """
+    from app.mikrotik import user_manager as _um_rates
     created, skipped, fixed = [], [], []
     removed_duplicates, renamed, merged = [], [], []
+    rate_fixed, rate_errors = [], []
     for it in preview_um_profiles(int(server_id)):
         if names is not None and it["name"] not in names \
                 and not any(n in names for n in it.get("profile_names") or []):
@@ -1095,6 +1115,18 @@ def import_um_profiles(server_id: int, names: Optional[list] = None) -> dict:
         if it.get("duplicate_profiles"):
             merged.append({"name": display,
                            "profiles": list(it.get("profile_names") or [])})
+        if it.get("rate_fix_needed"):
+            for _pn146 in list(it.get("profile_names") or [it["name"]]):
+                try:
+                    _rr146 = _um_rates.ensure_profile_rates(
+                        int(server_id), str(_pn146),
+                        UM_PRODUCT_RATE_RX, UM_PRODUCT_RATE_TX)
+                    for _ln146 in (_rr146 or {}).get("changed") or []:
+                        rate_fixed.append({"name": display, "profile": str(_pn146),
+                                           "limitation": str(_ln146)})
+                except Exception as _e146:  # noqa: BLE001 — خطای یک پروفایل سینک را نخواباند
+                    rate_errors.append({"name": display, "profile": str(_pn146),
+                                        "error": str(_e146)[:200]})
         if it["exists"]:
             skipped.append(display)
             if it.get("product_id") and (it.get("fix_needed")
@@ -1145,7 +1177,68 @@ def import_um_profiles(server_id: int, names: Optional[list] = None) -> dict:
                         "volume_bytes": int(it["volume_bytes"])})
     return {"created": created, "skipped": skipped, "fixed": fixed,
             "removed_duplicates": removed_duplicates, "renamed": renamed,
-            "merged": merged, "server_id": int(server_id)}
+            "merged": merged, "rate_fixed": rate_fixed,
+            "rate_errors": rate_errors, "server_id": int(server_id)}
+
+
+def fix_all_product_profile_rates(server_id: Optional[int] = None) -> dict:
+    """اعمال سرعت استاندارد محصول (دانلود 7M/آپلود 7M) روی MikroTik برای همه محصولات (نسخه 1.3.146).
+
+    برای هر محصول، پروفایل متصلش (یا لیمیتیشن پروفایل خودکار قدیمی vpn-…)
+    روی سرورهای مرتبطش خوانده و اگر نرخ لیمیتیشن‌های لینک‌شده‌اش 7M/7M
+    نبود همان‌جا روی MikroTik اصلاح می‌شود. خطای یک سرور بقیه را متوقف نمی‌کند.
+    برمی‌گرداند: {changed: [{server_id, profile, limitation}], errors: [...], servers, profiles}
+    """
+    from app.mikrotik import user_manager as um
+    with SessionLocal() as db:
+        if server_id is None:
+            _servers = [int(s.id) for s in db.scalars(
+                select(MikroTikServer).where(MikroTikServer.is_active.is_(True))).all()]
+        else:
+            _servers = [int(server_id)]
+        _active = set(_servers)
+        _prods = db.scalars(select(Product)).all()
+        _targets: dict[int, set] = {int(_sid): set() for _sid in _servers}
+        _lim_targets: dict[int, set] = {int(_sid): set() for _sid in _servers}
+        for _p in _prods:
+            _sids = [int(x) for x in (_p.server_ids or []) if int(x) in _active] \
+                if _p.server_ids else list(_servers)
+            _bound146 = str(getattr(_p, "um_profile_name", None) or "").strip()
+            for _sid146 in _sids:
+                if _bound146:
+                    _targets.setdefault(int(_sid146), set()).add(_bound146)
+                else:
+                    _legacy146 = f"vpn-{_p.name}".replace(" ", "_")[:50]
+                    _lim_targets.setdefault(int(_sid146), set()).add(f"{_legacy146}-lim")
+    _changed, _errors = [], []
+    _n_profiles = 0
+    for _sid146 in _servers:
+        for _pn146 in sorted(_targets.get(int(_sid146)) or []):
+            _n_profiles += 1
+            try:
+                _rr146 = um.ensure_profile_rates(
+                    int(_sid146), str(_pn146),
+                    UM_PRODUCT_RATE_RX, UM_PRODUCT_RATE_TX)
+                for _ln146 in (_rr146 or {}).get("changed") or []:
+                    _changed.append({"server_id": int(_sid146),
+                                     "profile": str(_pn146),
+                                     "limitation": str(_ln146)})
+            except Exception as _e146:  # noqa: BLE001 — سرور/پروفایل بعدی هم امتحان شود
+                _errors.append({"server_id": int(_sid146), "profile": str(_pn146),
+                                "error": str(_e146)[:200]})
+        for _ln146 in sorted(_lim_targets.get(int(_sid146)) or []):
+            try:
+                if um.ensure_limitation_rates(
+                        int(_sid146), str(_ln146),
+                        UM_PRODUCT_RATE_RX, UM_PRODUCT_RATE_TX):
+                    _changed.append({"server_id": int(_sid146), "profile": None,
+                                     "limitation": str(_ln146)})
+            except Exception as _e146:  # noqa: BLE001
+                _errors.append({"server_id": int(_sid146), "profile": None,
+                                "limitation": str(_ln146),
+                                "error": str(_e146)[:200]})
+    return {"changed": _changed, "errors": _errors,
+            "servers": len(_servers), "profiles": _n_profiles}
 
 
 def duration_months_to_days(raw, field_fa: str = "مدت (ماه)") -> int:

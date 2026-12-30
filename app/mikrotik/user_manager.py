@@ -90,6 +90,91 @@ def _activate_profile(api, username: str, profile_name: str, customer: str = "ad
         + " | ".join(errors))
 
 
+# سرعت استاندارد همه محصولات: دانلود ۷ مگ و آپلود ۷ مگ روی لیمیتیشن UM (نسخه 1.3.146)
+PRODUCT_RATE_RX = "7M"
+PRODUCT_RATE_TX = "7M"
+
+
+def _norm_rate(v) -> str:
+    return str(v or "").strip().upper().replace(" ", "")
+
+
+def _set_limitation_rates_on_api(api, lim_name: str,
+                                 rate_rx: str = PRODUCT_RATE_RX,
+                                 rate_tx: str = PRODUCT_RATE_TX) -> bool:
+    """ست‌کردن نرخ دانلود/آپلود یک لیمیتیشن روی MikroTik؛ True یعنی اصلاح شد.
+
+    اگر لیمیتیشن نباشد یا نرخ‌هایش از قبل دقیقاً مطلوب باشند، دست نمی‌خورد.
+    """
+    _rx = _norm_rate(rate_rx) or PRODUCT_RATE_RX
+    _tx = _norm_rate(rate_tx) or PRODUCT_RATE_TX
+    _rows = _rows_where(api, "/user-manager/limitation/print", "name", str(lim_name))
+    if not _rows:
+        return False
+    _row = _rows[0]
+    if (_norm_rate(_row.get("rate-limit-rx")) == _rx
+            and _norm_rate(_row.get("rate-limit-tx")) == _tx):
+        return False
+    _args = ({".id": _row[".id"]} if _row.get(".id")
+             else {"numbers": str(lim_name)})
+    _args.update({"rate-limit-rx": _rx, "rate-limit-tx": _tx})
+    _exec(api, "/user-manager/limitation/set", **_args)
+    return True
+
+
+def ensure_limitation_rates(server_id: int, limitation_name: str,
+                            rate_rx: str = PRODUCT_RATE_RX,
+                            rate_tx: str = PRODUCT_RATE_TX) -> bool:
+    """اعمال نرخ استاندارد محصول روی یک لیمیتیشن مشخص (نسخه 1.3.146)."""
+    _name = str(limitation_name or "").strip()
+    if not _name:
+        return False
+    try:
+        with get_api(server_id) as api:
+            return _set_limitation_rates_on_api(api, _name, rate_rx, rate_tx)
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(
+            f"اصلاح سرعت لیمیتیشن «{_name}» روی MikroTik ناموفق بود: {e}") from e
+
+
+def ensure_profile_rates(server_id: int, profile_name: str,
+                         rate_rx: str = PRODUCT_RATE_RX,
+                         rate_tx: str = PRODUCT_RATE_TX) -> dict:
+    """اعمال نرخ استاندارد روی همه لیمیتیشن‌های لینک‌شده پروفایل UM (نسخه 1.3.146).
+
+    لینک‌ها از profile-limitation خوانده می‌شوند؛ اگر لینکی نبود لیمیتیشن
+    هم‌نام پروفایل اصلاح می‌شود. برمی‌گرداند:
+    {"profile": نام, "limitations": [نام لیمیتیشن‌ها], "changed": [اصلاح‌شده‌ها]}
+    """
+    _name = str(profile_name or "").strip()
+    if not _name:
+        return {"profile": "", "limitations": [], "changed": []}
+    try:
+        with get_api(server_id) as api:
+            if not _rows_where(api, "/user-manager/profile/print", "name", _name):
+                return {"profile": _name, "limitations": [], "changed": []}
+            _lim_names: list[str] = []
+            for _r in list(api("/user-manager/profile-limitation/print")):
+                if _row_profile_name(_r) != _name:
+                    continue
+                _ln = str(_r.get("limitation") or _r.get("limitation-name") or "").strip()
+                if _ln and _ln not in _lim_names:
+                    _lim_names.append(_ln)
+            if not _lim_names and _rows_where(
+                    api, "/user-manager/limitation/print", "name", _name):
+                _lim_names = [_name]
+            _changed = [_ln for _ln in _lim_names
+                        if _set_limitation_rates_on_api(api, _ln, rate_rx, rate_tx)]
+            return {"profile": _name, "limitations": _lim_names, "changed": _changed}
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MikroTikClientError(
+            f"اصلاح سرعت پروفایل «{_name}» روی MikroTik ناموفق بود: {e}") from e
+
+
 def _human_bytes(n: int) -> str:
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if n < 1024:
@@ -103,11 +188,13 @@ def ensure_profile_and_limitation(
     product_name: str,
     volume_bytes: int,
     validity: str = "30d",
-    rate_limit_mb: int = 0,
+    rate_limit_mb: int = 7,
 ) -> str:
     """یک پروفایل و محدودیت UM ایجاد/بازیابی می‌کند و نام پروفایل را برمی‌گرداند.
 
     validity: رشته مدت اعتبار به فرمت RouterOS، مثلاً '30d' یا '1h'.
+    سرعت محصول همیشه 7M دانلود/7M آپلود است (نسخه 1.3.146)؛ rate_limit_mb
+    فقط برای سازگاری فراخوانی‌های قدیمی مانده و پیش‌فرضش ۷ است.
     """
     profile_name = f"vpn-{product_name}".replace(" ", "_")[:50]
     with get_api(server_id) as api:
@@ -118,17 +205,19 @@ def ensure_profile_and_limitation(
                 "name": profile_name,
                 "validity": validity,
             })
-        # محدودیت
+        # محدودیت؛ نرخ همیشه استاندارد محصول (7M/7M) ست و روی لیمیت قبلی هم اصلاح می‌شود
         lim_name = f"{profile_name}-lim"
+        _rate = f"{int(rate_limit_mb or 7)}M"
         if not _rows_where(api, "/user-manager/limitation/print", "name", lim_name):
             lim_args = {
                 "name": lim_name,
                 "transfer-limit": int(volume_bytes),
+                "rate-limit-rx": _rate,
+                "rate-limit-tx": _rate,
             }
-            if rate_limit_mb:
-                lim_args["rate-limit-rx"] = f"{rate_limit_mb}M"
-                lim_args["rate-limit-tx"] = f"{rate_limit_mb}M"
             _exec(api, "/user-manager/limitation/add", **lim_args)
+        else:
+            _set_limitation_rates_on_api(api, lim_name, _rate, _rate)
         # اتصال پروفایل به محدودیت (همیشه فعال)
         if not _rows_where(api, "/user-manager/profile-limitation/print", "profile", profile_name):
             _exec(api, "/user-manager/profile-limitation/add", **{
@@ -141,13 +230,17 @@ def ensure_profile_and_limitation(
 
 
 def ensure_profile_exact(server_id: int, profile_name: str, volume_bytes: int,
-                         validity: str = "30d") -> str:
+                         validity: str = "30d",
+                         rate_rx: str = PRODUCT_RATE_RX,
+                         rate_tx: str = PRODUCT_RATE_TX) -> str:
     """ساخت (در صورت نبودن) پروفایل UM با نام دقیق + لیمیت هم‌نام + لینک (نسخه 1.3.143).
 
     برخلاف ensure_profile_and_limitation، پیشوند vpn- اضافه نمی‌شود؛ نام
     پروفایل دقیقاً همان نامی است که محصول به آن وصل است (مثل 120d-30g).
     لیمیتیشن هم‌نام پروفایل با transfer-limit = حجم محصول ساخته و برای همه
-    ساعت (0s تا 23h59m59s) لینک می‌شود. نام پروفایل برمی‌گردد.
+    ساعت (0s تا 23h59m59s) لینک می‌شود؛ سرعت دانلود/آپلود آن همیشه 7M/7M
+    ست می‌شود و روی لیمیتیشن موجود هم اصلاح می‌گردد (نسخه 1.3.146).
+    نام پروفایل برمی‌گردد.
     """
     _name = str(profile_name or "").strip()
     if not _name:
@@ -161,7 +254,11 @@ def ensure_profile_exact(server_id: int, profile_name: str, volume_bytes: int,
                 _exec(api, "/user-manager/limitation/add", **{
                     "name": _name,
                     "transfer-limit": int(volume_bytes or 0),
+                    "rate-limit-rx": _norm_rate(rate_rx) or PRODUCT_RATE_RX,
+                    "rate-limit-tx": _norm_rate(rate_tx) or PRODUCT_RATE_TX,
                 })
+            else:
+                _set_limitation_rates_on_api(api, _name, rate_rx, rate_tx)
             if not _rows_where(api, "/user-manager/profile-limitation/print",
                                "profile", _name):
                 _exec(api, "/user-manager/profile-limitation/add", **{

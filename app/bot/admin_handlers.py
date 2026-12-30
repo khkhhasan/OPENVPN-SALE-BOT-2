@@ -665,8 +665,9 @@ async def _ensure_created_product_profile(p, buf: dict) -> bool:
     """ساخت خودکار پروفایل/لیمیتیشن محصول تازه‌ساخته روی MikroTik (نسخه 1.3.143).
 
     اگر پروفایل روی سرور هدف (سرور انتخاب‌شده در فلو یا اولین سرور فعال)
-    نبود، با حجم/مدت محصول ساخته می‌شود. بهترین تلاش: خطای اتصال ساخت
-    محصول را خراب نمی‌کند (موقع اولین فروش هم خودکار ساخته می‌شود).
+    نبود، با حجم/مدت محصول ساخته می‌شود؛ اگر بود، سرعت لیمیتیشنش هم
+    استاندارد محصول (7M/7M) می‌شود (نسخه 1.3.146). بهترین تلاش: خطای اتصال
+    ساخت محصول را خراب نمی‌کند (موقع اولین فروش هم خودکار ساخته می‌شود).
     True یعنی پروفایل روی سرور هست/ساخته شد.
     """
     _prof = (getattr(p, "um_profile_name", None) or "").strip()
@@ -681,6 +682,10 @@ async def _ensure_created_product_profile(p, buf: dict) -> bool:
     try:
         _names = await asyncio.to_thread(um.list_um_profiles, _sid)
         if _prof in _names:
+            try:
+                await asyncio.to_thread(um.ensure_profile_rates, _sid, _prof)
+            except Exception:  # noqa: BLE001 — اصلاح سرعت در فروش/سینک بعدی هم انجام می‌شود
+                pass
             return True
         await asyncio.to_thread(
             um.ensure_profile_exact, _sid, _prof,
@@ -902,6 +907,7 @@ async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
     _fix_count = 0
     _dup_count = 0
     _rename_count = 0
+    _rate_fix_count = 0
     for _it in _items:
         _st = "✅ موجود" if _it["exists"] else "🆕 جدید"
         if not _it["exists"]:
@@ -909,6 +915,9 @@ async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
         _disp = _it.get("display_name") or _it["name"]
         _prof = f" (پروفایل MikroTik: {_it['name']})" if _it["name"] != _disp else ""
         _rate = f" — سرعت {_it['rate']}" if _it.get("rate") else ""
+        if _it.get("rate_fix_needed"):
+            _rate_fix_count += 1
+            _rate = f" — ⚠️ سرعت فعلی {_it.get('rate') or '—'} ← صحیح: 7M/7M"
         _fix = ""
         if _it.get("fix_needed"):
             _fix_count += 1
@@ -934,12 +943,14 @@ async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
     if len(_txt) > 3400:
         _txt = _txt[:3400] + "\n… (ادامه در دکمه‌های زیر نیست؛ همه موارد در ایجاد لحاظ می‌شوند)"
     _rows = []
-    if _new_count or _fix_count or _dup_count or _rename_count:
+    if _new_count or _fix_count or _dup_count or _rename_count or _rate_fix_count:
         _parts = []
         if _new_count:
             _parts.append("ساخت جدیدها")
         if _fix_count:
             _parts.append("اصلاح قیمت‌ها")
+        if _rate_fix_count:
+            _parts.append("اصلاح سرعت‌ها")
         if _rename_count:
             _parts.append("تبدیل نام‌ها")
         if _dup_count:
@@ -976,6 +987,14 @@ async def _prodsync_all_admin(update: Update, tg_id: int, sid: int):
         for _f in _res["fixed"]:
             _lines.append(f"• {_f['name']}: {toman(_f.get('from_rial') or 0)}"
                           f" ← {int(_f['to_toman']):,} تومان")
+    if _res.get("rate_fixed"):
+        _lines.append(f"\n🚦 سرعت‌های اصلاح‌شده روی MikroTik ({len(_res['rate_fixed'])}):")
+        for _rf in _res["rate_fixed"]:
+            _lines.append(f"• {_rf['name']} — پروفایل {_rf.get('profile')} — لیمیت {_rf.get('limitation')} ← 7M/7M")
+    if _res.get("rate_errors"):
+        _lines.append(f"\n⚠️ اصلاح سرعت ناموفق بود ({len(_res['rate_errors'])}):")
+        for _re146 in _res["rate_errors"]:
+            _lines.append(f"• {_re146.get('name')} ({_re146.get('profile')}): {_re146.get('error')}")
     if _res.get("renamed"):
         _lines.append(f"\n✏️ نام‌های تبدیل‌شده به فارسی ({len(_res['renamed'])}):")
         for _r in _res["renamed"]:

@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.145")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.146")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.145" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.146" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.145" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.146" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1405,6 +1405,9 @@ _orig_lp144 = _adm_h.um.list_um_profiles
 _adm_h.um.list_um_profiles_detailed = lambda _sid: list(_fake_detailed144)  # type: ignore
 _adm_h.um.ensure_profile_exact = _fake_ensure144  # type: ignore
 _adm_h.um.list_um_profiles = lambda _sid: ["VIP30", "OTHER"]  # type: ignore
+_rates144 = []
+_orig_rates144 = _adm_h.um.ensure_profile_rates
+_adm_h.um.ensure_profile_rates = lambda _sid, _n, *a, **k: (_rates144.append((_sid, _n)), {"profile": _n, "limitations": [_n], "changed": []})[1]  # type: ignore
 try:
     _ctx_p1 = _NS(user_data={}, bot=_AMock())
     _last_p1 = _fill_prod_new(_ctx_p1, 1, 5)
@@ -1416,11 +1419,13 @@ finally:
     _adm_h.um.list_um_profiles_detailed = _orig_ld144  # type: ignore
     _adm_h.um.ensure_profile_exact = _orig_ex144  # type: ignore
     _adm_h.um.list_um_profiles = _orig_lp144  # type: ignore
+    _adm_h.um.ensure_profile_rates = _orig_rates144  # type: ignore
 _prod_listed = _prod_by_name("1 ماه - 5 گیگ")
 check("بعد از حجم، پروفایل هم‌مدت/هم‌حجم موجود خودکار انتخاب می‌شود (بدون پرسیدن از مدیر)",
       _prod_listed is not None and _prod_listed.um_profile_name == "VIP30"
       and _prod_listed.price == 550000
       and not _ctx_p1.user_data.get("state")
+      and any(c[1] == "VIP30" for c in _rates144)
       and "از لیست انتخاب کنید" not in str(_last_p1.message.reply_text.call_args.args[0]))
 _prod_manual = _prod_by_name("2 ماه - 7 گیگ")
 check("اگر پروفایل هم‌مشخصات در لیست نبود، توکنی ساخته و به محصول وصل می‌شود",
@@ -7774,6 +7779,9 @@ _fake_prof137 = [
 ]
 _orig_prof137 = _adm_h.um.list_um_profiles_detailed
 _adm_h.um.list_um_profiles_detailed = lambda sid: list(_fake_prof137)  # type: ignore
+_rates_sync_calls = []
+_orig_ensrates_sync = _adm_h.um.ensure_profile_rates
+_adm_h.um.ensure_profile_rates = lambda _sid, _n, *a, **k: (_rates_sync_calls.append((_sid, _n)), {"profile": _n, "limitations": [_n], "changed": [_n]})[1]  # type: ignore
 try:
     _prev137 = {i["name"]: i for i in admin_service.preview_um_profiles(server_id)}
     _upd137p, _q137p = _fake_cb("adm:prodsync", tg=111)
@@ -8292,4 +8300,152 @@ check("با تغییر مدت به ۲ ماه، اسم محصول هم «2 ماه
       admin_service.get_product(_name145.id).duration_days == 60
       and admin_service.get_product(_name145.id).name == "2 ماه - 20 گیگ")
 
+
+print("== سرعت استاندارد محصول 7M/7M روی همه محصولات (نسخه 1.3.146) ==")
+check("ثابت سرعت محصول: دانلود و آپلود 7M",
+      um.PRODUCT_RATE_RX == "7M" and um.PRODUCT_RATE_TX == "7M"
+      and admin_service.UM_PRODUCT_RATE_RX == "7M"
+      and admin_service.UM_PRODUCT_RATE_TX == "7M")
+_rate_state146 = {
+    "profiles": [{"name": "RateProf146", ".id": "*1"},
+                 {"name": "Good146", ".id": "*2"}],
+    "limitations": [
+        {"name": "RateProf146", "transfer-limit": "1073741824",
+         "rate-limit-rx": "2M", "rate-limit-tx": "", ".id": "*9"},
+        {"name": "Good146", "transfer-limit": "1073741824",
+         "rate-limit-rx": "7M", "rate-limit-tx": "7M", ".id": "*10"}],
+    "links": [{"profile": "RateProf146", "limitation": "RateProf146"},
+              {"profile": "Good146", "limitation": "Good146"}],
+    "calls": [],
+}
+
+
+class _RateApi146:
+    def __call__(self, path, **kw):
+        _rate_state146["calls"].append((path, kw))
+        if path == "/user-manager/profile/print":
+            for _r in _rate_state146["profiles"]:
+                yield dict(_r)
+        elif path == "/user-manager/limitation/print":
+            for _r in _rate_state146["limitations"]:
+                yield dict(_r)
+        elif path == "/user-manager/profile-limitation/print":
+            for _r in _rate_state146["links"]:
+                yield dict(_r)
+        elif path == "/user-manager/limitation/set":
+            for _r in _rate_state146["limitations"]:
+                if kw.get(".id") == _r.get(".id") or kw.get("numbers") == _r.get("name"):
+                    _r["rate-limit-rx"] = kw.get("rate-limit-rx")
+                    _r["rate-limit-tx"] = kw.get("rate-limit-tx")
+            yield {}
+        else:
+            yield {}
+
+
+_rate_api146 = _RateApi146()
+
+
+@_cm
+def _rate_get_api146(sid):
+    yield _rate_api146
+
+
+_orig_api146 = um.get_api
+_orig_rates146 = um.ensure_profile_rates
+_real_rates146 = _orig_ensrates_sync  # تابع واقعی (استاب بخش سینک فعال است)
+um.ensure_profile_rates = _real_rates146  # type: ignore
+_orig_limrates146 = um.ensure_limitation_rates
+import importlib as _il146
+_il146.reload(um)  # ensure_profile_and_limitation در تست‌های قبلی stub شده؛ تابع واقعی برگردد
+um.get_api = _rate_get_api146  # type: ignore
+_real_rates146 = um.ensure_profile_rates
+_orig_limrates146 = um.ensure_limitation_rates
+try:
+    _rr146 = um.ensure_profile_rates(server_id, "RateProf146")
+    _lim146 = next(r for r in _rate_state146["limitations"] if r["name"] == "RateProf146")
+    _set146 = [kw for pth, kw in _rate_state146["calls"] if pth == "/user-manager/limitation/set"]
+    check("پروفایل موجود با سرعت ناقص: لیمیتیشنش روی MikroTik به 7M/7M اصلاح می‌شود",
+          _rr146["changed"] == ["RateProf146"]
+          and _lim146["rate-limit-rx"] == "7M" and _lim146["rate-limit-tx"] == "7M"
+          and _set146 and _set146[0].get(".id") == "*9"
+          and _set146[0].get("rate-limit-rx") == "7M"
+          and _set146[0].get("rate-limit-tx") == "7M")
+    _rate_state146["calls"] = []
+    _rr146b = um.ensure_profile_rates(server_id, "Good146")
+    check("پروفایل سالم از قبل 7M: دست‌نخورده می‌ماند",
+          _rr146b["changed"] == []
+          and not [1 for pth, _ in _rate_state146["calls"] if pth == "/user-manager/limitation/set"])
+    _rate_state146["calls"] = []
+    um.ensure_profile_exact(server_id, "New146", 5 * 1024**3, "30d")
+    _newlim146 = [kw for pth, kw in _rate_state146["calls"]
+                  if pth == "/user-manager/limitation/add"]
+    check("پروفایل تازه‌ساخته ربات: لیمیتیشن با سرعت 7M/7M ساخته می‌شود",
+          bool(_newlim146) and _newlim146[0].get("rate-limit-rx") == "7M"
+          and _newlim146[0].get("rate-limit-tx") == "7M")
+    _rate_state146["calls"] = []
+    um.ensure_profile_and_limitation(server_id, "Legacy146Prod", 5 * 1024**3, "30d")
+    _leglim146 = [kw for pth, kw in _rate_state146["calls"]
+                  if pth == "/user-manager/limitation/add"]
+    check("پروفایل خودکار قدیمی (vpn-): لیمیتیشن با سرعت 7M/7M ساخته می‌شود",
+          bool(_leglim146) and _leglim146[0].get("name") == "vpn-Legacy146Prod-lim"
+          and _leglim146[0].get("rate-limit-rx") == "7M"
+          and _leglim146[0].get("rate-limit-tx") == "7M")
+    _lim146["rate-limit-rx"] = "1M"
+    _lim146["rate-limit-tx"] = ""
+    _bound146 = admin_service.create_product({
+        "name": "Bound146Prod", "price": 1000, "duration_days": 30,
+        "volume_bytes": 1024**3, "um_profile_name": "RateProf146",
+        "server_ids": [server_id]})
+    _got146 = provisioning._ensure_bound_profile(server_id, _bound146)  # noqa: SLF001
+    check("موقع فروش/تمدید: پروفایل وصل‌شده موجود هم از نظر سرعت اصلاح می‌شود",
+          _got146 == "RateProf146"
+          and _lim146["rate-limit-rx"] == "7M" and _lim146["rate-limit-tx"] == "7M")
+finally:
+    um.get_api = _orig_api146  # type: ignore
+_fake_rates146 = [
+    {"name": "Ok146", "validity": "30d", "validity_seconds": 30 * 86400,
+     "starts_when": "first auth", "transfer_limit": 1024**3,
+     "limitations": [{"name": "Ok146", "transfer_limit": 1024**3,
+                      "rate_rx": "7M", "rate_tx": "7M"}]},
+    {"name": "Bad146", "validity": "60d", "validity_seconds": 60 * 86400,
+     "starts_when": "first auth", "transfer_limit": 2 * 1024**3,
+     "limitations": [{"name": "Bad146", "transfer_limit": 2 * 1024**3,
+                      "rate_rx": "2M", "rate_tx": ""}]},
+]
+_orig_ld146 = _adm_h.um.list_um_profiles_detailed
+_adm_h.um.list_um_profiles_detailed = lambda sid: list(_fake_rates146)  # type: ignore
+try:
+    _prev146 = {i["name"]: i for i in admin_service.preview_um_profiles(server_id)}
+finally:
+    _adm_h.um.list_um_profiles_detailed = _orig_ld146  # type: ignore
+check("پیش‌نمایش سینک: پروفایل بدون 7M/7M برای اصلاح سرعت مشخص می‌شود",
+      _prev146["Ok146"]["rate_ok"] is True
+      and _prev146["Ok146"]["rate_fix_needed"] is False
+      and _prev146["Bad146"]["rate_fix_needed"] is True)
+_fixall_calls146 = []
+um.ensure_profile_rates = lambda _sid, _n, *a, **k: (_fixall_calls146.append(("p", _sid, _n)), {"profile": _n, "limitations": [_n], "changed": [_n] if _n == "FixAll146" else []})[1]  # type: ignore
+um.ensure_limitation_rates = lambda _sid, _n, *a, **k: (_fixall_calls146.append(("l", _sid, _n)), True)[1]  # type: ignore
+try:
+    admin_service.create_product({
+        "name": "FixAll146Prod", "price": 1000, "duration_days": 30,
+        "volume_bytes": 1024**3, "um_profile_name": "FixAll146",
+        "server_ids": [server_id]})
+    admin_service.create_product({
+        "name": "FixAllLegacy146", "price": 1000, "duration_days": 30,
+        "volume_bytes": 1024**3})
+    _fixall146 = admin_service.fix_all_product_profile_rates(server_id)
+finally:
+    um.ensure_profile_rates = _real_rates146  # type: ignore
+    um.ensure_limitation_rates = _orig_limrates146  # type: ignore
+check("اصلاح سراسری محصولات: پروفایل وصل‌شده و لیمیت قدیمی vpn- هر دو اصلاح می‌شوند",
+      any(c["profile"] == "FixAll146" for c in _fixall146["changed"])
+      and any(c["limitation"] == "vpn-FixAllLegacy146-lim" and not c["profile"]
+              for c in _fixall146["changed"])
+      and ("p", server_id, "FixAll146") in _fixall_calls146)
+with open(os.path.join(os.path.dirname(__file__), "..", "app", "scheduler", "jobs.py"),
+          encoding="utf-8") as _f:
+    _jobs146_src = _f.read()
+check("اصلاح سرعت هنگام استارت ربات هم اجرا می‌شود (جاب پس‌زمینه)",
+      'id="repair_profile_rates"' in _jobs146_src
+      and "repair_profile_rates_job" in _jobs146_src)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

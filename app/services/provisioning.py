@@ -158,11 +158,17 @@ def _ensure_bound_profile(server_id: int, product: Product) -> str:
 
     پروفایل + لیمیتیشن هم‌نام (با حجم محصول) + لینک پروفایل‌لیمیت روی همان
     سرور ساخته می‌شوند تا ساخت/تمدید اکانت به‌خاطر نبودن پروفایل گیر نکند.
+    سرعت لیمیتیشن پروفایل موجود هم استاندارد محصول (7M/7M) می‌شود و اگر روی
+    MikroTik اصلاح نشده بود همان‌جا درست می‌گردد (نسخه 1.3.146؛ بهترین تلاش).
     نام پروفایل (دقیقاً نام متصل محصول) برمی‌گردد.
     """
     bound = _bound_profile(product)
     profiles = um.list_um_profiles(server_id)
     if profiles and bound in profiles:
+        try:
+            um.ensure_profile_rates(server_id, bound)
+        except Exception:  # noqa: BLE001 — اصلاح سرعت نباید فروش/تمدید را بخواباند
+            pass
         return bound
     return um.ensure_profile_exact(
         server_id, bound, int(product.volume_bytes or 0),

@@ -514,6 +514,17 @@ def auto_renew_job():
             continue
 
 
+def repair_profile_rates_job():
+    """اصلاح سرعت (7M/7M) لیمیتیشن پروفایل همه محصولات روی MikroTik (نسخه 1.3.146)."""
+    try:
+        from app.services.admin_service import fix_all_product_profile_rates
+        _res146 = fix_all_product_profile_rates()
+        if _res146.get("changed"):
+            logger.info("سرعت محصولات اصلاح شد: %s مورد", len(_res146["changed"]))
+    except Exception:  # noqa: BLE001 - اجرای دوره‌ای بعدی دوباره امتحان می‌شود
+        pass
+
+
 def repair_concurrent_job():
     """اصلاح shared-users اکانت‌های قبلیِ ربات‌ساز روی MikroTik (تست/ایمپورت مستثنا)."""
     try:
@@ -542,6 +553,9 @@ def start_scheduler(schedule_backup: bool = True):
     # اصلاح اکانت‌های قبلی: اجرای فوری هنگام استارت ربات + تکرار هر ۱۲ ساعت
     sched.add_job(repair_concurrent_job, IntervalTrigger(hours=12),
                   id="repair_concurrent", next_run_time=_now())
+    # اصلاح سرعت محصولات قبلی: اجرای فوری هنگام استارت ربات + تکرار هر ۱۲ ساعت
+    sched.add_job(repair_profile_rates_job, IntervalTrigger(hours=12),
+                  id="repair_profile_rates", next_run_time=_now())
     if schedule_backup:
         _bh, _bm = (int(x) for x in get_backup_time().split(":"))
         sched.add_job(backup_job, CronTrigger(hour=_bh, minute=_bm,
