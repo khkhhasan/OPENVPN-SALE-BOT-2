@@ -720,6 +720,100 @@ def um_profile_display_name(duration_days: int, volume_bytes: int,
     return f"{dur} - {vol}"
 
 
+_FA_DIGIT_TABLE = str.maketrans(
+    "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def _fa_to_en_digits(s) -> str:
+    return (str(s or "").translate(_FA_DIGIT_TABLE)
+            .replace("٫", ".").replace("٬", "").replace(",", "").strip())
+
+
+def parse_persian_volume_name(name: str) -> Optional[dict]:
+    """پارس نام فارسی مدت/حجم مثل «20گیگ-30روز» یا «30 روز - 20 گیگ» (نسخه 1.3.139).
+
+    برمی‌گرداند: {"days": float|None, "hours": float|None, "gb": float|None,
+    "unlimited": bool} یا None اگر کل اسم دقیقاً همین فرم نباشد (اسم‌های
+    بازاری مثل «بسته 30 روزه» دست نمی‌خورند).
+    """
+    s = _fa_to_en_digits(name).lower()
+    if not s:
+        return None
+    num = r"(\d+(?:\.\d+)?)"
+    m = re.fullmatch(num + r"\s*(روز|ساعت)\s*-\s*" + num + r"\s*گیگ", s)
+    if m:
+        return {"days": float(m.group(1)) if m.group(2) == "روز" else None,
+                "hours": float(m.group(1)) if m.group(2) == "ساعت" else None,
+                "gb": float(m.group(3)), "unlimited": False}
+    m = re.fullmatch(num + r"\s*گیگ\s*-\s*" + num + r"\s*(روز|ساعت)", s)
+    if m:
+        return {"days": float(m.group(2)) if m.group(3) == "روز" else None,
+                "hours": float(m.group(2)) if m.group(3) == "ساعت" else None,
+                "gb": float(m.group(1)), "unlimited": False}
+    m = re.fullmatch(num + r"\s*(روز|ساعت)\s*-\s*نامحدود", s)
+    if m:
+        return {"days": float(m.group(1)) if m.group(2) == "روز" else None,
+                "hours": float(m.group(1)) if m.group(2) == "ساعت" else None,
+                "gb": None, "unlimited": True}
+    m = re.fullmatch(r"نامحدود\s*-\s*" + num + r"\s*(روز|ساعت)", s)
+    if m:
+        return {"days": float(m.group(1)) if m.group(2) == "روز" else None,
+                "hours": float(m.group(1)) if m.group(2) == "ساعت" else None,
+                "gb": None, "unlimited": True}
+    return None
+
+
+def _is_measurement_name(name: str) -> bool:
+    """آیا اسم محصول فقط مدت/حجم است (لاتین خام یا فارسی با هر ترتیب/فاصله‌ای)؟"""
+    return bool(_is_raw_um_name(name) or parse_persian_volume_name(name))
+
+
+def canonical_product_name(name: str, duration_days=None,
+                           volume_bytes=None) -> Optional[str]:
+    """فرم یکدست نام محصول «30 روز - 20 گیگ» (نسخه 1.3.139).
+
+    اگر اسم فعلی فرم مدت/حجم داشته باشد (هر ترتیب و فاصله‌ای، فارسی یا لاتین)
+    نام یکدست برمی‌گرداند وگرنه None. مدت/حجم ذخیره‌شده محصول معتبرتر از
+    عدد داخل اسم است؛ واحد ساعت از اسم حفظ می‌شود.
+    """
+    parsed_fa = parse_persian_volume_name(name)
+    if parsed_fa is not None:
+        parsed = {"days": (parsed_fa["hours"] / 24 if parsed_fa["hours"]
+                           else parsed_fa["days"]),
+                  "gb": parsed_fa["gb"], "unlimited": parsed_fa["unlimited"]}
+    elif _is_raw_um_name(name):
+        parsed = parse_um_profile_name(name)
+    else:
+        return None
+    dur = int(duration_days or 0)
+    if not dur and parsed.get("days"):
+        _d = float(parsed["days"])
+        dur = max(1, int(_d) if _d == int(_d) else int(_d) + 1)
+    vol = int(volume_bytes or 0)
+    if not vol and parsed.get("gb"):
+        vol = int(float(parsed["gb"]) * 1024**3)
+    return um_profile_display_name(dur or 30, vol, None, parsed)
+
+
+def normalize_product_names() -> dict:
+    """یکدست‌سازی نام همه محصولات با فرمت مدت/حجم (نسخه 1.3.139).
+
+    اسم‌هایی مثل «20گیگ-30روز» به «30 روز - 20 گیگ» تبدیل می‌شوند؛ اسم‌های
+    سفارشی غیرمدت/حجم دست نمی‌خورند. برمی‌گرداند: {renamed: [{id, from, to}], total}
+    """
+    renamed = []
+    with SessionLocal() as db:
+        prods = db.scalars(select(Product).order_by(Product.id)).all()
+        for p in prods:
+            canon = canonical_product_name(p.name, p.duration_days,
+                                           p.volume_bytes)
+            if canon and canon != p.name:
+                renamed.append({"id": p.id, "from": p.name, "to": canon})
+                p.name = canon
+        db.commit()
+    return {"renamed": renamed, "total": len(renamed)}
+
+
 def preview_um_profiles(server_id: int) -> list[dict]:
     """پیش‌نمایش همگام‌سازی پروفایل‌های UM یک سرور به محصول (نسخه 1.3.138).
 
@@ -831,7 +925,7 @@ def preview_um_profiles(server_id: int) -> list[dict]:
                                and cur_rial != price_toman * 10),
             "rename_needed": bool(
                 keeper and (keeper.name in names
-                            or _is_raw_um_name(keeper.name))
+                            or _is_measurement_name(keeper.name))
                 and keeper.name != rep["display_name"]),
             "duplicate_products": [
                 {"id": p.id, "name": p.name, "price": int(p.price or 0)}

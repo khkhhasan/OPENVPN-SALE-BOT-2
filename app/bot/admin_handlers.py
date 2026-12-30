@@ -886,13 +886,36 @@ async def _show_products_admin(update: Update, tg_id: int):
     if await _deny(update, tg_id, "products"):
         return
     products = admin_service.list_products()
-    items = [(f"{'✅' if p.is_active else '⏸'} {p.name} — {rial(p.price)}",
-              f"adm:prod:{p.id}") for p in products]
+    items = []
+    for p in products:
+        _lname = (admin_service.canonical_product_name(
+            p.name, p.duration_days, p.volume_bytes) or p.name)
+        items.append((f"{'✅' if p.is_active else '⏸'} {_lname} — {rial(p.price)}",
+                      f"adm:prod:{p.id}"))
     items.append(("➕ محصول جدید", "adm:prodnew"))
     items.append(("🛰 همگام‌سازی از پروفایل‌های MikroTik", "adm:prodsync"))
+    items.append(("✏️ یکدست‌سازی نام همه محصولات", "adm:prodnamesnorm"))
     items.append(("💰 تغییر دسته‌جمعی قیمت همه محصولات", "adm:prodpricebulk"))
     await safe_edit(update.callback_query, "📦 مدیریت محصولات:",
                     reply_markup=list_keyboard(items, "admin", cols=1))
+
+
+async def _prod_names_norm_admin(update: Update, tg_id: int):
+    """یکدست‌سازی نام همه محصولات به فرم «30 روز - 20 گیگ» (نسخه 1.3.139)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "products"):
+        return
+    _res = await asyncio.to_thread(admin_service.normalize_product_names)
+    if _res["renamed"]:
+        _lines = [f"✏️ نام محصولات یکدست شد ({_res['total']} محصول):"]
+        for _r in _res["renamed"]:
+            _lines.append(f"• {_r['from']} ← {_r['to']}")
+        _txt = "\n".join(_lines)
+        if len(_txt) > 3400:
+            _txt = _txt[:3400] + "\n…"
+    else:
+        _txt = "✅ همه نام محصولات از قبل یکدست‌اند («30 روز - 20 گیگ»)."
+    await safe_edit(q, _txt, reply_markup=back_only("adm:products"))
 
 
 async def _show_product_detail(update: Update, tg_id: int, pid: int):
@@ -3149,6 +3172,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return True
     elif route.startswith("prodsyncall:"):
         await _prodsync_all_admin(update, tg_id, int(route.split(":")[1]))
+        return True
+    elif route == "prodnamesnorm":
+        await _prod_names_norm_admin(update, tg_id)
         return True
     elif route == "products":
         await _show_products_admin(update, tg_id)

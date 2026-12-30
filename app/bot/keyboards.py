@@ -100,9 +100,17 @@ def main_menu(is_admin: bool = False, is_seller: bool = False) -> InlineKeyboard
 
 def product_list(products: list, back: str = "main") -> InlineKeyboardMarkup:
     from app.bot.common import toman
-    rows = [[(f"{p.name} — {toman(p.price)}"
-              + ("" if "روز" in str(p.name) else f" — {p.duration_days} روز"),
-              f"buy:{p.id}")] for p in products]
+    try:
+        from app.services.admin_service import canonical_product_name as _canon139
+    except Exception:  # noqa: BLE001
+        _canon139 = lambda *a, **k: None  # type: ignore
+    rows = []
+    for p in products:
+        _nm = _canon139(p.name, p.duration_days, p.volume_bytes) or p.name
+        _lbl = (f"{_nm} — {toman(p.price)}"
+                + ("" if ("روز" in str(_nm) or "ساعت" in str(_nm))
+                   else f" — {p.duration_days} روز"))
+        rows.append([(_lbl, f"buy:{p.id}")])
     return menu(rows, back)
 
 

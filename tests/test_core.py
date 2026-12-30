@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.138")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.139")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.138" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.139" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.138" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.139" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -7906,5 +7906,72 @@ check("دکمه خرید محصول همگام‌شده: نام فارسی + ق�
       and "30 روز - 30 گیگ" in _btn138
       and "180,000 تومان" in _btn138
       and _btn138.count("روز") == 1)
+
+print("== یکدست‌سازی فرمت نمایش همه محصولات (نسخه 1.3.139) ==")
+check("نام یکدست محصول: گیگ-روز بی‌فاصله و برعکس هم به «30 روز - 20 گیگ» تبدیل می‌شود",
+      admin_service.canonical_product_name("20گیگ-30روز", 30, 20 * 1024**3) == "30 روز - 20 گیگ"
+      and admin_service.canonical_product_name("30 گیگ - 30 روز", 30, 30 * 1024**3) == "30 روز - 30 گیگ"
+      and admin_service.canonical_product_name("نامحدود - 3 روز", 3, 0) == "3 روز - نامحدود"
+      and admin_service.canonical_product_name("1گیگ-1ساعت", 1, 1 * 1024**3) == "1 ساعت - 1 گیگ"
+      and admin_service.canonical_product_name("۲۰گیگ-۳۰روز", 30, 20 * 1024**3) == "30 روز - 20 گیگ"
+      and admin_service.canonical_product_name("بسته اقتصادی", 30, 0) is None
+      and admin_service.canonical_product_name("بسته 30 روزه ویژه", 30, 0) is None)
+_norm139a = admin_service.create_product({
+    "name": "20گیگ-30روز", "price": 1300000, "duration_days": 30,
+    "volume_bytes": 20 * 1024**3})
+_norm139b = admin_service.create_product({
+    "name": "بسته اقتصادی 139", "price": 1000, "duration_days": 30,
+    "volume_bytes": 0})
+_norm139c = admin_service.create_product({
+    "name": "50گیگ-30روز", "price": 2800000, "duration_days": 30,
+    "volume_bytes": 50 * 1024**3})
+_res139 = admin_service.normalize_product_names()
+_ren139 = {r["id"]: r for r in _res139["renamed"]}
+check("یکدست‌سازی نام‌ها در DB: فرم‌های گیگ-روز اصلاح و اسم سفارشی دست‌نخورده می‌ماند",
+      _norm139a.id in _ren139
+      and admin_service.get_product(_norm139a.id).name == "30 روز - 20 گیگ"
+      and admin_service.get_product(_norm139b.id).name == "بسته اقتصادی 139"
+      and admin_service.get_product(_norm139c.id).name == "30 روز - 50 گیگ")
+_btn139 = _product_list131([_norm139c]).inline_keyboard[0][0].text
+check("دکمه خرید حتی قبل از یکدست‌سازی DB هم نام یکدست و قیمت نشان می‌دهد",
+      "30 روز - 50 گیگ" in _btn139 and "280,000 تومان" in _btn139)
+_fake_prof139 = [
+    {"name": "30d-40g", "validity": "30d", "validity_seconds": 30 * 86400,
+     "starts_when": "first auth", "transfer_limit": 40 * 1024**3,
+     "limitations": [{"name": "30d-40g", "transfer_limit": 40 * 1024**3,
+                      "rate_rx": "", "rate_tx": ""}]},
+]
+_sync139 = admin_service.create_product({
+    "name": "40گیگ-30روز", "price": 2300000, "duration_days": 30,
+    "volume_bytes": 40 * 1024**3, "um_profile_name": "30d-40g",
+    "server_ids": [server_id]})
+_orig_prof139 = _adm_h.um.list_um_profiles_detailed
+_adm_h.um.list_um_profiles_detailed = lambda sid: list(_fake_prof139)  # type: ignore
+try:
+    _prev139 = {i["name"]: i for i in admin_service.preview_um_profiles(server_id)}
+    _res139s = admin_service.import_um_profiles(server_id)
+finally:
+    _adm_h.um.list_um_profiles_detailed = _orig_prof139  # type: ignore
+check("همگام‌سازی: اسم فارسی گیگ-روز محصول وصل به پروفایل هم یکدست می‌شود",
+      _prev139["30d-40g"]["rename_needed"] is True
+      and admin_service.get_product(_sync139.id).name == "30 روز - 40 گیگ"
+      and any(r["from"] == "40گیگ-30روز" for r in _res139s["renamed"]))
+_upd139p, _q139p = _fake_cb("adm:products", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd139p, _NS(user_data={}, bot=_AMock()), "adm:products", 111))
+_norm139d = admin_service.create_product({
+    "name": "10گیگ-30روز", "price": 800000, "duration_days": 30,
+    "volume_bytes": 10 * 1024**3})
+_upd139n, _q139n = _fake_cb("adm:prodnamesnorm", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd139n, _NS(user_data={}, bot=_AMock()), "adm:prodnamesnorm", 111))
+_txt139n = str(_q139n.edit_message_text.call_args.args[0])
+check("صفحه محصولات: دکمه یکدست‌سازی نام‌ها هست و با زدنش اسم‌ها در DB یکدست می‌شوند",
+      "adm:prodnamesnorm" in _markup_cbs(
+          _q139p.edit_message_text.call_args.kwargs["reply_markup"])
+      and admin_service.get_product(_norm139d.id).name == "30 روز - 10 گیگ"
+      and "یکدست شد" in _txt139n
+      and "adm:products" in _markup_cbs(
+          _q139n.edit_message_text.call_args.kwargs["reply_markup"]))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
