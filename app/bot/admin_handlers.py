@@ -30,6 +30,7 @@ from app.services.provisioning import (
     fetch_account_password_for_admin, suspend_account, attach_reserve_for_admin,
     create_account_for_admin, create_ppp_secret_for_admin,
     refresh_account_comment, set_account_comment_for_admin,
+    set_server_user_comment_for_admin,
 )
 from app.mikrotik import client as mt_client
 from app.mikrotik import user_manager as um
@@ -1693,7 +1694,7 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
         _bb = 0
         _bj = _bi
         while _bj < len(items):
-            _nb = 2 if items[_bj].get("bot_account_id") else 1
+            _nb = 3 if items[_bj].get("bot_account_id") else 2  # تاگل + 💬 کامنت (+ 👤 اکانت)
             if _bb + _nb > _BTN_BUDGET and _bj > _bi:
                 break
             _bb += _nb
@@ -1747,7 +1748,8 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
         else:
             _tg_label = "⏸ غیرفعال‌سازی"
             _tg_cb = f"adm:allmktset:{_flt}:{page}:1:{_start + _pos}"
-        _row = [(_tg_label, _tg_cb)]
+        _row = [(_tg_label, _tg_cb),
+                ("💬 کامنت", f"adm:allmktcmt:{_flt}:{page}:{_start + _pos}")]
         if it.get("bot_account_id"):
             _row.append((f"👤 {it['username']}" + (" 📦" if it.get("has_reserve") else ""),
                          f"adm:acc:{it['bot_account_id']}"))
@@ -2498,6 +2500,69 @@ async def _render_mkt_profile_confirm(q, item, pname, exec_cb, back_cb):
                         [[("✅ بله، تمدید کن (مصرف صفر می‌شود)", exec_cb)]], back_cb))
 
 
+async def _mkt_comment_prompt_admin(update: Update, context, tg_id: int, sid: int,
+                                    page: int, flt: str, fidx: int):
+    """پرسیدن کامنت کاربر MikroTik از لیست تفصیلی یک سرور (نسخه 1.3.153).
+
+    برای هر کاربر زندهٔ سرور — چه اکانت ربات داشته باشد چه فقط روی MikroTik
+    باشد. متن در فلو adm_mkt_comment ثبت می‌شود.
+    """
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    _back = f"adm:mktlist:{sid}:{page}:{flt}"
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ثبت کامنت کاربر میکروتیک فقط برای مدیر اصلی است.",
+                        reply_markup=back_only(_back))
+        return
+    try:
+        _data, _item = await asyncio.to_thread(_mkt_pick_item, sid, flt, fidx)
+    except MikroTikClientError as e:
+        await safe_edit(q, f"⚠️ خطا در خواندن کاربران از MikroTik:\n{e}",
+                        reply_markup=back_only(_back))
+        return
+    if not _item:
+        await _show_mikrotik_users_admin(update, tg_id, sid, page, flt)
+        return
+    set_state(context, "adm_mkt_comment", server_id=sid,
+              username=str(_item.get("username") or ""), back=_back)
+    _cur153 = str(_item.get("comment") or "").strip()
+    await safe_edit(q, f"💬 کامنت کاربر «{_item.get('username')}» روی {_data.get('server_name') or sid}\n"
+                    f"کامنت فعلی: {_cur153 or '—'}\n\n"
+                    "متن کامنت را ارسال کنید (برای پاک‌کردن کامنت روی MikroTik: -):\n"
+                    "اگر روی MikroTik کامنت باشد، همان می‌ماند؛ اگر نباشد، این متن روی MikroTik اضافه می‌شود.",
+                    reply_markup=back_only(_back))
+
+
+async def _allmkt_comment_prompt_admin(update: Update, context, tg_id: int, flt: str,
+                                       page: int, fidx: int):
+    """پرسیدن کامنت کاربر MikroTik از نمای «همه کاربران یکجا» (نسخه 1.3.153)."""
+    q = update.callback_query
+    if await _deny(update, tg_id, "users"):
+        return
+    _back = f"adm:allmktpage:{page}:{flt}"
+    if not _is_super_admin(tg_id):
+        await safe_edit(q, "⛔ ثبت کامنت کاربر میکروتیک فقط برای مدیر اصلی است.",
+                        reply_markup=back_only("adm:allusersmkt"))
+        return
+    await safe_edit(q, "🛰 در حال خواندن کاربران سرورها… لطفاً صبر کنید.",
+                    reply_markup=back_only("adm:allusersmkt"))
+    _servers, _items_all, _errs = await _fetch_all_mkt_items()
+    _items = _allmkt_filtered(_items_all, flt)
+    if not (0 <= fidx < len(_items)):
+        await _show_all_mikrotik_users_admin(update, tg_id, flt, page)
+        return
+    _item = _items[fidx]
+    set_state(context, "adm_mkt_comment", server_id=int(_item["server_id"]),
+              username=str(_item.get("username") or ""), back=_back)
+    _cur153 = str(_item.get("comment") or "").strip()
+    await safe_edit(q, f"💬 کامنت کاربر «{_item.get('username')}» روی {_item.get('server_name')}\n"
+                    f"کامنت فعلی: {_cur153 or '—'}\n\n"
+                    "متن کامنت را ارسال کنید (برای پاک‌کردن کامنت روی MikroTik: -):\n"
+                    "اگر روی MikroTik کامنت باشد، همان می‌ماند؛ اگر نباشد، این متن روی MikroTik اضافه می‌شود.",
+                    reply_markup=back_only(_back))
+
+
 async def _mkt_activate_picker_admin(update: Update, tg_id: int, sid: int,
                                      page: int, flt: str, fidx: int):
     """بازکردن انتخاب پروفایل از لیست تفصیلی یک سرور (نسخه 1.3.116)."""
@@ -2816,6 +2881,7 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
         else:
             _tg_label, _tg_cb = "⏸ غیرفعال‌سازی", f"adm:mktset:{sid}:{page}:{flt}:{fidx}:1"
         _row.append((_tg_label, _tg_cb))
+        _row.append(("💬 کامنت", f"adm:mktcmt:{sid}:{page}:{flt}:{fidx}"))
         _row.append(("🗑 حذف", f"adm:mktdel:{sid}:{page}:{flt}:{fidx}"))
         rows.append(_row)
     if data.get("errors"):
@@ -4069,6 +4135,16 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _mp = route.split(":")
         await _allmkt_activate_picker_admin(
             update, tg_id, _mp[1], int(_mp[2]), int(_mp[3]))
+        return True
+    elif route.startswith("mktcmt:"):
+        _mp = route.split(":")
+        await _mkt_comment_prompt_admin(
+            update, context, tg_id, int(_mp[1]), int(_mp[2]), _mp[3], int(_mp[4]))
+        return True
+    elif route.startswith("allmktcmt:"):
+        _mp = route.split(":")
+        await _allmkt_comment_prompt_admin(
+            update, context, tg_id, _mp[1], int(_mp[2]), int(_mp[3]))
         return True
     elif route.startswith("allmktprofok:"):
         _mp = route.split(":")
@@ -5426,6 +5502,39 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             except Exception as e:  # noqa: BLE001
                 await update.message.reply_text(f"⚠️ ارسال ناموفق بود: {e}",
                                                 reply_markup=back_only("admin"))
+        return True
+
+    if kind == "adm_mkt_comment":
+        clear_state(context)
+        _back153 = str(state.get("back") or "adm:userssplit")
+        if not _is_super_admin(tg_id):
+            await update.message.reply_text(
+                "⛔ ثبت کامنت کاربر میکروتیک فقط برای مدیر اصلی است.",
+                reply_markup=back_only("admin"))
+            return True
+        _sid153 = int(state.get("server_id") or 0)
+        _uname153 = str(state.get("username") or "")
+        try:
+            _r153 = await asyncio.to_thread(
+                set_server_user_comment_for_admin, _sid153, _uname153, text)
+        except (ValueError, MikroTikClientError) as e:
+            await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only(_back153))
+            return True
+        if _r153.get("source") == "mikrotik":
+            _msg153 = (f"💬 روی MikroTik برای این کاربر کامنت بود و همان خوانده شد:\n"
+                       f"{_r153.get('comment')}")
+        elif _r153.get("pushed"):
+            _where153 = ("در ربات هم ذخیره شد و روی MikroTik اضافه گردید"
+                         if _r153.get("account_id") else "روی MikroTik اضافه گردید")
+            _msg153 = f"✅ کامنت ثبت شد ({_where153}):\n{_r153.get('comment') or '— (پاک شد)'}"
+        elif _r153.get("reachable"):
+            _msg153 = (f"✅ کامنت ثبت شد:\n{_r153.get('comment') or '— (پاک شد)'}\n"
+                       "⚠️ روی MikroTik نوشته نشد؛ در همگام‌سازی بعدی تلاش می‌شود.")
+        else:
+            _msg153 = (f"✅ کامنت در ربات ذخیره شد:\n{_r153.get('comment') or '— (پاک شد)'}\n"
+                       "⚠️ سرور در دسترس نبود؛ اگر MikroTik کامنت نداشته باشد، در "
+                       "همگام‌سازی بعدی روی آن اضافه می‌شود.")
+        await update.message.reply_text(_msg153, reply_markup=back_only(_back153))
         return True
 
     if kind == "adm_acc_comment":

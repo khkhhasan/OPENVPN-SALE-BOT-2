@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.152")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.153")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.152" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.153" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.152" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.153" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -8893,4 +8893,66 @@ check("اعلان رسید: کامنت درصورت خالی‌بودن از Mik
 check("فهرست رسیدهای در انتظار مدیر کامنت اکانت را نشان می‌دهد",
       "💬 کامنت:" in _read152("app/bot/admin_handlers.py")
       and "_cmt_part152" in _read152("app/bot/admin_handlers.py"))
+print("== کامنت مستقیم روی کاربر MikroTik از لیست کاربران (نسخه 1.3.153) ==")
+with SessionLocal() as _db153:
+    _db153.add(User(telegram_id=888153, first_name="Cmt153"))
+    _db153.commit()
+    _u153_id = _db153.query(User).filter_by(telegram_id=888153).first().id
+    _a153 = UserAccount(user_id=_u153_id, username="vpn153acc", password_encrypted="",
+                        server_id=server_id, status="active", is_imported=True,
+                        volume_limit_bytes=10 * 1024 ** 3, comment="")
+    _db153.add(_a153); _db153.commit()
+    _a153_id = _a153.id
+_mt153 = {"vpn153only": "", "vpn153acc": ""}
+_pushed153 = []
+_old_guc153 = provisioning.um.get_user_comment
+_old_suc153 = provisioning.um.set_user_comment
+provisioning.um.get_user_comment = lambda sid, uname: _mt153.get(str(uname).strip())
+def _suc153(sid, uname, comment):
+    _pushed153.append((str(uname), str(comment)))
+    _mt153[str(uname)] = str(comment)
+    return True
+provisioning.um.set_user_comment = _suc153
+try:
+    _r153a = provisioning.set_server_user_comment_for_admin(
+        server_id, "vpn153only", "یادداشت فقط میکروتیک ۱۵۳")
+    check("کاربر فقط-MikroTik (بدون اکانت ربات): کامنت مستقیم روی سرور اضافه شد",
+          _r153a["pushed"] is True and _r153a["account_id"] is None
+          and ("vpn153only", "یادداشت فقط میکروتیک ۱۵۳") in _pushed153)
+    _r153b = provisioning.set_server_user_comment_for_admin(
+        server_id, "vpn153acc", "یادداشت اکانت ۱۵۳")
+    with SessionLocal() as _db153b:
+        _c153b = _db153b.get(UserAccount, _a153_id).comment
+    check("کاربر دارای اکانت ربات: کامنت هم روی MikroTik رفت هم در ربات ذخیره شد",
+          _r153b["pushed"] is True and _r153b["account_id"] == _a153_id
+          and _c153b == "یادداشت اکانت ۱۵۳")
+    _mt153["vpn153acc"] = "کامنت سرور ۱۵۳"
+    _pushed153.clear()
+    _r153c = provisioning.set_server_user_comment_for_admin(
+        server_id, "vpn153acc", "متن مدیر")
+    check("میکروتیک کامنت دارد: از لیست هم متن مدیر رد و کامنت سرور خوانده می‌شود",
+          _r153c["source"] == "mikrotik" and _r153c["comment"] == "کامنت سرور ۱۵۳"
+          and not _pushed153)
+    _r153d = provisioning.set_server_user_comment_for_admin(server_id, "vpn153acc", "-")
+    with SessionLocal() as _db153d:
+        _c153d = _db153d.get(UserAccount, _a153_id).comment
+    check("ارسال «-» از لیست: کامنت MikroTik و ربات پاک می‌شود",
+          ("vpn153acc", "") in _pushed153 and _c153d == "")
+finally:
+    provisioning.um.get_user_comment = _old_guc153
+    provisioning.um.set_user_comment = _old_suc153
+_root153 = os.path.join(os.path.dirname(__file__), "..")
+def _read153(rel):
+    with open(os.path.join(_root153, rel), encoding="utf-8") as f:
+        return f.read()
+_src153 = _read153("app/bot/admin_handlers.py")
+check("دکمه 💬 کامنت در هر دو لیست کاربران MikroTik هست",
+      '"💬 کامنت", f"adm:mktcmt:' in _src153
+      and '"💬 کامنت", f"adm:allmktcmt:' in _src153)
+check("کال‌بک و فلو ثبت کامنت از لیست‌ها برقرار است",
+      "_mkt_comment_prompt_admin" in _src153
+      and "_allmkt_comment_prompt_admin" in _src153
+      and '"adm_mkt_comment"' in _src153)
+check("بودجه دکمه‌های نمای یکجا با دکمه کامنت به‌روز شده است",
+      '_nb = 3 if items[_bj].get("bot_account_id") else 2' in _src153)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

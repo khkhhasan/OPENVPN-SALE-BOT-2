@@ -1463,6 +1463,63 @@ def set_account_comment_for_admin(account_id: int, comment: str) -> dict:
             "pushed": _pushed, "reachable": _reachable}
 
 
+def set_server_user_comment_for_admin(server_id: int, username: str, comment: str) -> dict:
+    """ثبت کامنت مستقیم روی کاربر MikroTik از فهرست کاربران (نسخه 1.3.153).
+
+    برخلاف set_account_comment_for_admin، اکانت ربات لازم نیست؛ اگر برای این
+    کاربر اکانت ربات بود، کامنت در ربات هم ذخیره می‌شود. قاعدهٔ اولویت مثل
+    مسیر اکانت است: کامنت موجود روی MikroTik خوانده و نگه داشته می‌شود؛ اگر
+    MikroTik خالی بود متن مدیر روی آن اضافه می‌گردد. «-» کامنت MikroTik (و
+    ربات) را پاک می‌کند. برمی‌گرداند: {"server_id", "username", "account_id"
+    (یا None), "comment", "source", "pushed", "reachable"}.
+    """
+    _raw = str(comment or "").strip()
+    _clear = _raw == "-"
+    _text = "" if _clear else _raw[:1000]
+    _sid, _uname = int(server_id), str(username or "").strip()
+    _acc_id = None
+    with SessionLocal() as db:
+        _acc = (db.query(UserAccount)
+                .filter(UserAccount.server_id == _sid,
+                        func.lower(UserAccount.username) == _uname.lower())
+                .order_by(UserAccount.id)
+                .first())
+        if _acc:
+            _acc_id = int(_acc.id)
+    _mt = None
+    _reachable = False
+    try:
+        _mt = um.get_user_comment(_sid, _uname)
+        _reachable = _mt is not None
+    except Exception:  # noqa: BLE001 — خواندن ناموفق؛ فقط در ربات (اگر اکانت هست) ذخیره می‌شود
+        _mt = None
+        _reachable = False
+    if _reachable and _mt and not _clear:
+        if _acc_id is not None:
+            with SessionLocal() as db:
+                _a = db.get(UserAccount, _acc_id)
+                if _a and str(getattr(_a, "comment", "") or "") != _mt:
+                    _a.comment = _mt
+                    db.commit()
+        return {"server_id": _sid, "username": _uname, "account_id": _acc_id,
+                "comment": _mt, "source": "mikrotik", "pushed": False, "reachable": True}
+    if _acc_id is not None:
+        with SessionLocal() as db:
+            _a = db.get(UserAccount, _acc_id)
+            if _a:
+                _a.comment = _text
+                db.commit()
+    _pushed = False
+    if _reachable and (_text or _clear):
+        try:
+            _pushed = bool(um.set_user_comment(_sid, _uname, _text))
+        except Exception:  # noqa: BLE001 — در سینک دوره‌ای دوباره تلاش می‌شود
+            _pushed = False
+    return {"server_id": _sid, "username": _uname, "account_id": _acc_id,
+            "comment": _text, "source": "bot", "pushed": _pushed,
+            "reachable": _reachable}
+
+
 def refresh_account_expiry_from_server(account_id: int) -> Optional[datetime]:
     """خواندن تاریخ انقضای اکانت از user-profile روی MikroTik و ذخیره در دیتابیس.
 
