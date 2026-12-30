@@ -598,9 +598,10 @@ PROD_FIELD_FA = {
     "description": "توضیحات", "sort": "ترتیب نمایش",
 }
 PROD_NEW_STEPS = [
-    ("name", "📦 نام محصول را ارسال کنید:"),
-    ("price", "💰 قیمت به تومان را ارسال کنید:"),
-    ("duration_days", "⏱ مدت اعتبار به روز را ارسال کنید:"),
+    ("duration_days",
+     "⏱ مدت اعتبار به روز را ارسال کنید:\n\n"
+     "نام و قیمت محصول خودکار از روی مدت/حجم و فرمول قیمت (هر گیگ + هزینه "
+     "ماهانه سرور) ساخته می‌شود و از شما پرسیده نمی‌شود."),
     ("volume_gb", "📶 حجم به گیگابایت را ارسال کنید (0 = نامحدود):"),
     ("um_profile_name",
      "🔗 پروفایل User Manager روی MikroTik را از لیست انتخاب کنید:\n"
@@ -637,18 +638,27 @@ async def _prod_new_initial_profile_markup():
 
 
 def _create_product_from_new_buf(buf: dict, profile_name):
+    """ساخت محصول از بافر مراحل ساخت؛ نام و قیمت خودکار (نسخه 1.3.142).
+
+    نام از مدت/حجم («120 روز - 30 گیگ») و قیمت از فرمول پنل مدیریت
+    (هر گیگ + هزینه ماهانه سرور) ساخته می‌شود؛ از مدیر پرسیده نمی‌شود.
+    """
     _prof = (profile_name or "").strip()
+    _duration = _num(buf["duration_days"], "مدت")
+    _vol_bytes = int(_float(buf["volume_gb"], "حجم") * 1024**3)
     data = {
-        "name": buf["name"], "price": _num(buf["price"], "قیمت") * 10,
-        "duration_days": _num(buf["duration_days"], "مدت"),
-        "volume_bytes": int(_float(buf["volume_gb"], "حجم") * 1024**3),
+        "name": admin_service.um_profile_display_name(_duration, _vol_bytes),
+        "price": admin_service.um_profile_price_toman(_duration, _vol_bytes) * 10,
+        "duration_days": _duration,
+        "volume_bytes": _vol_bytes,
         "um_profile_name": None if _prof in ("-", "") else _prof,
     }
     return admin_service.create_product(data)
 
 
 def _product_new_success_text(p) -> str:
-    return (f"✅ محصول «{p.name}» ساخته شد (شناسه {p.id})."
+    return (f"✅ محصول «{p.name}» ساخته شد (شناسه {p.id}).\n"
+            f"💰 قیمت (فرمول خودکار): {rial(p.price)}"
             + (f"\n🔗 پروفایل MikroTik: {p.um_profile_name}" if p.um_profile_name else ""))
 
 
@@ -3487,7 +3497,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=back_only("adm:products"))
             return True
         _buf["_profile_server_id"] = _sid
-        set_state(context, "adm_prod_new", step=4, buf=_buf)
+        set_state(context, "adm_prod_new", step=len(PROD_NEW_STEPS) - 1, buf=_buf)
         _srv = admin_service.get_server(_sid)
         _srv_name = _srv.name if _srv else str(_sid)
         _foot = [[("✍️ ورود دستی نام پروفایل", "adm:prodnewprofmanual")],
@@ -3534,7 +3544,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await safe_edit(q, "⚠️ این مرحله منقضی شده است؛ ساخت محصول را از ابتدا شروع کنید.",
                             reply_markup=back_only("adm:products"))
             return True
-        set_state(context, "adm_prod_new_profile", step=4, buf=_buf)
+        set_state(context, "adm_prod_new_profile", step=len(PROD_NEW_STEPS) - 1, buf=_buf)
         await safe_edit(q, "🔗 نام دقیق پروفایل User Manager روی MikroTik را ارسال کنید (مثلاً 30day-100GB):\n"
                         "حجم/مدت/محدودیت‌های همین پروفایل روی سرور اعمال می‌شود و یوزر/پسورد خودکار ساخته و تحویل کاربر داده می‌شود.\n"
                         "برای ساخت خودکار توسط ربات (بدون پروفایل اختصاصی) «-» بفرستید.",
@@ -3547,7 +3557,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await safe_edit(q, "⚠️ این مرحله منقضی شده است؛ ساخت محصول را از ابتدا شروع کنید.",
                             reply_markup=back_only("adm:products"))
             return True
-        set_state(context, "adm_prod_new", step=4, buf=_buf)
+        set_state(context, "adm_prod_new", step=len(PROD_NEW_STEPS) - 1, buf=_buf)
         await safe_edit(q, PROD_NEW_STEPS[-1][1] + "\n\n🖥 سرور را انتخاب کنید:",
                         reply_markup=_prod_new_profile_server_keyboard())
     elif route == "prodpricebulk":
