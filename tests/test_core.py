@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.143")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.144")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.143" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.144" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.143" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.144" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -531,8 +531,8 @@ check("سؤالات اتصال همزمان/اکانت مجاز/پورسانت �
 check("نام و قیمت محصول جدید از مدیر پرسیده نمی‌شود (خودکار از مدت/حجم و فرمول)",
       "name" not in _step_keys and "price" not in _step_keys
       and _step_keys[0] == "duration_days")
-check("محصول به پروفایل MikroTik وصل می‌شود (مرحله و فیلد ویرایش)",
-      "um_profile_name" in _step_keys and "um_profile_name" in PROD_FIELD_FA)
+check("محصول به پروفایل MikroTik وصل می‌شود (خودکار در ساخت + فیلد ویرایش)",
+      "um_profile_name" not in _step_keys and "um_profile_name" in PROD_FIELD_FA)
 
 # تنظیمات سراسری معرف: پاداش ۱۰٪ + تخفیف خریدار ۱۰٪
 admin_service.set_setting("referral_reward_percent", "10")
@@ -1360,7 +1360,7 @@ _old_contact = admin_service.get_support_contact(_old_user_id)
 check("پشتیبان کاربر قدیمی از رسید تأییدشده قبلی بازیابی می‌شود",
       _old_contact and _old_contact["telegram_id"] == 2002)
 
-print("== انتخاب پروفایل محصول از لیست سرور هنگام تعریف محصول (نسخه 1.3.8) ==")
+print("== انتخاب/ساخت خودکار پروفایل محصول جدید از روی مدت/حجم (نسخه 1.3.144) ==")
 def _send_adm_text(_ctx, _text):
     _upd_t = _NS(effective_user=_NS(id=111),
                  message=_NS(text=_text, reply_text=_AMock()))
@@ -1381,64 +1381,59 @@ def _prod_by_name(_pname):
     return next((p for p in admin_service.list_products() if p.name == _pname), None)
 
 
-_orig_list_profiles = _adm_h.um.list_um_profiles
+_fake_detailed144 = [
+    {"name": "VIP30", "validity": "10d", "validity_seconds": 10 * 86400,
+     "starts_when": "first auth", "transfer_limit": 5 * 1024**3,
+     "limitations": [{"name": "VIP30", "transfer_limit": 5 * 1024**3,
+                      "rate_rx": "", "rate_tx": ""}]},
+    {"name": "OTHER", "validity": "30d", "validity_seconds": 30 * 86400,
+     "starts_when": "first auth", "transfer_limit": 100 * 1024**3,
+     "limitations": [{"name": "OTHER", "transfer_limit": 100 * 1024**3,
+                      "rate_rx": "", "rate_tx": ""}]},
+]
+_ens144 = []
+
+
+def _fake_ensure144(_sid, _name, _vol, _validity="30d"):
+    _ens144.append((_sid, _name, _vol, _validity))
+    return _name
+
+
+_orig_ld144 = _adm_h.um.list_um_profiles_detailed
+_orig_ex144 = _adm_h.um.ensure_profile_exact
+_orig_lp144 = _adm_h.um.list_um_profiles
+_adm_h.um.list_um_profiles_detailed = lambda _sid: list(_fake_detailed144)  # type: ignore
+_adm_h.um.ensure_profile_exact = _fake_ensure144  # type: ignore
 _adm_h.um.list_um_profiles = lambda _sid: ["VIP30", "OTHER"]  # type: ignore
-
-_ctx_p1 = _NS(user_data={}, bot=_AMock())
-_last_p1 = _fill_prod_new(_ctx_p1, 10, 5)
-_pick_reply = _last_p1.message.reply_text.call_args
-_pick_cbs = _markup_cbs(_pick_reply.kwargs.get("reply_markup"))
-check("بعد از حجم محصول، لیست پروفایل‌ها مستقیم نمایش داده می‌شود",
-      "adm:prodnewprof:VIP30" in _pick_cbs
-      and "adm:prodnewprofmanual" in _pick_cbs and "adm:prodnewprofauto" in _pick_cbs
-      and "adm:prodnewprofback" in _pick_cbs
-      and "از لیست انتخاب کنید" in str(_pick_reply.args[0]))
-
-_upd, _q = _fake_cb("adm:prodnewprofback", tg=111)
-_asyncio.run(_adm_h.handle_callback(_upd, _ctx_p1, "adm:prodnewprofback", 111))
-_srv_pick_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-check("با انتخاب سرور دیگر، سرورها برای خواندن پروفایل نمایش داده می‌شوند",
-      f"adm:prodnewsrv:{server_id}" in _srv_pick_cbs)
-_upd, _q = _fake_cb(f"adm:prodnewsrv:{server_id}", tg=111)
-_asyncio.run(_adm_h.handle_callback(_upd, _ctx_p1, f"adm:prodnewsrv:{server_id}", 111))
-_list_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-check("پروفایل‌های سرور به‌صورت دکمه‌ای نمایش داده می‌شوند",
-      "adm:prodnewprof:VIP30" in _list_cbs and "adm:prodnewprof:OTHER" in _list_cbs
-      and "adm:prodnewprofmanual" in _list_cbs)
-_upd, _q = _fake_cb("adm:prodnewprof:VIP30", tg=111)
-_asyncio.run(_adm_h.handle_callback(_upd, _ctx_p1, "adm:prodnewprof:VIP30", 111))
+try:
+    _ctx_p1 = _NS(user_data={}, bot=_AMock())
+    _last_p1 = _fill_prod_new(_ctx_p1, 10, 5)
+    _ctx_p2 = _NS(user_data={}, bot=_AMock())
+    _fill_prod_new(_ctx_p2, 20, 7)
+    _ctx_p3 = _NS(user_data={}, bot=_AMock())
+    _fill_prod_new(_ctx_p3, 30, 9)
+finally:
+    _adm_h.um.list_um_profiles_detailed = _orig_ld144  # type: ignore
+    _adm_h.um.ensure_profile_exact = _orig_ex144  # type: ignore
+    _adm_h.um.list_um_profiles = _orig_lp144  # type: ignore
 _prod_listed = _prod_by_name("10 روز - 5 گیگ")
-check("انتخاب پروفایل از لیست، محصول را با همان پروفایل می‌سازد",
+check("بعد از حجم، پروفایل هم‌مدت/هم‌حجم موجود خودکار انتخاب می‌شود (بدون پرسیدن از مدیر)",
       _prod_listed is not None and _prod_listed.um_profile_name == "VIP30"
       and _prod_listed.price == 550000
-      and "VIP30" in str(_q.edit_message_text.call_args.args[0])
-      and not _ctx_p1.user_data.get("state"))
-
-_ctx_p2 = _NS(user_data={}, bot=_AMock())
-_fill_prod_new(_ctx_p2, 20, 7)
-_upd, _q = _fake_cb("adm:prodnewprofmanual", tg=111)
-_asyncio.run(_adm_h.handle_callback(_upd, _ctx_p2, "adm:prodnewprofmanual", 111))
-_manual_prompt = str(_q.edit_message_text.call_args.args[0])
-check("با ورود دستی، راهنمای نام دقیق پروفایل نمایش داده می‌شود",
-      "نام دقیق پروفایل User Manager روی MikroTik را ارسال کنید" in _manual_prompt
-      and "30day-100GB" in _manual_prompt)
-_send_adm_text(_ctx_p2, "MANUALPROF")
+      and not _ctx_p1.user_data.get("state")
+      and "از لیست انتخاب کنید" not in str(_last_p1.message.reply_text.call_args.args[0]))
 _prod_manual = _prod_by_name("20 روز - 7 گیگ")
-check("نام پروفایل دستی محصول ذخیره می‌شود",
-      _prod_manual is not None and _prod_manual.um_profile_name == "MANUALPROF")
-
-_ctx_p3 = _NS(user_data={}, bot=_AMock())
-_fill_prod_new(_ctx_p3, 30, 9)
-_upd, _q = _fake_cb("adm:prodnewprofauto", tg=111)
-_asyncio.run(_adm_h.handle_callback(_upd, _ctx_p3, "adm:prodnewprofauto", 111))
+check("اگر پروفایل هم‌مشخصات در لیست نبود، توکنی ساخته و به محصول وصل می‌شود",
+      _prod_manual is not None and _prod_manual.um_profile_name == "20d-7g"
+      and any(c[1] == "20d-7g" and c[2] == 7 * 1024**3 and c[3] == "20d" for c in _ens144))
 _prod_auto = _prod_by_name("30 روز - 9 گیگ")
 check("ساخت خودکار ربات محصول بدون پروفایل اختصاصی می‌سازد",
       _prod_auto is not None and _prod_auto.um_profile_name == "30d-9g")
-_adm_h.um.list_um_profiles = _orig_list_profiles  # type: ignore
 for _pn in ("10 روز - 5 گیگ", "20 روز - 7 گیگ", "30 روز - 9 گیگ"):
     _pp = _prod_by_name(_pn)
     if _pp:
         admin_service.delete_product(_pp.id)
+
 
 print("== اکانت تست رایگان است و شماره کارت نمایش نمی‌دهد (نسخه 1.3.9) ==")
 def _outgoing_texts(_q, *_bots):
@@ -8193,22 +8188,26 @@ print("== نام و قیمت خودکار محصول جدید از روی مدت
 admin_service.set_um_profile_rates(per_gb_toman=5000, monthly_toman=30000)
 _ctx142 = _NS(user_data={}, bot=_AMock())
 _orig_lp142 = _adm_h.um.list_um_profiles
+_orig_ld142 = _adm_h.um.list_um_profiles_detailed
+_orig_ex142 = _adm_h.um.ensure_profile_exact
 _adm_h.um.list_um_profiles = lambda _sid: []  # type: ignore
+_adm_h.um.list_um_profiles_detailed = lambda _sid: []  # type: ignore
+_adm_h.um.ensure_profile_exact = lambda _sid, _n, _v, _val="30d": _n  # type: ignore
 try:
-    _fill_prod_new(_ctx142, 120, 30)
+    _last142 = _fill_prod_new(_ctx142, 120, 30)
 finally:
     _adm_h.um.list_um_profiles = _orig_lp142  # type: ignore
-_upd142, _q142 = _fake_cb("adm:prodnewprofauto", tg=111)
-_asyncio.run(_adm_h.handle_callback(
-    _upd142, _ctx142, "adm:prodnewprofauto", 111))
+    _adm_h.um.list_um_profiles_detailed = _orig_ld142  # type: ignore
+    _adm_h.um.ensure_profile_exact = _orig_ex142  # type: ignore
+_txt142 = "\n".join(str(c.args[0]) for c in _last142.message.reply_text.call_args_list)
 _p142 = _prod_by_name("120 روز - 30 گیگ")
 check("محصول ۱۲۰ روزه ۳۰ گیگ: اسم خودکار «120 روز - 30 گیگ» و قیمت با فرمول ساخته می‌شود",
       _p142 is not None
       and _p142.duration_days == 120
       and _p142.volume_bytes == 30 * 1024**3
       and _p142.price == 2700000
-      and "120 روز - 30 گیگ" in str(_q142.edit_message_text.call_args.args[0])
-      and "270,000 تومان" in str(_q142.edit_message_text.call_args.args[0]))
+      and "120 روز - 30 گیگ" in _txt142
+      and "270,000 تومان" in _txt142)
 
 print("== ساخت خودکار پروفایل/لیمیت/لینک وقتی پروفایل روی MikroTik نیست (نسخه 1.3.143) ==")
 check("نام توکنی پروفایل خودکار: 120 روز/30 گیگ ← 120d-30g و نامحدود ← unlimited",
@@ -8225,8 +8224,10 @@ def _fake_ensure143(server_id, profile_name, volume_bytes, validity="30d"):
 
 _orig_ex143 = _adm_h.um.ensure_profile_exact
 _orig_lp143b = _adm_h.um.list_um_profiles
+_orig_ld143 = _adm_h.um.list_um_profiles_detailed
 _adm_h.um.ensure_profile_exact = _fake_ensure143  # type: ignore
 _adm_h.um.list_um_profiles = lambda _sid: []  # type: ignore
+_adm_h.um.list_um_profiles_detailed = lambda _sid: []  # type: ignore
 try:
     _miss143 = admin_service.create_product({
         "name": "MissProf143Prod", "price": 1000, "duration_days": 30,
@@ -8235,18 +8236,12 @@ try:
     _got143 = provisioning._ensure_bound_profile(server_id, _miss143)  # noqa: SLF001
     _ctx143 = _NS(user_data={}, bot=_AMock())
     _fill_prod_new(_ctx143, 120, 30)
-    _upd143, _q143 = _fake_cb("adm:prodnewprofauto", tg=111)
-    _asyncio.run(_adm_h.handle_callback(
-        _upd143, _ctx143, "adm:prodnewprofauto", 111))
     _ctx143m = _NS(user_data={}, bot=_AMock())
     _fill_prod_new(_ctx143m, 10, 5)
-    _upd143m, _q143m = _fake_cb("adm:prodnewprofmanual", tg=111)
-    _asyncio.run(_adm_h.handle_callback(
-        _upd143m, _ctx143m, "adm:prodnewprofmanual", 111))
-    _send_adm_text(_ctx143m, "ManualMiss143")
 finally:
     _adm_h.um.ensure_profile_exact = _orig_ex143  # type: ignore
     _adm_h.um.list_um_profiles = _orig_lp143b  # type: ignore
+    _adm_h.um.list_um_profiles_detailed = _orig_ld143  # type: ignore
 _p143auto = _prod_by_name("120 روز - 30 گیگ")
 _p143man = _prod_by_name("10 روز - 5 گیگ")
 check("پروفایل وصل‌شده غایب موقع ساخت/تمدید اکانت خودکار با حجم/مدت محصول ساخته می‌شود",
@@ -8254,12 +8249,12 @@ check("پروفایل وصل‌شده غایب موقع ساخت/تمدید اک
       and _ens143[0]["name"] == "MissProf143"
       and _ens143[0]["volume"] == 10 * 1024**3
       and _ens143[0]["validity"] == "30d")
-check("ساخت محصول با «ساخت خودکار» و پروفایل دستی غایب: پروفایل+لیمیت+لینک خودکار ساخته می‌شود",
+check("ساخت محصول جدید: پروفایل هم‌مشخصات نبود خودکار توکنی ساخته و وصل می‌شود",
       _p143auto is not None and _p143auto.um_profile_name == "120d-30g"
       and any(c["name"] == "120d-30g" and c["volume"] == 30 * 1024**3
               and c["validity"] == "120d" for c in _ens143)
-      and _p143man is not None and _p143man.um_profile_name == "ManualMiss143"
-      and any(c["name"] == "ManualMiss143" and c["volume"] == 5 * 1024**3
+      and _p143man is not None and _p143man.um_profile_name == "10d-5g"
+      and any(c["name"] == "10d-5g" and c["volume"] == 5 * 1024**3
               and c["validity"] == "10d" for c in _ens143))
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

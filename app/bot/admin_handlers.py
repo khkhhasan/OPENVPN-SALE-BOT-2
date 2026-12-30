@@ -602,11 +602,10 @@ PROD_NEW_STEPS = [
      "⏱ مدت اعتبار به روز را ارسال کنید:\n\n"
      "نام و قیمت محصول خودکار از روی مدت/حجم و فرمول قیمت (هر گیگ + هزینه "
      "ماهانه سرور) ساخته می‌شود و از شما پرسیده نمی‌شود."),
-    ("volume_gb", "📶 حجم به گیگابایت را ارسال کنید (0 = نامحدود):"),
-    ("um_profile_name",
-     "🔗 پروفایل User Manager روی MikroTik را از لیست انتخاب کنید:\n"
-     "اگر پروفایل در لیست نبود «✍️ ورود دستی نام پروفایل» را بزنید و نام دقیق را ارسال کنید. "
-     "با «🧹 ساخت خودکار ربات» پروفایل و لیمیتیشن آن (مثل 120d-30g) خودکار روی سرور ساخته می‌شود."),
+    ("volume_gb",
+     "📶 حجم به گیگابایت را ارسال کنید (0 = نامحدود):\n"
+     "پروفایل MikroTik مناسبِ همین مدت و حجم هم خودکار پیدا یا ساخته می‌شود؛ "
+     "از شما پرسیده نمی‌شود."),
 ]
 
 
@@ -687,6 +686,66 @@ async def _ensure_created_product_profile(p, buf: dict) -> bool:
         return True
     except Exception:  # noqa: BLE001 — ساخت محصول نباید به‌خاطر سرور خراب شود
         return False
+
+
+async def _resolve_product_profile_for_new(buf: dict) -> str:
+    """پیدا/ساخت خودکار پروفایل UM محصول جدید از روی مدت+حجم (نسخه 1.3.144).
+
+    در لیست پروفایل‌های سرور (Validity + Transfer Limit لیمیتیشن لینک‌شده، با
+    پارس اسم به‌عنوان جایگزین) دنبال پروفایل هم‌مدت/هم‌حجم می‌گردد؛ اگر بود
+    همان انتخاب می‌شود و اگر نبود پروفایل توکنی (مثل 120d-30g) با لیمیتیشن و
+    لینکش همان لحظه روی سرور ساخته می‌شود. از مدیر هیچ سؤالی پرسیده نمی‌شود.
+    در خطای خواندن سرور، نام توکنی برمی‌گردد و موقع اولین فروش ساخته می‌شود.
+    """
+    try:
+        _duration = _num(buf.get("duration_days"), "مدت")
+        _vol = int(_float(buf.get("volume_gb"), "حجم") * 1024**3)
+    except Exception:  # noqa: BLE001 — اعتبارسنجی عددی در ساخت محصول انجام می‌شود
+        return ""
+    _token = admin_service.um_profile_token_name(_duration, _vol)
+    _sid = int((buf or {}).get("_profile_server_id") or 0)
+    if not _sid:
+        _act = [sv for sv in admin_service.list_servers() if sv.is_active]
+        if not _act:
+            return _token
+        _sid = int(_act[0].id)
+    try:
+        _rows = await asyncio.to_thread(um.list_um_profiles_detailed, _sid)
+    except Exception:  # noqa: BLE001 — موقع فروش ساخته می‌شود
+        return _token
+
+    def _gbkey(v) -> int:
+        _v = int(v or 0)
+        return int(_v / 1024**3 + 0.5) if _v else 0
+
+    _match = None
+    for _r in _rows or []:
+        _parsed = admin_service.parse_um_profile_name(_r.get("name") or "")
+        if _r.get("validity_seconds"):
+            _days = max(1, -(-int(_r["validity_seconds"]) // 86400))
+        elif _parsed.get("days"):
+            _d = float(_parsed["days"])
+            _days = max(1, int(_d) if _d == int(_d) else int(_d) + 1)
+        else:
+            continue
+        _rvol = int(_r.get("transfer_limit") or 0)
+        if not _rvol and _parsed.get("gb"):
+            _rvol = int(float(_parsed["gb"]) * 1024**3)
+        if _days == int(_duration) and _gbkey(_rvol) == _gbkey(_vol):
+            if str(_r.get("name") or "") == _token:
+                _match = _token
+                break
+            if _match is None:
+                _match = str(_r.get("name") or "")
+    if _match:
+        return _match
+    try:
+        await asyncio.to_thread(
+            um.ensure_profile_exact, _sid, _token, _vol,
+            f"{max(1, int(_duration))}d")
+    except Exception:  # noqa: BLE001 — موقع اولین فروش ساخته می‌شود
+        pass
+    return _token
 
 
 def _product_new_success_text(p) -> str:
@@ -4882,10 +4941,6 @@ async def _finish_step(update, context, steps, state, text, next_prompt_reply):
                 InlineKeyboardButton("✅ بله — اتصال امن (API-SSL)", callback_data="adm:srvsslnew:1"),
                 InlineKeyboardButton("❌ خیر — API معمولی", callback_data="adm:srvsslnew:0"),
             ]])
-        elif state.get("kind") == "adm_prod_new" and steps[step][0] == "um_profile_name":
-            markup, _srv_name = await _prod_new_initial_profile_markup()
-            if _srv_name:
-                _prompt += f"\n🖥 پروفایل‌های سرور «{_srv_name}» نمایش داده شده است."
         await update.message.reply_text(_prompt, reply_markup=markup)
         return None
     clear_state(context)
@@ -5357,7 +5412,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if buf is None:
             return True
         try:
-            p = _create_product_from_new_buf(buf, buf.get("um_profile_name"))
+            _prof144 = await _resolve_product_profile_for_new(buf)
+            p = _create_product_from_new_buf(buf, _prof144 or buf.get("um_profile_name"))
         except ValueError as e:
             await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only("adm:products"))
             return True
