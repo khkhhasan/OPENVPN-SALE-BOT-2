@@ -9325,4 +9325,47 @@ _asyncio.run(_usr_h.handle_callback(_upd162f, _ctx162f, "referral", 888261))
 _162fcbs = _markup_cbs(_q162f.edit_message_text.call_args.kwargs.get("reply_markup"))
 check("پنل معرفی: کاربر بدون معرف دکمه «ثبت معرف من» دارد، دارای معرف ندارد",
       "setref" in _162ecbs and "setref" not in _162fcbs)
+print("== جستجوی معرف در کاربران میکروتیک (نام اکانت) (نسخه 1.3.163) ==")
+with SessionLocal() as _db163:
+    _db163.add(User(telegram_id=888270, first_name="Owner163", username="owner163"))
+    _db163.add(User(telegram_id=888271, first_name="Target163", username="target163"))
+    _db163.add(User(telegram_id=888272, first_name="Picker163", username="picker163"))
+    _db163.commit()
+    _owner163_id = _db163.query(User).filter_by(telegram_id=888270).first().id
+    _target163_id = _db163.query(User).filter_by(telegram_id=888271).first().id
+    _picker163_id = _db163.query(User).filter_by(telegram_id=888272).first().id
+    _db163.add(UserAccount(user_id=_owner163_id, username="vpnowner270",
+                           password_encrypted="", server_id=server_id, status="active",
+                           volume_limit_bytes=10 * 1024 ** 3))
+    _db163.add(UserAccount(user_id=None, username="vpnorphan270",
+                           password_encrypted="", server_id=server_id, status="active",
+                           is_imported=True, volume_limit_bytes=10 * 1024 ** 3))
+    _db163.commit()
+_srch163 = referral_svc.search_users_for_ref("vpnowner270", exclude_user_id=_target163_id)
+_srch163p = referral_svc.search_users_for_ref("vpnowner", exclude_user_id=_target163_id)
+_srch163o = referral_svc.search_users_for_ref("vpnorphan270", exclude_user_id=_target163_id)
+_found163 = referral_svc.find_user_for_admin_ref("vpnowner270", exclude_user_id=_target163_id)
+check("جستجوی معرف نام اکانت میکروتیک را پیدا و صاحبش را برمی‌گرداند",
+      [c["id"] for c in _srch163] == [_owner163_id]
+      and [c["id"] for c in _srch163p] == [_owner163_id]
+      and _found163 is not None and _found163.id == _owner163_id
+      and _srch163o == [])
+# مسیر پنل مدیریت: نام اکانت میکروتیک مستقیم معرف کاربر هدف می‌شود
+_ctx163 = _NS(user_data={"state": {"kind": "adm_user_referrer", "user_id": _target163_id}},
+              bot=_AMock())
+_upd163 = _NS(message=_NS(text="vpnowner270", reply_text=_AMock()),
+              effective_user=_NS(id=111))
+_asyncio.run(_adm_h.handle_text(_upd163, _ctx163, _ctx163.user_data["state"], "vpnowner270"))
+with SessionLocal() as _db163b:
+    _trow163 = _db163b.get(User, _target163_id)
+check("مدیر با نام اکانت میکروتیک معرف کاربر را تعیین کرد",
+      _trow163.referrer_id == _owner163_id)
+# مسیر کاربر: بخشی از نام اکانت میکروتیک → لیست انتخاب صاحب اکانت
+_ctx163c = _NS(user_data={"state": {"kind": "ref_ask"}}, bot=_AMock())
+_upd163c = _NS(message=_NS(text="vpnowner", reply_text=_AMock()),
+               effective_user=_NS(id=888272))
+_asyncio.run(_usr_h.handle_text(_upd163c, _ctx163c, _ctx163c.user_data["state"], "vpnowner"))
+_163ccbs = _markup_cbs(_upd163c.message.reply_text.call_args.kwargs.get("reply_markup"))
+check("کاربر هم با نام اکانت میکروتیک معرفش را از لیست انتخاب می‌کند",
+      "refpick:888270" in _163ccbs)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

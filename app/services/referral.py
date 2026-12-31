@@ -12,7 +12,7 @@ from typing import Optional
 from sqlalchemy import String, func, or_, select
 
 from app.database import SessionLocal
-from app.models import AuditLog, SystemSetting, User
+from app.models import AuditLog, SystemSetting, User, UserAccount
 
 REWARD_KEY = "referral_reward_percent"
 DISCOUNT_KEY = "referral_discount_percent"
@@ -104,6 +104,18 @@ def find_user_for_admin_ref(identifier, exclude_user_id: Optional[int] = None) -
             if u and u.id != exclude_user_id:
                 db.expunge(u)
                 return u
+    # نام کاربری MikroTik (نام اکانت) → صاحب اکانت در ربات (نسخه 1.3.163)
+    with SessionLocal() as db:
+        _acc = (db.query(UserAccount)
+                .filter(UserAccount.user_id.is_not(None),
+                        func.lower(UserAccount.username) == s.lower())
+                .order_by(UserAccount.id)
+                .first())
+        if _acc:
+            u = db.get(User, _acc.user_id)
+            if u and u.id != exclude_user_id:
+                db.expunge(u)
+                return u
     return find_referrer(s, exclude_user_id=exclude_user_id)
 
 
@@ -122,7 +134,11 @@ def search_users_for_ref(query, exclude_user_id: Optional[int] = None,
     _digits = "".join(ch for ch in s if ch.isdigit())
     _conds = [func.lower(User.username).like(_like),
               func.lower(User.first_name).like(_like),
-              func.lower(User.last_name).like(_like)]
+              func.lower(User.last_name).like(_like),
+              # کاربران میکروتیک: تطابق با نام اکانت (ایمپورت‌شده/claimed) → صاحب اکانت (نسخه 1.3.163)
+              User.id.in_(select(UserAccount.user_id).where(
+                  UserAccount.user_id.is_not(None),
+                  func.lower(UserAccount.username).like(_like)))]
     if s.isdigit():
         _conds.append(func.cast(User.telegram_id, String).like(f"%{s}%"))
     if len(_digits) >= 3:
