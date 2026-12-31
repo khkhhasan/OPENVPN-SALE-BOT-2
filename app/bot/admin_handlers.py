@@ -1836,11 +1836,12 @@ async def _fetch_all_mkt_items():
 
 
 def _allmkt_filtered(items: list, flt: str) -> list:
-    """فیلتر نمای همه سرورها: all | exp_valid | exp_expired | disabled | q_<بخشی از یوزر>."""
+    """فیلتر نمای همه سرورها: all | exp_valid | exp_expired | disabled | q_<بخشی از یوزر/کامنت>."""
     if flt.startswith("q_"):
         _sq = flt[2:].lower()
         return ([i for i in items
-                 if _sq in str(i.get("username") or "").lower()]
+                 if _sq in str(i.get("username") or "").lower()
+                 or _sq in str(i.get("comment") or "").lower().replace(" ", "")]
                 if _sq else list(items))
     if flt == "exp_valid":
         return [i for i in items if i.get("expiry_category") == "valid"]
@@ -2276,12 +2277,13 @@ def _sanitize_search_q(text: str) -> str:
 
 
 def _mkt_filtered_items(data: dict, flt: str) -> list[dict]:
-    """فیلتر فهرست یک سرور: all | disabled | q_<بخشی از نام کاربری> (جستجوی قسمتی)."""
+    """فیلتر فهرست یک سرور: all | disabled | q_<بخشی از نام کاربری/کامنت> (جستجوی قسمتی)."""
     items = data.get("items") or []
     if flt.startswith("q_"):
         _sq = flt[2:].lower()
         return ([i for i in items
-                 if _sq in str(i.get("username") or "").lower()]
+                 if _sq in str(i.get("username") or "").lower()
+                 or _sq in str(i.get("comment") or "").lower().replace(" ", "")]
                 if _sq else list(items))
     if flt == "onlymk":
         return [i for i in items if not i.get("in_bot")]
@@ -5586,11 +5588,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _sid124 = int(state.get("sid") or 0)
         if not _sq124:
             await update.message.reply_text(
-                "⚠️ عبارت جستجو خالی است؛ بخشی از نام کاربری را بفرستید.",
+                "⚠️ عبارت جستجو خالی است؛ بخشی از نام کاربری یا کامنت را بفرستید.",
                 reply_markup=back_only(f"adm:mktlist:{_sid124}:1:all"))
             return True
         await update.message.reply_text(
-            f"🔍 جستجو: «{_sq124}»\nروی دکمه بزنید تا کاربران این سرور که نام کاربری‌شان این بخش را دارد نشان داده شوند:",
+            f"🔍 جستجو: «{_sq124}»\nروی دکمه بزنید تا کاربران این سرور که نام کاربری یا کامنت‌شان این بخش را دارد نشان داده شوند:",
             reply_markup=menu(
                 [[(f"🔍 مشاهده نتایج «{_sq124}»", f"adm:mktlist:{_sid124}:1:q_{_sq124}")]],
                 f"adm:mktlist:{_sid124}:1:all"))
@@ -5601,11 +5603,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _sq124 = _sanitize_search_q(text)
         if not _sq124:
             await update.message.reply_text(
-                "⚠️ عبارت جستجو خالی است؛ بخشی از نام کاربری را بفرستید.",
+                "⚠️ عبارت جستجو خالی است؛ بخشی از نام کاربری یا کامنت را بفرستید.",
                 reply_markup=back_only("adm:allusersmkt"))
             return True
         await update.message.reply_text(
-            f"🔍 جستجو: «{_sq124}»\nروی دکمه بزنید تا کاربران همه سرورها که نام کاربری‌شان این بخش را دارد نشان داده شوند:",
+            f"🔍 جستجو: «{_sq124}»\nروی دکمه بزنید تا کاربران همه سرورها که نام کاربری یا کامنت‌شان این بخش را دارد نشان داده شوند:",
             reply_markup=menu(
                 [[(f"🔍 مشاهده نتایج «{_sq124}»", f"adm:allmktflt:q_{_sq124}")]],
                 "adm:allusersmkt"))
@@ -5775,7 +5777,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 return (f"👤 {_nm} ({_un}) — #{u['telegram_id']}", f"adm:user:{u['id']}")
 
             await update.message.reply_text(
-                "⚠️ با این عبارت نتیجه‌ای پیدا نشد. بخشی از نام/نام کاربری/شماره را بزنید "
+                "⚠️ با این عبارت نتیجه‌ای پیدا نشد. بخشی از نام/نام کاربری/شماره/کامنت را بزنید "
                 "یا از لیست زیر کاربر را انتخاب کنید:",
                 reply_markup=list_keyboard([_lbl(u) for u in recent], "adm:users"))
             return True

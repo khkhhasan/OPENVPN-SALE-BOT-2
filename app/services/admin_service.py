@@ -1728,10 +1728,11 @@ def _search_norm(v) -> str:
 
 def search_users(query: str, limit: int = 20,
                  support_admin_id: Optional[int] = None) -> list[dict]:
-    """جستجوی تقریبی کاربر با بخشی از نام/نام خانوادگی/نام کاربری/شماره/یوزر OpenVPN.
+    """جستجوی تقریبی کاربر با بخشی از نام/نام خانوادگی/نام کاربری/شماره/یوزر OpenVPN/کامنت اکانت.
 
     لازم نیست نام کامل را بدانید: بخشی از نام (با یا بدون فاصله، با @ یا بی‌آن،
-    با حروف فارسی/عربی متفاوت) هم نتیجه می‌دهد؛ نتایج بر اساس میزان تطابق مرتب می‌شوند.
+    با حروف فارسی/عربی متفاوت) یا بخشی از کامنت اکانت (نسخه 1.3.168) هم نتیجه
+    می‌دهد؛ نتایج بر اساس میزان تطابق مرتب می‌شوند.
     """
     raw = (query or "").strip()
     if not raw:
@@ -1746,11 +1747,14 @@ def search_users(query: str, limit: int = 20,
         if support_admin_id is not None:
             _users_q = _users_q.where(User.support_admin_id == support_admin_id)
         users = db.scalars(_users_q).all()
-        # نام‌های کاربری OpenVPN هر مالک (برای جستجو با بخشی از یوزر سرویس)
+        # نام‌های کاربری OpenVPN و کامنت‌های هر مالک (برای جستجو با بخشی از یوزر سرویس
+        # یا بخشی از کامنت اکانت — نسخه 1.3.168)
         acc_names: dict[int, list[str]] = {}
+        acc_comments: dict[int, list[str]] = {}
         for a in db.scalars(select(UserAccount).where(
                 UserAccount.user_id.is_not(None))).all():
             acc_names.setdefault(a.user_id, []).append(str(a.username or ""))
+            acc_comments.setdefault(a.user_id, []).append(str(getattr(a, "comment", "") or ""))
         scored = []
         for u in users:
             score = 0
@@ -1781,6 +1785,13 @@ def search_users(query: str, limit: int = 20,
                 if q_norm and _an_n and q_norm in _an_n:
                     score = max(score, 55)
                     break
+            # جستجو با بخشی از کامنت اکانت (نسخه 1.3.168)
+            for _cm in acc_comments.get(u.id, []):
+                _cm_n = _search_norm(_cm)
+                if q_norm and _cm_n and (q_norm in _cm_n
+                                         or (q_nospace and q_nospace in _cm_n.replace(" ", ""))):
+                    score = max(score, 40)
+                    break
             if score:
                 scored.append((score, u))
         scored.sort(key=lambda t: (t[0], t[1].joined_at or _now(), t[1].id), reverse=True)
@@ -1794,7 +1805,8 @@ def search_unclaimed_accounts(query: str, limit: int = 20) -> list[dict]:
     """جستجو در اکانت‌های ایمپورت‌شده از MikroTik که هنوز مالک تلگرام ندارند (user_id خالی).
 
     این اکانت‌ها کاربر تلگرام نیستند پس در search_users دیده نمی‌شوند؛ جستجو با بخشی از
-    نام کاربری OpenVPN آن‌ها را پیدا می‌کند تا مدیر شعبه اکانت را باز و کد Claim بسازد.
+    نام کاربری OpenVPN یا بخشی از کامنت اکانت (نسخه 1.3.168) آن‌ها را پیدا می‌کند
+    تا مدیر شعبه اکانت را باز و کد Claim بسازد.
     """
     raw = (query or "").strip()
     if not raw:
@@ -1809,7 +1821,9 @@ def search_unclaimed_accounts(query: str, limit: int = 20) -> list[dict]:
         out = []
         for a in rows:
             n = _search_norm(a.username)
-            if n and (q_norm in n or (q_nospace and q_nospace in n.replace(" ", ""))):
+            c = _search_norm(getattr(a, "comment", "") or "")
+            if (n and (q_norm in n or (q_nospace and q_nospace in n.replace(" ", "")))) or \
+               (c and (q_norm in c or (q_nospace and q_nospace in c.replace(" ", "")))):
                 out.append(_account_dict(db, a))
         return out[:max(1, int(limit or 20))]
 

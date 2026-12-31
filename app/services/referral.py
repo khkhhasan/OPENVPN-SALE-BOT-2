@@ -147,7 +147,11 @@ def search_users_for_ref(query, exclude_user_id: Optional[int] = None,
               # کاربران میکروتیک: تطابق با نام اکانت (ایمپورت‌شده/claimed) → صاحب اکانت (نسخه 1.3.163)
               User.id.in_(select(UserAccount.user_id).where(
                   UserAccount.user_id.is_not(None),
-                  func.lower(UserAccount.username).like(_like)))]
+                  func.lower(UserAccount.username).like(_like))),
+              # جستجو با بخشی از کامنت اکانت → صاحب اکانت (نسخه 1.3.168)
+              User.id.in_(select(UserAccount.user_id).where(
+                  UserAccount.user_id.is_not(None),
+                  func.lower(UserAccount.comment).like(_like)))]
     if s.isdigit():
         _conds.append(func.cast(User.telegram_id, String).like(f"%{s}%"))
     if len(_digits) >= 3:
