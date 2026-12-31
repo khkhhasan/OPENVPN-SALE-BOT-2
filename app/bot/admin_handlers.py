@@ -1285,9 +1285,14 @@ async def _show_user_card(update: Update, tg_id: int, user_id: int, notice: str 
         return
     _sup = card.get("support_admin") or {}
     _sup_text = (_sup.get("display_name") or "—") if _sup else "ثبت نشده"
+    _refc159 = card.get("referrer") or {}
+    _ref_text159 = (f"{_refc159.get('first_name') or ''} "
+                    f"(@{_refc159.get('username') or '—'} — #{_refc159.get('telegram_id')})"
+                    if _refc159 else "ثبت نشده")
     lines = [f"👤 کاربر: {card['first_name'] or ''} {card['last_name'] or ''}",
              f"تلگرام: @{card['username'] or '—'} (#{card['telegram_id']})",
              f"پشتیبان فروش: {_sup_text}",
+             f"🎁 معرف: {_ref_text159}",
              f"وضعیت: {status_fa(card['status'])}",
              f"💰 موجودی: {rial(card['balance'])}",
              f"📈 مجموع خرید: {rial(card['total_purchases'])}",
@@ -1324,6 +1329,7 @@ async def _show_user_card(update: Update, tg_id: int, user_id: int, notice: str 
     rows = [
         [("⛔ مسدود/رفع مسدود", f"adm:userblock:{user_id}")],
         [("💰 اصلاح موجودی کیف پول", f"adm:userwallet:{user_id}")],
+        [("🎁 تعیین معرف", f"adm:userref:{user_id}")],
         [("✉️ ارسال پیام اختصاصی", f"adm:usersend:{user_id}")],
     ] + _acc_rows
     await safe_edit(update.callback_query, "\n".join(lines) + notice,
@@ -4319,6 +4325,25 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         set_state(context, "adm_send_user", user_id=_uid)
         await safe_edit(q, "✉️ پیام اختصاصی برای کاربر را ارسال کنید:",
                         reply_markup=back_only("admin"))
+    elif route.startswith("userref:"):
+        # تعیین/تغییر/پاک‌کردن معرف کاربر از پنل مدیریت (نسخه 1.3.159)
+        if await _deny(update, tg_id, "users"):
+            return True
+        _uid = int(route.split(":")[1])
+        if not _can_manage_user(tg_id, _uid):
+            await safe_edit(q, "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
+                            reply_markup=back_only("adm:users"))
+            return True
+        set_state(context, "adm_user_referrer", user_id=_uid)
+        _card159 = admin_service.get_user_card(_uid, _support_scope_id(tg_id))
+        _ref159 = (_card159 or {}).get("referrer") or {}
+        _cur159 = (f"{_ref159.get('first_name') or ''} (@{_ref159.get('username') or '—'})"
+                   if _ref159 else "ثبت نشده")
+        _nm159 = ((_card159 or {}).get("first_name") or "")
+        await safe_edit(q, f"🎁 معرف فعلی {_nm159}: {_cur159}\n\n"
+                        "معرف جدید را ارسال کنید: آیدی عددی تلگرام، @نام‌کاربری یا شماره موبایل.\n"
+                        "برای پاک‌کردن معرف کاربر: -",
+                        reply_markup=back_only(f"adm:user:{_uid}"))
     elif route.startswith("user:"):
         await _show_user_card(update, tg_id, int(route.split(":")[1]))
     elif route.startswith("accconc:"):
@@ -5472,6 +5497,32 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 "آپدیت، سرور، گواهی، پیام همگانی.",
                 reply_markup=list_keyboard([("🔍 جستجوی دوباره", "adm:setsearch")],
                                            "admin", cols=2))
+        return True
+
+    if kind == "adm_user_referrer":
+        _uid159 = int(state.get("user_id") or 0)
+        if not _can_manage_user(tg_id, _uid159):
+            await update.message.reply_text(
+                "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
+                reply_markup=back_only("adm:users"))
+            return True
+        clear_state(context)
+        from app.services import referral as _refsvc159
+        _txt159 = text.strip()
+        if _txt159 == "-":
+            _ok159, _msg159 = _refsvc159.admin_set_referrer(_uid159, None, tg_id)
+        else:
+            _refu159 = _refsvc159.find_user_for_admin_ref(
+                _txt159, exclude_user_id=_uid159)
+            if not _refu159:
+                await update.message.reply_text(
+                    "⚠️ کاربری با این آیدی/نام‌کاربری/شماره موبایل یافت نشد.",
+                    reply_markup=back_only(f"adm:user:{_uid159}"))
+                return True
+            _ok159, _msg159 = _refsvc159.admin_set_referrer(_uid159, _refu159.id, tg_id)
+        await update.message.reply_text(
+            ("✅ " if _ok159 else "⚠️ ") + _msg159,
+            reply_markup=back_only(f"adm:user:{_uid159}"))
         return True
 
     if kind == "adm_user_wallet1":

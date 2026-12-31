@@ -12,7 +12,7 @@ from typing import Optional
 from sqlalchemy import func, select
 
 from app.database import SessionLocal
-from app.models import SystemSetting, User
+from app.models import AuditLog, SystemSetting, User
 
 REWARD_KEY = "referral_reward_percent"
 DISCOUNT_KEY = "referral_discount_percent"
@@ -88,6 +88,63 @@ def set_referrer_by_telegram_id(user_id: int, ref_tg_id: int) -> bool:
         user.referral_prompted = True
         db.commit()
         return True
+
+
+def find_user_for_admin_ref(identifier, exclude_user_id: Optional[int] = None) -> Optional[User]:
+    """یافتن کاربر برای تعیین معرف از پنل مدیریت (نسخه 1.3.159).
+
+    ورودی می‌تواند آیدی عددی تلگرام، @نام‌کاربری یا شماره موبایل باشد
+    (ارقام فارسی/عربی هم پذیرفته می‌شود).
+    """
+    s = str(identifier or "").strip().translate(
+        str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    if s.isdigit():
+        with SessionLocal() as db:
+            u = db.scalar(select(User).where(User.telegram_id == int(s)))
+            if u and u.id != exclude_user_id:
+                db.expunge(u)
+                return u
+    return find_referrer(s, exclude_user_id=exclude_user_id)
+
+
+def admin_set_referrer(user_id: int, ref_user_id, actor_tg=None) -> tuple[bool, str]:
+    """تعیین/تغییر/پاک‌کردن معرف کاربر از پنل مدیریت (نسخه 1.3.159).
+
+    ref_user_id=None یعنی پاک‌کردن معرف. خودارجاعی و چرخهٔ معرف رد می‌شود.
+    """
+    with SessionLocal() as db:
+        user = db.get(User, int(user_id))
+        if not user:
+            return False, "کاربر یافت نشد"
+        _old159 = user.referrer_id
+        if ref_user_id is None:
+            user.referrer_id = None
+            user.referral_prompted = True
+            db.add(AuditLog(
+                actor_type="admin", actor_id=actor_tg, action="referrer_cleared",
+                entity="user", entity_id=user.id,
+                detail={"previous_referrer_id": _old159}))
+            db.commit()
+            return True, "معرف کاربر پاک شد"
+        ref = db.get(User, int(ref_user_id))
+        if not ref:
+            return False, "کاربر معرف یافت نشد"
+        if ref.id == user.id:
+            return False, "کاربر نمی‌تواند معرف خودش باشد"
+        _cur159, _seen159 = ref, set()
+        while _cur159 is not None and _cur159.id not in _seen159:
+            _seen159.add(_cur159.id)
+            if _cur159.id == user.id:
+                return False, "این انتخاب چرخهٔ معرف ایجاد می‌کند و ممکن نیست"
+            _cur159 = db.get(User, _cur159.referrer_id) if _cur159.referrer_id else None
+        user.referrer_id = ref.id
+        user.referral_prompted = True
+        db.add(AuditLog(
+            actor_type="admin", actor_id=actor_tg, action="referrer_set_by_admin",
+            entity="user", entity_id=user.id,
+            detail={"previous_referrer_id": _old159, "new_referrer_id": ref.id}))
+        db.commit()
+        return True, f"معرف کاربر تعیین شد: {ref.first_name or ref.username or ref.telegram_id}"
 
 
 _FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")

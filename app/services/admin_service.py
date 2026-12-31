@@ -2103,6 +2103,7 @@ def get_user_card(user_id: int,
         if _resolve_support_admin_id(db, u) != support_admin_id and support_admin_id is not None:
             return None
         support_admin = _admin_contact(db, db.get(Admin, u.support_admin_id)) if u.support_admin_id else None
+        _ref159 = db.get(User, u.referrer_id) if u.referrer_id else None
         accs = db.scalars(select(UserAccount).where(
             UserAccount.user_id == u.id).order_by(UserAccount.id)).all()
         return {
@@ -2112,6 +2113,9 @@ def get_user_card(user_id: int,
             "total_purchases": u.total_purchases,
             "balance": wallet_svc.compute_balance(db, u.id),
             "referrer_id": u.referrer_id, "auto_renew": bool(u.auto_renew),
+            "referrer": ({"id": _ref159.id, "first_name": _ref159.first_name,
+                         "username": _ref159.username,
+                         "telegram_id": _ref159.telegram_id} if _ref159 else None),
             "support_admin_id": u.support_admin_id,
             "support_admin": support_admin,
             "joined_at": _aware(u.joined_at),

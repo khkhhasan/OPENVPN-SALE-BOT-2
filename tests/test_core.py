@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.158")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.159")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.158" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.159" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.158" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.159" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9179,4 +9179,46 @@ check("لینک دعوت کاربر داخل <code> است و دکمه «📋 ک
       "<code>https://t.me/TestBot?start=ref_888012</code>" in _158txt
       and _158copies == ["https://t.me/TestBot?start=ref_888012"]
       and _158args.kwargs.get("parse_mode") == "HTML")
+print("== تعیین معرف کاربر از پنل مدیریت (نسخه 1.3.159) ==")
+with SessionLocal() as _db159:
+    _db159.add(User(telegram_id=888210, first_name="RefA159", username="reftg159"))
+    _db159.add(User(telegram_id=888211, first_name="UserB159", username="userb159"))
+    _db159.add(User(telegram_id=888212, first_name="UserC159", username="userc159"))
+    _db159.commit()
+    _ua159_id = _db159.query(User).filter_by(telegram_id=888210).first().id
+    _ub159_id = _db159.query(User).filter_by(telegram_id=888211).first().id
+    _uc159_id = _db159.query(User).filter_by(telegram_id=888212).first().id
+_found159 = referral_svc.find_user_for_admin_ref("888210")
+_found159b = referral_svc.find_user_for_admin_ref("@reftg159", exclude_user_id=_ub159_id)
+_ok159a, _msg159a = referral_svc.admin_set_referrer(_ub159_id, _ua159_id, 111)
+_card159 = admin_service.get_user_card(_ub159_id)
+check("مدیر معرف کاربر را تعیین کرد و در کارت کاربر نمایش داده می‌شود",
+      _found159 is not None and _found159.id == _ua159_id
+      and _found159b is not None and _found159b.id == _ua159_id
+      and _ok159a and (_card159.get("referrer") or {}).get("telegram_id") == 888210)
+_ok_self159, _ = referral_svc.admin_set_referrer(_ua159_id, _ua159_id, 111)
+_ok_cycle159, _ = referral_svc.admin_set_referrer(_ua159_id, _ub159_id, 111)
+check("خودارجاعی و چرخه معرف رد می‌شود",
+      _ok_self159 is False and _ok_cycle159 is False)
+_ok_clear159, _msg159c = referral_svc.admin_set_referrer(_ub159_id, None, 111)
+with SessionLocal() as _db159b:
+    _brow159 = _db159b.get(User, _ub159_id)
+    _aud159 = (_db159b.query(_AL157)
+               .filter_by(entity="user", entity_id=_ub159_id).count())
+check("پاک‌کردن معرف از پنل مدیریت انجام و در لاگ ثبت شد",
+      _ok_clear159 and _brow159.referrer_id is None and _aud159 >= 2)
+_upd159, _q159 = _fake_cb(f"adm:userref:{_ub159_id}", tg=111)
+_ctx159 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd159, _ctx159, f"adm:userref:{_ub159_id}", 111))
+_159state = _ctx159.user_data.get("state") or {}
+_159prompt = str(_q159.edit_message_text.call_args.args[0])
+check("دکمه «تعیین معرف» در کارت کاربر فلو تعیین معرف را باز می‌کند",
+      _159state.get("kind") == "adm_user_referrer" and "معرف فعلی" in _159prompt
+      and "adm:userref:" in _read157("app/bot/admin_handlers.py"))
+_upd159b = _NS(message=_NS(text="۸۸۸۲۱۰", reply_text=_AMock()), effective_user=_NS(id=111))
+_asyncio.run(_adm_h.handle_text(_upd159b, _ctx159, _ctx159.user_data["state"], "۸۸۸۲۱۰"))
+with SessionLocal() as _db159z:
+    _brow159z = _db159z.get(User, _ub159_id)
+check("تعیین معرف از پنل با آیدی تلگرام فارسی هم انجام شد",
+      _brow159z.referrer_id == _ua159_id)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
