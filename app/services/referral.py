@@ -156,6 +156,150 @@ def search_users_for_ref(query, exclude_user_id: Optional[int] = None,
         return out
 
 
+def resolve_mikrotik_referrer_user(server_id: int, username: str) -> Optional[int]:
+    """کاربر رباتِ نمایندهٔ کاربر میکروتیک (نسخه 1.3.164).
+
+    اگر اکانت MikroTik مالک ربات داشته باشد همان؛ وگرنه رکورد کاربر ربات برای
+    او ساخته می‌شود (telegram_id منفی یکتا، نام = نام کاربری میکروتیک) و اکانت
+    ایمپورت‌شده‌اش به همان رکورد وصل می‌گردد — یعنی کاربر میکروتیک جزو کاربران
+    ربات می‌آید و قابل انتخاب به‌عنوان معرف می‌شود.
+    """
+    _uname = str(username or "").strip()
+    if not _uname:
+        return None
+    with SessionLocal() as db:
+        acc = (db.query(UserAccount)
+               .filter(UserAccount.server_id == int(server_id),
+                       func.lower(UserAccount.username) == _uname.lower())
+               .order_by(UserAccount.id)
+               .first())
+        if acc and acc.user_id:
+            return int(acc.user_id)
+        ph = db.scalar(select(User).where(
+            User.telegram_id < 0,
+            func.lower(User.first_name) == _uname.lower()))
+        if ph:
+            if acc and not acc.user_id:
+                acc.user_id = ph.id
+                db.commit()
+            return int(ph.id)
+        _neg = db.scalar(select(func.count(User.id)).where(User.telegram_id < 0)) or 0
+        user = User(telegram_id=-(1_000_000_000 + int(_neg) + 1),
+                    first_name=_uname, username=None, status="active")
+        db.add(user)
+        db.flush()
+        if acc:
+            acc.user_id = user.id
+        db.add(AuditLog(
+            actor_type="system", action="mikrotik_user_created_as_bot_user",
+            entity="user", entity_id=user.id,
+            detail={"server_id": int(server_id), "username": _uname,
+                    "account_id": acc.id if acc else None}))
+        db.commit()
+        return int(user.id)
+
+
+def admin_set_referrer_to_mikrotik_user(target_user_id: int, server_id: int,
+                                        username: str, actor_tg=None) -> tuple[bool, str]:
+    """تعیین معرف = کاربر میکروتیک (روی سرور) از پنل مدیریت (نسخه 1.3.164)."""
+    _uid = resolve_mikrotik_referrer_user(server_id, username)
+    if _uid is None:
+        return False, "کاربر میکروتیک یافت نشد"
+    return admin_set_referrer(target_user_id, _uid, actor_tg)
+
+
+def user_set_referrer_to_mikrotik_user(user_id: int, server_id: int,
+                                       username: str) -> tuple[bool, str]:
+    """ثبت معرف میکروتیکی توسط خود کاربر؛ فقط وقتی هنوز معرف ندارد (نسخه 1.3.164)."""
+    with SessionLocal() as db:
+        _me = db.get(User, int(user_id))
+        if not _me:
+            return False, "کاربر یافت نشد"
+        if _me.referrer_id:
+            return False, "معرف شما قبلاً ثبت شده است"
+    _uid = resolve_mikrotik_referrer_user(server_id, username)
+    if _uid is None:
+        return False, "کاربر میکروتیک یافت نشد"
+    if _uid == int(user_id):
+        return False, "نمی‌توانید معرف خودتان باشید"
+    with SessionLocal() as db:
+        _me = db.get(User, int(user_id))
+        _old164 = _me.referrer_id
+        _me.referrer_id = _uid
+        _me.referral_prompted = True
+        db.add(AuditLog(
+            actor_type="user", actor_id=int(user_id), action="referrer_set_by_user_pick",
+            entity="user", entity_id=int(user_id),
+            detail={"previous_referrer_id": _old164, "new_referrer_id": _uid,
+                    "mikrotik_username": str(username)}))
+        db.commit()
+    return True, "معرف شما ثبت شد"
+
+
+def search_all_users_for_ref(query, exclude_user_id: Optional[int] = None,
+                             limit: int = 10) -> dict:
+    """جستجو در همه کاربران یکجا (نسخه 1.3.164): ربات + کاربران زنده MikroTik همه سرورها.
+
+    برمی‌گرداند: {"bot_users": [...], "mikrotik_users": [{username, server_id,
+    server_name, account_id}]}. کاربر میکروتیکی که صاحب ربات دارد در bot_users
+    می‌آید؛ خطای هر سرور بی‌صدا رد می‌شود.
+    """
+    _bot = search_users_for_ref(query, exclude_user_id=exclude_user_id, limit=limit)
+    _bot_ids = {int(c["id"]) for c in _bot}
+    _mt: list[dict] = []
+    _q = str(query or "").strip().lower()
+    if _q:
+        try:
+            from app.services.admin_service import list_servers
+            from app.mikrotik import user_manager as _um164
+            _servers = list_servers() or []
+        except Exception:  # noqa: BLE001
+            _servers = []
+        for _srv in _servers:
+            if len(_mt) >= limit:
+                break
+            _sid64 = _srv.get("id") if isinstance(_srv, dict) else getattr(_srv, "id", None)
+            if _sid64 is None:
+                continue
+            try:
+                _raw_users, _ferrs = _um164.fetch_existing_users(int(_sid64))
+            except Exception:  # noqa: BLE001
+                continue
+            _srv_name = ("" if isinstance(_srv, dict)
+                         else (getattr(_srv, "name", "") or ""))
+            for _it in _raw_users or []:
+                _uname = str(_it.get("username") or "")
+                if _q not in _uname.lower():
+                    continue
+                # اکانت ربات متناظر (اگر ایمپورت شده) و مالکش:
+                _acc_id, _owner_id = None, None
+                with SessionLocal() as _db64:
+                    _a64 = (_db64.query(UserAccount)
+                            .filter(UserAccount.server_id == int(_sid64),
+                                    func.lower(UserAccount.username) == _uname.lower())
+                            .order_by(UserAccount.id).first())
+                    if _a64:
+                        _acc_id = int(_a64.id)
+                        _owner_id = int(_a64.user_id) if _a64.user_id else None
+                if _owner_id:
+                    if _owner_id not in _bot_ids and _owner_id != exclude_user_id:
+                        with SessionLocal() as _db64:
+                            _ou = _db64.get(User, _owner_id)
+                            if _ou:
+                                _bot.append({"id": _ou.id,
+                                             "first_name": _ou.first_name or "",
+                                             "last_name": _ou.last_name or "",
+                                             "username": _ou.username or "",
+                                             "telegram_id": _ou.telegram_id})
+                                _bot_ids.add(_owner_id)
+                    continue
+                _mt.append({"username": _uname, "server_id": int(_sid64),
+                            "server_name": _srv_name, "account_id": _acc_id})
+                if len(_mt) >= limit:
+                    break
+    return {"bot_users": _bot, "mikrotik_users": _mt}
+
+
 def admin_set_referrer(user_id: int, ref_user_id, actor_tg=None) -> tuple[bool, str]:
     """تعیین/تغییر/پاک‌کردن معرف کاربر از پنل مدیریت (نسخه 1.3.159).
 

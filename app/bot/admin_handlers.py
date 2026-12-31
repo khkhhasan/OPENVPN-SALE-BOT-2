@@ -1274,6 +1274,19 @@ def _acc_admin_text(c: dict) -> str:
                if c.get("reserve_product_id") else ""))
 
 
+def _ref_pick_rows164(uid: int, res: dict) -> list:
+    """ردیف‌های دکمه انتخاب معرف: کاربران ربات + کاربران میکروتیک (نسخه 1.3.164)."""
+    _rows = []
+    for c in (res or {}).get("bot_users") or []:
+        _rows.append([(f"👤 {c['first_name']} {c['last_name']} "
+                       f"(@{c['username'] or '—'} — #{c['telegram_id']})",
+                       f"adm:refpick:{uid}:{c['id']}")])
+    for m in (res or {}).get("mikrotik_users") or []:
+        _rows.append([(f"🛰 {m['username']} — {m['server_name']}",
+                       f"adm:refpickmt:{uid}:{m['server_id']}:{m['username']}")])
+    return _rows
+
+
 async def _show_user_card(update: Update, tg_id: int, user_id: int, notice: str = ""):
     if await _deny(update, tg_id, "users"):
         return
@@ -4337,6 +4350,22 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         set_state(context, "adm_user_ref_search", user_id=_uid161)
         await safe_edit(q, "🔍 بخشی از نام، نام‌کاربری، آیدی تلگرام یا شماره موبایل کاربر را ارسال کنید:",
                         reply_markup=back_only(f"adm:user:{_uid161}"))
+    elif route.startswith("refpickmt:"):
+        # انتخاب معرف از کاربران زنده میکروتیک؛ کاربر میکروتیک جزو کاربران ربات می‌شود (نسخه 1.3.164)
+        if await _deny(update, tg_id, "users"):
+            return True
+        _pp164 = route.split(":", 3)
+        _tuid164, _sid164 = int(_pp164[1]), int(_pp164[2])
+        _uname164 = _pp164[3] if len(_pp164) > 3 else ""
+        if not _can_manage_user(tg_id, _tuid164):
+            await safe_edit(q, "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
+                            reply_markup=back_only("adm:users"))
+            return True
+        from app.services import referral as _refsvc164
+        _ok164, _msg164 = _refsvc164.admin_set_referrer_to_mikrotik_user(
+            _tuid164, _sid164, _uname164, tg_id)
+        await safe_edit(q, ("✅ " if _ok164 else "⚠️ ") + _msg164,
+                        reply_markup=back_only(f"adm:user:{_tuid164}"))
     elif route.startswith("refpick:"):
         # انتخاب معرف از نتایج جستجوی کاربران (نسخه 1.3.160)
         if await _deny(update, tg_id, "users"):
@@ -5537,16 +5566,13 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         clear_state(context)
         from app.services import referral as _refsvc161
-        _cands161 = _refsvc161.search_users_for_ref(text, exclude_user_id=_uid161)
-        if not _cands161:
+        _res161 = _refsvc161.search_all_users_for_ref(text, exclude_user_id=_uid161)
+        _rows161 = _ref_pick_rows164(_uid161, _res161)
+        if not _rows161:
             await update.message.reply_text(
                 "⚠️ کاربری با این مشخصات یافت نشد.",
                 reply_markup=back_only(f"adm:user:{_uid161}"))
             return True
-        _rows161 = [[(f"👤 {c['first_name']} {c['last_name']} "
-                      f"(@{c['username'] or '—'} — #{c['telegram_id']})",
-                      f"adm:refpick:{_uid161}:{c['id']}")]
-                    for c in _cands161]
         await update.message.reply_text(
             "🔍 معرف را از لیست زیر انتخاب کنید:",
             reply_markup=menu(_rows161, f"adm:user:{_uid161}"))
@@ -5568,14 +5594,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             _refu159 = _refsvc159.find_user_for_admin_ref(
                 _txt159, exclude_user_id=_uid159)
             if not _refu159:
-                # جستجو بین کاربران: بخشی از نام/یوزرنیم/آیدی/موبایل → لیست انتخاب (نسخه 1.3.160)
-                _cands160 = _refsvc159.search_users_for_ref(
+                # جستجو بین همه کاربران یکجا: ربات + میکروتیک (نسخه 1.3.164)
+                _res160 = _refsvc159.search_all_users_for_ref(
                     _txt159, exclude_user_id=_uid159)
-                if _cands160:
-                    _rows160 = [[(f"👤 {c['first_name']} {c['last_name']} "
-                                  f"(@{c['username'] or '—'} — #{c['telegram_id']})",
-                                  f"adm:refpick:{_uid159}:{c['id']}")]
-                                for c in _cands160]
+                _rows160 = _ref_pick_rows164(_uid159, _res160)
+                if _rows160:
                     await update.message.reply_text(
                         "🔍 معرف را از لیست زیر انتخاب کنید:",
                         reply_markup=menu(_rows160, f"adm:user:{_uid159}"))

@@ -9368,4 +9368,75 @@ _asyncio.run(_usr_h.handle_text(_upd163c, _ctx163c, _ctx163c.user_data["state"],
 _163ccbs = _markup_cbs(_upd163c.message.reply_text.call_args.kwargs.get("reply_markup"))
 check("کاربر هم با نام اکانت میکروتیک معرفش را از لیست انتخاب می‌کند",
       "refpick:888270" in _163ccbs)
+print("== جستجو در همه کاربران یکجا (ربات + میکروتیک زنده) (نسخه 1.3.164) ==")
+with SessionLocal() as _db164:
+    _owner164_id = _db164.query(User).filter_by(telegram_id=888270).first().id
+    _target164_id = _db164.query(User).filter_by(telegram_id=888271).first().id
+    _acc_owner164_id = _db164.query(UserAccount).filter_by(username="vpnowner270").first().id
+    _acc_orphan164_id = _db164.query(UserAccount).filter_by(username="vpnorphan270").first().id
+    _db164.add(User(telegram_id=888273, first_name="AdminReuse164", username="adminreuse164"))
+    _db164.add(User(telegram_id=888274, first_name="UserPickMt164", username="userpickmt164"))
+    _db164.commit()
+    _reuse164_id = _db164.query(User).filter_by(telegram_id=888273).first().id
+    _upick164_id = _db164.query(User).filter_by(telegram_id=888274).first().id
+_orig_fetch164 = um.fetch_existing_users
+def _fake_fetch164(sid):
+    if int(sid) != int(server_id):
+        return [], []
+    return ([
+        {"username": "vpnowner270", "source": "user-manager"},
+        {"username": "vpnorphan270", "source": "user-manager"},
+        {"username": "vpnbrand270", "source": "ppp-secret"},
+    ], [])
+um.fetch_existing_users = _fake_fetch164
+try:
+    _res164a = referral_svc.search_all_users_for_ref("vpnbrand270", exclude_user_id=_target164_id)
+    _res164b = referral_svc.search_all_users_for_ref("vpnorphan270", exclude_user_id=_target164_id)
+    _res164c = referral_svc.search_all_users_for_ref("vpnowner270", exclude_user_id=_target164_id)
+    check("جستجوی یکجا: کاربر زنده میکروتیک (بدون اکانت ربات) هم در نتایج می‌آید",
+          [m["username"] for m in _res164a["mikrotik_users"]] == ["vpnbrand270"]
+          and _res164a["mikrotik_users"][0]["account_id"] is None
+          and [m["username"] for m in _res164b["mikrotik_users"]] == ["vpnorphan270"]
+          and _res164b["mikrotik_users"][0]["account_id"] == _acc_orphan164_id
+          and _res164c["mikrotik_users"] == []
+          and any(c["id"] == _owner164_id for c in _res164c["bot_users"]))
+    _upd164, _q164 = _fake_cb(f"adm:refpickmt:{_target164_id}:{server_id}:vpnbrand270", tg=111)
+    _asyncio.run(_adm_h.handle_callback(
+        _upd164, _NS(user_data={}, bot=_AMock()),
+        f"adm:refpickmt:{_target164_id}:{server_id}:vpnbrand270", 111))
+    with SessionLocal() as _db164b:
+        _t164 = _db164b.get(User, _target164_id)
+        _ph164 = _db164b.get(User, _t164.referrer_id) if _t164.referrer_id else None
+    check("انتخاب کاربر میکروتیک: در کاربران ربات آورده شد و معرف تعیین گردید",
+          _ph164 is not None and _ph164.telegram_id < 0
+          and _ph164.first_name == "vpnbrand270")
+    _ph_id164 = _ph164.id
+    _ok164, _msg164r = referral_svc.admin_set_referrer_to_mikrotik_user(
+        _reuse164_id, server_id, "vpnbrand270", 111)
+    with SessionLocal() as _db164c:
+        _p164 = _db164c.get(User, _reuse164_id)
+        _ph_brand164 = (_db164c.query(User)
+                        .filter(User.telegram_id < 0, User.first_name == "vpnbrand270").count())
+    check("همان کاربر میکروتیک دوباره ساخته نمی‌شود (یک رکورد ربات برایش)",
+          _ok164 and _p164.referrer_id == _ph_id164 and _ph_brand164 == 1)
+    _ctx164 = _NS(user_data={"state": {"kind": "ref_ask"}}, bot=_AMock())
+    _upd164c = _NS(message=_NS(text="vpnorphan270", reply_text=_AMock()),
+                   effective_user=_NS(id=888274))
+    _asyncio.run(_usr_h.handle_text(_upd164c, _ctx164, _ctx164.user_data["state"],
+                                    "vpnorphan270"))
+    _164ccbs = _markup_cbs(_upd164c.message.reply_text.call_args.kwargs.get("reply_markup"))
+    _upd164d, _q164d = _fake_cb(f"refpickmt:{server_id}:vpnorphan270", tg=888274)
+    _asyncio.run(_usr_h.handle_callback(
+        _upd164d, _NS(user_data={}, bot=_AMock()),
+        f"refpickmt:{server_id}:vpnorphan270", 888274))
+    with SessionLocal() as _db164d:
+        _u164 = _db164d.get(User, _upick164_id)
+        _orphan_acc164 = _db164d.get(UserAccount, _acc_orphan164_id)
+        _ph2_164 = _db164d.get(User, _u164.referrer_id) if _u164.referrer_id else None
+    check("کاربر با جستجو معرف میکروتیکی انتخاب کرد و اکانتش به رکورد ربات او وصل شد",
+          f"refpickmt:{server_id}:vpnorphan270" in _164ccbs
+          and _ph2_164 is not None and _ph2_164.first_name == "vpnorphan270"
+          and _orphan_acc164.user_id == _ph2_164.id)
+finally:
+    um.fetch_existing_users = _orig_fetch164
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

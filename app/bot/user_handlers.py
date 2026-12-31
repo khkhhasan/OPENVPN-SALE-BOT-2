@@ -1285,6 +1285,22 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _show_account_detail(update, tg_id, int(data.split(":")[1]))
     elif data == "referral":
         await _show_referral(update, context, tg_id)
+    elif data.startswith("refpickmt:"):
+        # انتخاب معرف از کاربران زنده میکروتیک توسط کاربر (نسخه 1.3.164)
+        _uid164 = user_id_by_tg(tg_id)
+        _pp164 = data.split(":", 2)
+        _ok164, _msg164 = referral_svc.user_set_referrer_to_mikrotik_user(
+            _uid164, int(_pp164[1]), _pp164[2] if len(_pp164) > 2 else "")
+        clear_state(context)
+        if _ok164:
+            await safe_edit(q, "✅ معرف شما ثبت شد.",
+                            reply_markup=result_keyboard(tg_id, "referral"))
+        else:
+            await safe_edit(q, f"⚠️ {_msg164}"
+                            + ("" if "مدیریت" in _msg164 else
+                               "؛ اگر معرف شما قبلاً ثبت شده، تغییر آن فقط توسط مدیریت انجام می‌شود."),
+                            reply_markup=result_keyboard(tg_id, "referral"))
+        return True
     elif data.startswith("refpick:"):
         # انتخاب معرف از لیست نتایج جستجوی کاربر (نسخه 1.3.162)؛ تغییر بعدی فقط با مدیریت
         _uid162 = user_id_by_tg(tg_id)
@@ -1457,13 +1473,16 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 f"⚠️ {msg}\nتغییر معرف فقط توسط مدیریت انجام می‌شود.",
                 reply_markup=result_keyboard(tg_id, "referral"))
             return True
-        # جستجو بین کاربران: ورودی دقیق نبود → لیست انتخاب (نسخه 1.3.162)
-        _cands162 = referral_svc.search_users_for_ref(text, exclude_user_id=uid)
-        if _cands162:
-            _rows162 = [[(f"👤 {c['first_name']} {c['last_name']} "
-                          f"(@{c['username'] or '—'} — #{c['telegram_id']})",
-                          f"refpick:{c['telegram_id']}")]
-                        for c in _cands162]
+        # جستجو بین همه کاربران یکجا: ربات + میکروتیک (نسخه 1.3.164)
+        _res162 = referral_svc.search_all_users_for_ref(text, exclude_user_id=uid)
+        _rows162 = [[(f"👤 {c['first_name']} {c['last_name']} "
+                      f"(@{c['username'] or '—'} — #{c['telegram_id']})",
+                      f"refpick:{c['telegram_id']}")]
+                    for c in _res162.get("bot_users") or []]
+        _rows162 += [[(f"🛰 {m['username']} — {m['server_name']}",
+                       f"refpickmt:{m['server_id']}:{m['username']}")]
+                     for m in _res162.get("mikrotik_users") or []]
+        if _rows162:
             await update.message.reply_text(
                 "🔍 معرف را از لیست زیر انتخاب کنید:",
                 reply_markup=menu(_rows162, "main"))
