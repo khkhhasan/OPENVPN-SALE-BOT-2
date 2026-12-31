@@ -270,8 +270,14 @@ def search_all_users_for_ref(query, exclude_user_id: Optional[int] = None,
     _bot_ids = {int(c["id"]) for c in _bot}
     _mt: list[dict] = []
     _live_errors: list[str] = []
-    _q = str(query or "").strip().lower()
-    if _q:
+    try:
+        from app.services.admin_service import _search_norm as _norm_live164
+    except Exception:  # noqa: BLE001
+        def _norm_live164(v):  # noqa: ANN001 — fallback سادهٔ بدون وابستگی
+            return str(v or "").strip().lower()
+    _q_norm164 = _norm_live164(query)
+    _q_ns164 = _q_norm164.replace(" ", "")
+    if _q_norm164:
         try:
             from app.services.admin_service import list_servers
             from app.mikrotik import user_manager as _um164
@@ -297,8 +303,13 @@ def search_all_users_for_ref(query, exclude_user_id: Optional[int] = None,
             for _it in _raw_users or []:
                 _uname = str(_it.get("username") or "")
                 _cmt170 = str(_it.get("comment") or "")
-                # تطابق با بخشی از نام کاربری یا کامنت زنده میکروتیک (نسخه 1.3.170)
-                if _q not in _uname.lower() and _q not in _cmt170.lower():
+                # تطابق نرمال‌شده با بخشی از نام کاربری یا کامنت زنده میکروتیک:
+                # فاصله/نیم‌فاصله و حروف فارسی/عربی مثل جستجوی دیتابیس (نسخه 1.3.172)
+                _un_n164 = _norm_live164(_uname)
+                _cm_n164 = _norm_live164(_cmt170)
+                if not ((_q_norm164 in _un_n164 or _q_norm164 in _cm_n164)
+                        or (_q_ns164 and (_q_ns164 in _un_n164.replace(" ", "")
+                                          or _q_ns164 in _cm_n164.replace(" ", "")))):
                     continue
                 # اکانت ربات متناظر (اگر ایمپورت شده) و مالکش:
                 _acc_id, _owner_id = None, None

@@ -340,15 +340,22 @@ async def _show_pv_demo_menu(update: Update, tg_id: int):
                     reply_markup=menu(_rows, "admin"))
 
 
-def _pv_user_tg_by_id(user_id):
-    """شناسه تلگرام کاربر با شناسه داخلی (برای ورود به نمای کاربر مشخص)."""
+def _pv_user_record_by_id(user_id):
+    """(شناسه تلگرام، نام نمایشی) کاربر با شناسه داخلی برای ورود به نمای کاربر مشخص.
+
+    کاربران placeholder میکروتیک (telegram_id منفی) هم برگردانده می‌شوند تا
+    نمایشان از همین انتخاب‌گر باز شود (نسخه 1.3.172).
+    """
     try:
         _uid = int(user_id)
     except (TypeError, ValueError):
         return None
     with SessionLocal() as db:
         u = db.get(User, _uid)
-        return int(u.telegram_id) if u and int(u.telegram_id) > 0 else None
+        if not u:
+            return None
+        _nm = (u.first_name or u.username or "کاربر")
+        return int(u.telegram_id), _nm
 
 
 def _pv_support_admin_rows():
@@ -3860,11 +3867,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         reply_markup=back_only("adm:pvusers"))
         return True
     if route.startswith("pvu:"):
-        _pvu = _pv_user_tg_by_id(route.split(":")[1])
-        if _pvu is None:
+        _pvu_rec = _pv_user_record_by_id(route.split(":")[1])
+        if _pvu_rec is None:
             await safe_edit(q, "⚠️ کاربر یافت نشد.", reply_markup=back_only("adm:pvusers"))
             return True
-        await _pv_enter_user(update, context, tg_id, _pvu, generic=False)
+        _pvu_tg, _pvu_name = _pvu_rec
+        if int(_pvu_tg) > 0:
+            await _pv_enter_user(update, context, tg_id, int(_pvu_tg), generic=False)
+        else:
+            # کاربر placeholder میکروتیک: تلگرام ندارد ولی نمای رباتش باز می‌شود (نسخه 1.3.172)
+            await _pv_enter_resolved(
+                update, context, tg_id, int(_pvu_tg),
+                f"نمای کاربر میکروتیک: {_pvu_name} (بدون تلگرام)")
         return True
     if route.startswith("pvacc:"):
         await _pv_enter_account(update, context, tg_id, int(route.split(":")[1]))
@@ -5645,40 +5659,75 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 reply_markup=back_only("admin"))
             return True
         _res_pv = admin_service.search_users(text, limit=50)
-        _rows_pv = [[(f"👤 {(c.get('first_name') or c.get('username') or 'کاربر')} "
-                      f"(@{c.get('username')} | {c.get('telegram_id')})"
-                      if c.get("username") else
-                      f"👤 {(c.get('first_name') or 'کاربر')} ({c.get('telegram_id')})",
-                      f"adm:pvu:{c['id']}")] for c in _res_pv
-                    if int(c.get("telegram_id") or 0) > 0]
-        for _a170 in admin_service.search_unclaimed_accounts(text, limit=10):
-            _rows_pv.append([(f"🔑 {_a170['username']} — ایمپورت MikroTik "
-                              f"(بدون مالک) — {_a170.get('server_name') or '—'}",
-                              f"adm:pvacc:{_a170['id']}")])
+        _rows_pv = []
+        _seen_pv_users172 = set()
+        _added_pv_acc172 = set()
+
+        def _pv_user_row172(_c172):
+            _tg172 = int(_c172.get("telegram_id") or 0)
+            _nm172 = (_c172.get("first_name") or _c172.get("username") or "کاربر")
+            if _tg172 > 0 and _c172.get("username"):
+                _lb172 = f"👤 {_nm172} (@{_c172.get('username')} | {_tg172})"
+            elif _tg172 > 0:
+                _lb172 = f"👤 {_nm172} ({_tg172})"
+            else:
+                _lb172 = f"👤 {_nm172} — کاربر MikroTik (بدون تلگرام)"
+            return [(_lb172, f"adm:pvu:{_c172['id']}")]
+
+        for _c172 in _res_pv:
+            _cid172 = int(_c172.get("id") or 0)
+            if not _cid172 or _cid172 in _seen_pv_users172:
+                continue
+            _seen_pv_users172.add(_cid172)
+            _rows_pv.append(_pv_user_row172(_c172))
+        for _a172 in admin_service.search_unclaimed_accounts(text, limit=50):
+            _aid172 = int(_a172.get("id") or 0)
+            if not _aid172 or _aid172 in _added_pv_acc172:
+                continue
+            _added_pv_acc172.add(_aid172)
+            _lb172 = (f"🔑 {_a172['username']} — ایمپورت MikroTik "
+                      f"(بدون مالک) — {_a172.get('server_name') or '—'}")
+            _cmt172 = str(_a172.get("comment") or "").strip()
+            if _cmt172:
+                _lb172 += f" — کامنت: {_cmt172[:60]}"
+            _rows_pv.append([(_lb172, f"adm:pvacc:{_aid172}")])
         _all170 = {"bot_users": [], "mikrotik_users": [], "live_errors": []}
         try:
             from app.services import referral as _ref_pv170
-            _all170 = _ref_pv170.search_all_users_for_ref(text, limit=10)
+            _all170 = _ref_pv170.search_all_users_for_ref(text, limit=50)
         except Exception:  # noqa: BLE001 — نبود نتیجه زنده نباید جستجو را بشکند
             pass
-        # ادغام کاربران رباتِ جستجوی یکجا که در جستجوی اصلی نیامده‌اند (نسخه 1.3.171)
-        _seen170 = {int(c["id"]) for c in _res_pv if int(c.get("telegram_id") or 0) > 0}
-        for _c170 in _all170.get("bot_users") or []:
-            if int(_c170.get("id") or 0) in _seen170 or int(_c170.get("telegram_id") or 0) <= 0:
+        # ادغام کاربران رباتِ جستجوی یکجا که در جستجوی اصلی نیامده‌اند (نسخه 1.3.171).
+        # کاربران placeholder میکروتیک (تلگرام منفی) هم با adm:pvu نمایش داده می‌شوند
+        # و نمایشان باز می‌شود؛ حذفشان در نسخه قبل نتیجه جستجو را خالی می‌کرد (نسخه 1.3.172).
+        for _c172 in _all170.get("bot_users") or []:
+            _cid172 = int(_c172.get("id") or 0)
+            if not _cid172 or _cid172 in _seen_pv_users172:
                 continue
-            _seen170.add(int(_c170["id"]))
-            _rows_pv.append([(f"👤 {(_c170.get('first_name') or _c170.get('username') or 'کاربر')} "
-                              f"(@{_c170.get('username')} | {_c170.get('telegram_id')})"
-                              if _c170.get("username") else
-                              f"👤 {(_c170.get('first_name') or 'کاربر')} ({_c170.get('telegram_id')})",
-                              f"adm:pvu:{_c170['id']}")])
+            _seen_pv_users172.add(_cid172)
+            _rows_pv.append(_pv_user_row172(_c172))
         _live170 = _all170.get("mikrotik_users") or []
-        for _m170 in _live170:
-            if _m170.get("account_id") is not None:
-                continue  # اکانت دیتابیسی در بخش بدون مالک بالا آمده است
-            _rows_pv.append([(f"📡 {_m170['username']} — {_m170.get('server_name') or '—'} "
-                              f"(فقط میکروتیک)",
-                              f"adm:pvmt:{_m170['server_id']}:{_m170['username']}")])
+        for _m172 in _live170:
+            _uname172 = str(_m172.get("username") or "")
+            _srv172 = _m172.get("server_name") or "—"
+            _cmt172 = str(_m172.get("comment") or "").strip()
+            _acc172 = _m172.get("account_id")
+            if _acc172 is not None:
+                # اکانت در دیتابیس هست ولی ممکن است چون کامنتش در دیتابیس خالی/قدیمی
+                # است در بخش بدون مالک بالا نیامده باشد؛ نتیجه زنده را دور نریز (نسخه 1.3.172).
+                _aid172 = int(_acc172)
+                if _aid172 in _added_pv_acc172:
+                    continue
+                _added_pv_acc172.add(_aid172)
+                _lb172 = f"🔑 {_uname172} — اکانت MikroTik در ربات — {_srv172}"
+                if _cmt172:
+                    _lb172 += f" — کامنت: {_cmt172[:60]}"
+                _rows_pv.append([(_lb172, f"adm:pvacc:{_aid172}")])
+            else:
+                _lb172 = f"📡 {_uname172} — {_srv172} (فقط میکروتیک)"
+                if _cmt172:
+                    _lb172 += f" — کامنت: {_cmt172[:60]}"
+                _rows_pv.append([(_lb172, f"adm:pvmt:{_m172['server_id']}:{_uname172}")])
         _rows_pv = _rows_pv[:50]
         if _rows_pv:
             await update.message.reply_text(
@@ -5687,9 +5736,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         else:
             # تشخیص علت خالی بودن (نسخه 1.3.171): اگر خواندن سرورها خطا داشته
             # باشد همین‌جا دیده می‌شود تا «یافت نشد» با قطع بودن سرور اشتباه نشود.
-            _diag170 = ("🔍 بررسی شد و نتیجه‌ای نبود: کاربران ربات و اکانت‌های بدون "
-                        "مالک در دیتابیس یافت نشدند و در سرورهای میکروتیک زنده هم "
-                        "این عبارت در نام کاربری/کامنت نبود.")
+            _diag170 = ("🔍 بررسی شد و نتیجه‌ای نبود: در کاربران/اکانت‌های دیتابیس "
+                        "(نام کاربری/کامنت ذخیره‌شده و اکانت بدون مالک) و در کاربران "
+                        "زنده سرورهای MikroTik (نام کاربری/کامنت روی سرور) این عبارت "
+                        "پیدا نشد.")
             _lerr170 = _all170.get("live_errors") or []
             if _lerr170:
                 _diag170 += ("\n⚠️ خطای خواندن بعضی سرورها: "

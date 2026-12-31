@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.171")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.172")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.171" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.172" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.171" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.172" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9712,4 +9712,58 @@ _res171 = referral_svc.search_all_users_for_ref("vpnuser_admin1_mvvt3e")
 check("وقتی جستجوی نما خالی است علت بررسی در پاسخ می‌آید و خطای سرورها برگردانده می‌شود",
       "یافت نشد" in _txt171 and "بررسی شد" in _txt171
       and "live_errors" in _res171)
+
+
+print("== کامنت فقط روی MikroTik و مالک placeholder در جستجوی نمای کاربر مشخص (نسخه 1.3.172) ==")
+with SessionLocal() as _db172:
+    _own172 = User(telegram_id=8883721, first_name="Owner172", username="telowner172",
+                   status="active")
+    _db172.add(_own172); _db172.flush(); _own172_id = _own172.id
+    _phu172 = User(telegram_id=-8883722, first_name="vpnuser_admin1_ph172",
+                   username=None, status="active")
+    _db172.add(_phu172); _db172.flush(); _phu172_id = _phu172.id
+    _stale172 = UserAccount(user_id=None, username="vpnuser_admin1_stale172",
+                            password_encrypted="", server_id=server_id,
+                            status="active", comment="")
+    _db172.add(_stale172); _db172.flush(); _stale172_id = _stale172.id
+    _db172.add(UserAccount(user_id=_phu172.id, username="vpnuser_admin1_ph172",
+                           password_encrypted="", server_id=server_id,
+                           status="active", comment=""))
+    _db172.add(UserAccount(user_id=_own172.id, username="vpnuser_admin1_owner172",
+                           password_encrypted="", server_id=server_id,
+                           status="active", comment=""))
+    _db172.commit()
+
+def _fake_fetch172(sid):
+    if int(sid) != int(server_id):
+        return [], []
+    return ([
+        {"username": "vpnuser_admin1_stale172", "comment": "FatehiStale172",
+         "source": "user-manager"},
+        {"username": "vpnuser_admin1_ph172", "comment": "FatehiPh172",
+         "source": "user-manager"},
+        {"username": "vpnuser_admin1_owner172", "comment": "FatehiOwner172",
+         "source": "user-manager"},
+    ], [])
+
+_orig_fetch172 = um.fetch_existing_users
+um.fetch_existing_users = _fake_fetch172
+try:
+    _cbs_stale172 = _pv_search_cbs170("FatehiStale172")
+    _cbs_ph172 = _pv_search_cbs170("FatehiPh172")
+    _cbs_owner172 = _pv_search_cbs170("FatehiOwner172")
+finally:
+    um.fetch_existing_users = _orig_fetch172
+check("کامنتی که فقط روی MikroTik است و در دیتابیس خالی است، اکانت بدون مالک را در نمای کاربر مشخص می‌آورد",
+      f"adm:pvacc:{_stale172_id}" in _cbs_stale172)
+check("کاربر placeholder میکروتیک با کامنت فقط‌روی‌سرور در نمای کاربر مشخص می‌آید",
+      f"adm:pvu:{_phu172_id}" in _cbs_ph172)
+check("کاربر تلگرامی با کامنت فقط‌روی‌سرور از نتیجه زنده به نمای کاربر مشخص می‌رسد",
+      f"adm:pvu:{_own172_id}" in _cbs_owner172)
+_ctx172p = _NS(user_data={}, bot=_AMock())
+_upd172p, _q172p = _fake_cb(f"adm:pvu:{_phu172_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd172p, _ctx172p, f"adm:pvu:{_phu172_id}", 111))
+_pv172p = _ctx172p.user_data.get("pv") or {}
+check("نمای کاربر placeholder میکروتیک از انتخاب‌گر جستجو باز می‌شود",
+      _pv172p.get("kind") == "user" and int(_pv172p.get("tg") or 0) == -8883722)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
