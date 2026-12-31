@@ -211,6 +211,20 @@ def _support_scope_id(tg_id: int):
     return a.id if a else -1
 
 
+def _pv_tg(context, tg_id: int) -> int:
+    """هویت مؤثر در «نمای مدیر میانی» (نسخه 1.3.166): اگر مدیر اصلی در حالت
+    نما باشد شناسه مدیر میانیِ تحت نما برمی‌گردد؛ وگرنه همان tg_id واقعی.
+    فقط برای kind=mid اعمال می‌شود تا فلوهای ورود به نما (جستجوی کاربر و…)
+    با هویت واقعی مدیر اصلی کار کنند."""
+    try:
+        _pv = ((context.user_data or {}).get("pv") or {}) if context is not None else {}
+    except Exception:  # noqa: BLE001
+        _pv = {}
+    if _pv.get("kind") == "mid" and _pv.get("tg"):
+        return int(_pv["tg"])
+    return tg_id
+
+
 def _can_manage_user(tg_id: int, user_id: int) -> bool:
     return admin_service.can_admin_see_user(user_id, _support_scope_id(tg_id))
 
@@ -237,6 +251,13 @@ def _admin_home_content(tg_id: int):
     if has_perm(tg_id, "users"):
         items.append(("📦 بسته‌های رزرو", "adm_reserves"))
     items.append(("💳 کارت پرداخت من", "adm:mycard"))
+    # «حالت نما» (نسخه 1.3.166): فقط مدیر اصلی می‌بیند و وارد می‌شود؛ مدیر میانی
+    # این دکمه‌ها را ندارد و نمی‌تواند به‌جای دیگری وارد شود.
+    if _is_super_admin(tg_id):
+        items.append(("👁 نمای کاربر (خودم)", "adm:pvselfuser"))
+        items.append(("👤 نمای یک کاربر…", "adm:pvusers"))
+        items.append(("🧑‍💼 نمای مدیر میانی (خودکار)", "adm:pvmidauto"))
+        items.append(("🎛 نمای یک مدیر میانی…", "adm:pvmids"))
     if has_perm(tg_id, "users"):
         try:
             _scope_home = _support_scope_id(tg_id)
@@ -254,10 +275,18 @@ def _admin_home_content(tg_id: int):
     return text, list_keyboard(items, "usermain", cols=2)
 
 
-async def _show_admin_home(update: Update, tg_id: int):
+async def _show_admin_home(update: Update, tg_id: int, context=None):
     if await _deny(update, tg_id):
         return
     text, kb = _admin_home_content(tg_id)
+    _pv = ((context.user_data or {}).get("pv") or {}) if context is not None else {}
+    if _pv.get("kind") == "mid":
+        # «نمای مدیر میانی» (نسخه 1.3.166): بنر حالت نما + دکمه خروج روی خانه پنل
+        text = (_pv.get("banner") or "👁 حالت نما فعال است.") + "\n\n" + text
+        _rows = [list(r) for r in kb.inline_keyboard]
+        _rows.append([InlineKeyboardButton(
+            "⏹ خروج از حالت نما و بازگشت به پنل مدیریت", callback_data="pv:exit")])
+        kb = InlineKeyboardMarkup(_rows)
     await safe_edit(update.callback_query, text, reply_markup=kb)
 
 
@@ -269,6 +298,135 @@ async def show_admin_home_message(bot, tg_id: int):
     msg = await bot.send_message(chat_id=tg_id, text=text, reply_markup=kb)
     common.track_sent_message(tg_id, msg)
     return msg
+
+
+# ---------------------------------------------------------------------------
+# حالت نما / Preview (نسخه 1.3.166): مدیر اصلی به‌جای کاربر یا مدیر میانی
+# وارد محیط واقعی او می‌شود (تعاملی؛ اقدامات واقعی‌اند). ورود/خروج فقط برای
+# مدیر اصلی (Super Admin) است و در روتر main.py با هویت مؤثر اجرا می‌گردد.
+# ---------------------------------------------------------------------------
+def _pv_enter(context, kind: str, target_tg: int, label: str,
+              generic: bool = False, real_tg=None) -> None:
+    context.user_data["pv"] = {
+        "kind": kind, "tg": int(target_tg), "label": label,
+        "generic": bool(generic),
+        "real_tg": int(real_tg) if real_tg else None,
+        "banner": (f"👁 حالت نما فعال است: {label}\n"
+                   "همه اقدامات در این نما واقعی‌اند؛ برای بازگشت به پنل مدیریت "
+                   "«⏹ خروج از حالت نما» را بزنید."),
+    }
+    clear_state(context)
+    for _k in ("buy_pid", "buy_sid", "mode", "renew_acc_id", "reserve_acc_id",
+               "coupon_code", "use_wallet_balance"):
+        context.user_data.pop(_k, None)
+
+
+def _pv_user_tg_by_id(user_id):
+    """شناسه تلگرام کاربر با شناسه داخلی (برای ورود به نمای کاربر مشخص)."""
+    try:
+        _uid = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    with SessionLocal() as db:
+        u = db.get(User, _uid)
+        return int(u.telegram_id) if u and int(u.telegram_id) > 0 else None
+
+
+def _pv_support_admin_rows():
+    """مدیران میانی فعال (غیر Super) برای انتخاب در نما."""
+    with SessionLocal() as db:
+        rows = db.query(Admin).filter(Admin.is_active.is_(True)).order_by(Admin.id).all()
+        return [(a.id, a.telegram_id, a.full_name or "") for a in rows
+                if not _is_super_admin(int(a.telegram_id))]
+
+
+async def _pv_enter_user(update: Update, context, tg_id: int,
+                         target_tg: int, generic: bool):
+    if not _is_super_admin(tg_id):
+        await safe_edit(update.callback_query,
+                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
+                        reply_markup=back_only("admin"))
+        return
+    with SessionLocal() as db:
+        u = db.scalar(select(User).where(User.telegram_id == int(target_tg)))
+        if not u or int(u.telegram_id) <= 0:
+            await safe_edit(update.callback_query,
+                            "⚠️ کاربر واقعی با این شناسه یافت نشد "
+                            "(کاربران ایمپورت‌شده میکروتیک تلگرام ندارند و قابل نما نیستند).",
+                            reply_markup=back_only("admin"))
+            return
+        _nm = u.first_name or u.username or "کاربر"
+        _un = f" (@{u.username})" if u.username else ""
+        _label = ("نمای کاربر (با حساب خودتان)" if generic
+                  else f"نمای کاربر: {_nm}{_un} [{u.telegram_id}]")
+    _pv_enter(context, "user", int(target_tg), _label, generic=generic, real_tg=tg_id)
+    from app.bot import user_handlers as _uh_pv166
+    await _uh_pv166._show_pv_user_home(update, context, int(target_tg))
+
+
+async def _pv_enter_mid(update: Update, context, tg_id: int, admin_id: int,
+                        auto: bool = False):
+    if not _is_super_admin(tg_id):
+        await safe_edit(update.callback_query,
+                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
+                        reply_markup=back_only("admin"))
+        return
+    with SessionLocal() as db:
+        a = db.get(Admin, int(admin_id))
+        if (not a or not a.is_active or _is_super_admin(int(a.telegram_id))):
+            await safe_edit(update.callback_query,
+                            "⚠️ مدیر میانی فعالی با این شناسه یافت نشد.",
+                            reply_markup=back_only("admin"))
+            return
+        _prefix = "نمای خودکار مدیر میانی" if auto else "نمای مدیر میانی"
+        _label = f"{_prefix}: {a.full_name or a.telegram_id} [{a.telegram_id}]"
+        _target_tg = int(a.telegram_id)
+    _pv_enter(context, "mid", _target_tg, _label, real_tg=tg_id)
+    await _show_admin_home(update, _target_tg, context)
+
+
+async def _show_pv_user_picker(update: Update, tg_id: int):
+    if not _is_super_admin(tg_id):
+        await safe_edit(update.callback_query,
+                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
+                        reply_markup=back_only("admin"))
+        return
+    with SessionLocal() as db:
+        recent = (db.query(User).filter(User.telegram_id > 0)
+                  .order_by(User.id.desc()).limit(12).all())
+        items = [(f"👤 {(u.first_name or u.username or 'کاربر')} "
+                  f"(@{u.username} | {u.telegram_id})" if u.username
+                  else f"👤 {(u.first_name or 'کاربر')} ({u.telegram_id})",
+                  f"adm:pvu:{u.id}") for u in recent]
+    rows = [[("🔍 جستجوی کاربر", "adm:pvusersearch")]]
+    rows += [[(lbl, cb)] for lbl, cb in items]
+    await safe_edit(update.callback_query,
+                    "👁 نمای یک کاربر مشخص\n\n"
+                    "کاربر را از فهرست زیر انتخاب کنید یا با «🔍 جستجوی کاربر» "
+                    "بر اساس نام، نام کاربری، آیدی یا شماره موبایل پیدا کنید.\n"
+                    "در این نما اقدامات واقعی‌اند؛ با «⏹ خروج از حالت نما» برمی‌گردید.",
+                    reply_markup=menu(rows, "admin"))
+
+
+async def _show_pv_mid_picker(update: Update, tg_id: int):
+    if not _is_super_admin(tg_id):
+        await safe_edit(update.callback_query,
+                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
+                        reply_markup=back_only("admin"))
+        return
+    _mids = _pv_support_admin_rows()
+    if not _mids:
+        await safe_edit(update.callback_query,
+                        "⚠️ مدیر میانی فعالی ثبت نشده است.",
+                        reply_markup=back_only("admin"))
+        return
+    items = [(f"🧑‍💼 {nm or tgid} ({tgid})", f"adm:pvm:{aid}")
+             for aid, tgid, nm in _mids]
+    await safe_edit(update.callback_query,
+                    "🧑‍💼 نمای یک مدیر میانی مشخص\n\n"
+                    "پنل مدیریتِ محدودشده همان مدیر (فقط کاربران و رسیدهای خودش) "
+                    "را می‌بینید و اقدامات واقعی‌اند؛ با «⏹ خروج از حالت نما» برمی‌گردید.",
+                    reply_markup=list_keyboard(items, "admin"))
 
 
 async def _clear_admin_chat(update: Update, context: ContextTypes.DEFAULT_TYPE, tg_id: int):
@@ -3576,7 +3734,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     q = update.callback_query
     if data == "admin":
         await _clear_admin_chat(update, context, tg_id)
-        await _show_admin_home(update, tg_id)
+        await _show_admin_home(update, tg_id, context)
         return True
     if data == "adm_receipts" or data == "adm:receipts":
         await _show_pending_receipts(update, tg_id)
@@ -3592,9 +3750,47 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return False
     route = data[4:]
 
+    # حالت نما (نسخه 1.3.166): ورود به نمای کاربر/مدیر میانی — فقط مدیر اصلی
+    if route == "pvselfuser":
+        await _pv_enter_user(update, context, tg_id, tg_id, generic=True)
+        return True
+    if route == "pvusers":
+        await _show_pv_user_picker(update, tg_id)
+        return True
+    if route == "pvusersearch":
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
+                            reply_markup=back_only("admin"))
+            return True
+        set_state(context, "adm_pv_user_search")
+        await safe_edit(q, "🔍 نام، نام کاربری، آیدی تلگرام یا شماره موبایل کاربر را ارسال کنید:",
+                        reply_markup=back_only("adm:pvusers"))
+        return True
+    if route.startswith("pvu:"):
+        _pvu = _pv_user_tg_by_id(route.split(":")[1])
+        if _pvu is None:
+            await safe_edit(q, "⚠️ کاربر یافت نشد.", reply_markup=back_only("adm:pvusers"))
+            return True
+        await _pv_enter_user(update, context, tg_id, _pvu, generic=False)
+        return True
+    if route == "pvmidauto":
+        _mids_auto = _pv_support_admin_rows()
+        if not _mids_auto:
+            await safe_edit(q, "⚠️ مدیر میانی فعالی ثبت نشده است.",
+                            reply_markup=back_only("admin"))
+            return True
+        await _pv_enter_mid(update, context, tg_id, _mids_auto[0][0], auto=True)
+        return True
+    if route == "pvmids":
+        await _show_pv_mid_picker(update, tg_id)
+        return True
+    if route.startswith("pvm:"):
+        await _pv_enter_mid(update, context, tg_id, int(route.split(":")[1]))
+        return True
+
     if route == "home":
         await _clear_admin_chat(update, context, tg_id)
-        await _show_admin_home(update, tg_id)
+        await _show_admin_home(update, tg_id, context)
     elif route == "idvs":
         await _show_identity_requests(update, tg_id)
     elif route.startswith("idvok:"):
@@ -5237,7 +5433,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if not state or state.get("kind") not in ("adm_srv_ovpn", "adm_default_ovpn"):
         return False
     _is_default = state.get("kind") == "adm_default_ovpn"
-    tg_id = update.effective_user.id
+    tg_id = _pv_tg(context, update.effective_user.id)
     doc = update.message.document if update.message else None
     if not doc:
         return False
@@ -5287,7 +5483,7 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE,
     """دریافت ویدئوی آموزش در مرحله ساخت آموزش (state: adm_tut_new, step=1)."""
     if not state or state.get("kind") != "adm_tut_new":
         return False
-    tg_id = update.effective_user.id
+    tg_id = _pv_tg(context, update.effective_user.id)
     if not is_admin(tg_id) or not has_perm(tg_id, "tutorials"):
         clear_state(context)
         await update.message.reply_text(NOT_AUTHORIZED,
@@ -5331,10 +5527,36 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE,
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                       state: dict, text: str) -> bool:
     kind = state.get("kind")
-    tg_id = update.effective_user.id
+    tg_id = _pv_tg(context, update.effective_user.id)
     if not kind or not kind.startswith("adm_"):
         return False
     clear = True  # اکثر فلوها یک‌مرحله‌ای‌اند؛ چندمرحله‌ای‌ها خودشان clear می‌کنند
+
+    if kind == "adm_pv_user_search":
+        # جستجوی کاربر برای «حالت نما» (نسخه 1.3.166) — فقط مدیر اصلی
+        clear_state(context)
+        if not _is_super_admin(tg_id):
+            await update.message.reply_text(
+                "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
+                reply_markup=back_only("admin"))
+            return True
+        from app.services import referral as _ref_pv166
+        _res_pv = _ref_pv166.search_users_for_ref(text, limit=10)
+        _rows_pv = [[(f"👤 {(c.get('first_name') or c.get('username') or 'کاربر')} "
+                      f"(@{c.get('username')} | {c.get('telegram_id')})"
+                      if c.get("username") else
+                      f"👤 {(c.get('first_name') or 'کاربر')} ({c.get('telegram_id')})",
+                      f"adm:pvu:{c['id']}")] for c in _res_pv
+                    if int(c.get("telegram_id") or 0) > 0]
+        if _rows_pv:
+            await update.message.reply_text(
+                "👁 کاربر موردنظر را انتخاب کنید:",
+                reply_markup=menu(_rows_pv, "adm:pvusers"))
+        else:
+            await update.message.reply_text(
+                "⚠️ کاربری با این مشخصات یافت نشد.",
+                reply_markup=back_only("adm:pvusers"))
+        return True
 
     if kind == "adm_mkt_search":
         clear_state(context)

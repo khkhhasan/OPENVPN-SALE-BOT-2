@@ -82,6 +82,36 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer()
     data = q.data or ""
     tg_id = q.from_user.id
+    # «حالت نما» (نسخه 1.3.166): مدیر اصلی به‌جای کاربر/مدیر میانی عمل می‌کند؛
+    # همه مسیرها با هویت مؤثرِ شخصِ تحت نما اجرا می‌شوند و user_data پاک نمی‌شود
+    # (وگرنه حالت نما با «شروع مجدد» از بین می‌رفت).
+    _pv = (context.user_data or {}).get("pv") or {}
+    if _pv.get("tg"):
+        if data == "pv:exit":
+            context.user_data.pop("pv", None)
+            try:
+                common.clear_state(context)
+            except Exception:  # noqa: BLE001
+                pass
+            await admin_handlers.handle_callback(update, context, "admin", tg_id)
+            return
+        _eff_pv = int(_pv["tg"])
+        if _pv.get("kind") == "user":
+            if (data == "main" or data == "usermain" or data == "admin"
+                    or data == "adm:home" or data.startswith(("adm:", "receipt:"))):
+                await user_handlers.handle_callback(update, context, "main", _eff_pv)
+            else:
+                await user_handlers.handle_callback(update, context, data, _eff_pv)
+        else:  # نمای مدیر میانی
+            if data == "admin" or data == "adm_receipts" or data.startswith(("adm:", "receipt:")):
+                await admin_handlers.handle_callback(update, context, data, _eff_pv)
+            elif data == "main":
+                await admin_handlers.handle_callback(update, context, "admin", _eff_pv)
+            elif data == "usermain":
+                await user_handlers.handle_callback(update, context, "main", _eff_pv)
+            else:
+                await user_handlers.handle_callback(update, context, data, _eff_pv)
+        return
     if data in ("main", "admin", "adm:home", "usermain"):
         # بازگشت به خانه = شروع تازه (پاک‌شدن هر مرحله ورودی متنی باقی‌مانده)
         context.user_data.clear()
@@ -125,7 +155,8 @@ async def _main_admin_home_shortcut(update: Update,
 
 
 async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if await _main_admin_home_shortcut(update, context):
+    _pv_pre = (getattr(context, "user_data", None) or {}).get("pv") or {}
+    if not _pv_pre.get("tg") and await _main_admin_home_shortcut(update, context):
         return
     state = common.get_state(context)
     if not state or not update.message or not update.message.text:
@@ -133,6 +164,22 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ارقام فارسی/عربی در کل ربات (مدیر و کاربر) مثل ارقام انگلیسی پذیرفته می‌شوند (نسخه 1.3.160)
     text = common.en_digits(update.message.text)
     kind = state.get("kind") or ""
+    # «حالت نما» (نسخه 1.3.166): پیام‌ها با هویت شخصِ تحت نما پردازش می‌شوند
+    # (هویت مؤثر در ابتدای هندلرهای کاربر/مدیر اعمال می‌گردد).
+    _pv = _pv_pre
+    if _pv.get("tg"):
+        if _pv.get("kind") == "mid" and kind.startswith("adm_"):
+            try:
+                await admin_handlers.handle_text(update, context, state, text)
+            finally:
+                _adm_tg = (getattr(getattr(update, "effective_user", None), "id", None)
+                           or getattr(getattr(update, "effective_chat", None), "id", None))
+                common.track_sent_message(_adm_tg, getattr(update.message, "message_id", None))
+                await common.delete_message_quietly(
+                    context.bot, _adm_tg, getattr(update.message, "message_id", None))
+        else:
+            await user_handlers.handle_text(update, context, state, text)
+        return
     if kind.startswith("adm_"):
         try:
             await admin_handlers.handle_text(update, context, state, text)

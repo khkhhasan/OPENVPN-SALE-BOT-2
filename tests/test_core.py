@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.165")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.166")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.165" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.166" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.165" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.166" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9531,4 +9531,56 @@ check("رسید بدون کیف پول صریحاً عدم استفاده را �
       and "بازگشت به کیف پول دعوت‌شده" in _src165u
       and "بازگشت کیف پول خریدار با معرف" in _src165a
       and "تخفیف خریدار با معرف (٪)" not in _src165a)
+
+
+print("== حالت نما (Preview): نمای کاربر و مدیر میانی فقط برای مدیر اصلی (نسخه 1.3.166) ==")
+_txt166_main, _kb166_main = _adm_h._admin_home_content(111)
+_cbs166_main = _markup_cbs(_kb166_main)
+_txt166_mid, _kb166_mid = _adm_h._admin_home_content(2001)
+_cbs166_mid = _markup_cbs(_kb166_mid)
+_ctx166deny = _NS(user_data={}, bot=_AMock())
+_upd166deny, _q166deny = _fake_cb("adm:pvselfuser", tg=2001)
+_asyncio.run(_adm_h.handle_callback(_upd166deny, _ctx166deny, "adm:pvselfuser", 2001))
+check("دکمه‌های نما فقط در پنل مدیر اصلی‌اند و مدیر میانی نمی‌تواند وارد حالت نما شود",
+      all(c in _cbs166_main for c in
+          ("adm:pvselfuser", "adm:pvusers", "adm:pvmidauto", "adm:pvmids"))
+      and not any(c.startswith("adm:pv") for c in _cbs166_mid)
+      and "pv" not in _ctx166deny.user_data)
+_upd166u, _q166u = _fake_cb(f"adm:pvu:{_buy94_id}", tg=111)
+_ctx166u = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd166u, _ctx166u, f"adm:pvu:{_buy94_id}", 111))
+_txt166u = str(_q166u.edit_message_text.call_args.args[0])
+_cbs166u = _markup_cbs(_q166u.edit_message_text.call_args.kwargs.get("reply_markup"))
+_pv166u = _ctx166u.user_data.get("pv") or {}
+check("ورود به نمای کاربر مشخص: حالت نما ثبت و خانه کاربری با بنر و دکمه خروج نمایش داده می‌شود",
+      _pv166u.get("kind") == "user" and _pv166u.get("tg") == 94102
+      and _pv166u.get("real_tg") == 111
+      and "حالت نما" in _txt166u and "pv:exit" in _cbs166u)
+_upd166w, _q166w = _fake_cb("wallet", tg=111)
+_asyncio.run(_usr_h.handle_callback(_upd166w, _ctx166u, "wallet", 94102))
+_txt166w = str(_q166w.edit_message_text.call_args.args[0])
+_upd166g, _q166g = _fake_cb("adm:pvselfuser", tg=111)
+_ctx166g = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd166g, _ctx166g, "adm:pvselfuser", 111))
+_txt166g = str(_q166g.edit_message_text.call_args.args[0])
+_cbs166g = _markup_cbs(_q166g.edit_message_text.call_args.kwargs.get("reply_markup"))
+check("در نمای کاربر صفحات واقعی کاربر با داده او باز می‌شود و نمای کلی (خودم) منوی ساده کاربری است",
+      "کیف پول من" in _txt166w
+      and (_ctx166g.user_data.get("pv") or {}).get("generic") is True
+      and "حالت نما" in _txt166g and "pv:exit" in _cbs166g
+      and not any(c.startswith("adm:") for c in _cbs166g)
+      and "seller" not in _cbs166g)
+_upd166m, _q166m = _fake_cb("adm:pvmidauto", tg=111)
+_ctx166m = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd166m, _ctx166m, "adm:pvmidauto", 111))
+_txt166m = str(_q166m.edit_message_text.call_args.args[0])
+_cbs166m = _markup_cbs(_q166m.edit_message_text.call_args.kwargs.get("reply_markup"))
+_pv166m = _ctx166m.user_data.get("pv") or {}
+_upd166x, _q166x = _fake_cb("pv:exit", tg=111)
+_asyncio.run(_bot_main.button(_upd166x, _ctx166m))
+_txt166x = str(_q166x.edit_message_text.call_args.args[0])
+check("نمای خودکار مدیر میانی پنل محدودشده او را نشان می‌دهد و خروج به پنل مدیریت اصلی برمی‌گردد",
+      _pv166m.get("kind") == "mid" and _pv166m.get("tg") in (2001, 2002)
+      and "حالت نما" in _txt166m and "pv:exit" in _cbs166m
+      and "pv" not in _ctx166m.user_data and "پنل مدیریت" in _txt166x)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

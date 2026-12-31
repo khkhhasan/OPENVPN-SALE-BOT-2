@@ -39,11 +39,51 @@ from app.bot.i18n import (
     ACCOUNT_READY, BUY_TITLE, INSUFFICIENT_BALANCE, MY_ACCOUNTS_TITLE,
     PAYMENT_APPROVED, PAYMENT_RECEIPT_SENT, REFERRAL_TITLE, WALLET_TITLE,
 )
-from app.bot.keyboards import (back_only, list_keyboard, menu, product_list,
-                                 referral_prompt_keyboard, two_col)
+from app.bot.keyboards import (back_only, list_keyboard, main_menu, menu,
+                                 product_list, referral_prompt_keyboard, two_col)
 from app.services import referral as referral_svc
 
 TX_FA = {"credit": "واریز", "debit": "برداشت", "adjust": "اصلاح موجودی"}
+
+
+def _pv_tg(context, tg_id):
+    """هویت مؤثر در «حالت نما» (نسخه 1.3.166): اگر مدیر اصلی در نمای کاربر/
+    مدیر میانی باشد، شناسه شخصِ تحت نما برمی‌گردد؛ وگرنه همان tg_id واقعی."""
+    try:
+        _pv = ((context.user_data or {}).get("pv") or {}) if context is not None else {}
+    except Exception:  # noqa: BLE001
+        _pv = {}
+    return int(_pv["tg"]) if _pv.get("tg") else tg_id
+
+
+async def _show_pv_user_home(update: Update, context, tg_id: int):
+    """خانه «نمای کاربر» (نسخه 1.3.166): منوی کاربریِ شخصِ تحت نما + دکمه خروج.
+
+    نمای کلی (با حساب خود مدیر): منوی ساده کاربر بدون دکمه‌های مدیریت/نمایندگی.
+    نمای کاربر مشخص: همان منوی واقعی همان کاربر.
+    """
+    _pv = ((context.user_data or {}).get("pv") or {}) if context is not None else {}
+    _banner = (_pv.get("banner")
+               or "👁 حالت نما فعال است — اقدامات در این نما واقعی‌اند.")
+    if _pv.get("generic"):
+        _rows = [list(r) for r in main_menu(is_admin=False, is_seller=False).inline_keyboard]
+        _rows.append([InlineKeyboardButton("🏠 شروع مجدد", callback_data="main")])
+    else:
+        _rows = [list(r) for r in common.build_main_keyboard(tg_id).inline_keyboard]
+    _rows.append([InlineKeyboardButton(
+        "⏹ خروج از حالت نما و بازگشت به پنل مدیریت", callback_data="pv:exit")])
+    _kb = InlineKeyboardMarkup(_rows)
+    if is_maintenance() and not is_admin(tg_id):
+        text = f"{_banner}\n\n" + maintenance_text()
+    else:
+        with SessionLocal() as db:
+            first = db.scalar(select(User.first_name).where(User.telegram_id == tg_id))
+        text = f"{_banner}\n\n" + common.welcome_text(first)
+        _summary = common.user_accounts_summary(tg_id)
+        if _summary:
+            text += f"\n\n{_summary}"
+        text += f"\n\n📅 تاریخ امروز: {common.jalali_today_text()}"
+    await safe_edit(update.callback_query, text, reply_markup=_kb)
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +204,7 @@ async def _show_servers(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     reply_markup=menu(rows, "buy"))
 
 
-async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE, tg_id=None):
     pid = context.user_data.get("buy_pid")
     coupon = context.user_data.get("coupon_code")
     lines = "💳 روش پرداخت را انتخاب کنید:"
@@ -181,7 +221,8 @@ async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if _cp and _cp.active:
                     _cd = int(_est_due * _cp.percent / 100) if _cp.percent else int(_cp.fixed or 0)
                     _est_due -= min(_cd, _est_due)
-            _u = db.scalar(stmt_user(update.callback_query.from_user.id))
+            _u = db.scalar(stmt_user(
+                tg_id or _pv_tg(context, update.callback_query.from_user.id)))
             _uid = _u.id if _u else None
             _dp = referral_svc.discount_percent() if (
                 _u and (_u.referrer_id or _u.support_admin_id)) else 0.0
@@ -227,9 +268,10 @@ async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await safe_edit(update.callback_query, lines, reply_markup=kb)
 
 
-async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE, method: str):
+async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE, method: str,
+                             tg_id=None):
     q = update.callback_query
-    tg_id = q.from_user.id
+    tg_id = tg_id or _pv_tg(context, q.from_user.id)
     if _maint_blocked(update, tg_id):
         await _show_maintenance(update)
         return
@@ -1163,8 +1205,19 @@ async def _notify_identity_request(context, req: dict) -> None:
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                           data: str, tg_id: int) -> bool:
     q = update.callback_query
-    if data == "main":
-        await show_main(update, tg_id)
+    if data == "pv:exit":
+        # پشتیبان خروج از حالت نما (مسیر اصلی در روتر main.py است؛ نسخه 1.3.166)
+        _pvx = ((context.user_data or {}).get("pv") or {})
+        (context.user_data or {}).pop("pv", None)
+        clear_state(context)
+        from app.bot import admin_handlers as _ah_pvx
+        await _ah_pvx.handle_callback(update, context, "admin",
+                                      int(_pvx.get("real_tg") or tg_id))
+    elif data == "main":
+        if (context.user_data or {}).get("pv"):
+            await _show_pv_user_home(update, context, tg_id)
+        else:
+            await show_main(update, tg_id)
     elif data == "buy":
         if _maint_blocked(update, tg_id):
             await _show_maintenance(update)
@@ -1182,27 +1235,28 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _show_servers(update, context)
     elif data.startswith("renewprod:"):
         context.user_data["buy_pid"] = int(data.split(":")[1])
-        await _show_confirm(update, context)
+        await _show_confirm(update, context, tg_id)
     elif data.startswith("reserveprod:"):
         context.user_data["buy_pid"] = int(data.split(":")[1])
-        await _show_confirm(update, context)
+        await _show_confirm(update, context, tg_id)
     elif data.startswith("server:"):
         context.user_data["buy_sid"] = int(data.split(":")[1])
-        await _show_confirm(update, context)
+        await _show_confirm(update, context, tg_id)
     elif data == "coupon":
         set_state(context, "coupon_code")
         await safe_edit(q, "🎟 کد تخفیف را ارسال کنید:", reply_markup=back_only("main"))
     elif data.startswith("usewallet:"):
         # پاسخ صریح به سؤال «موجودی کیف پول را از مبلغ خرید کم کنم؟» (نسخه 1.3.165)
         context.user_data["use_wallet_balance"] = data.split(":", 1)[1] == "yes"
-        await _show_confirm(update, context)
+        await _show_confirm(update, context, tg_id)
     elif data == "usewallet":
         context.user_data["use_wallet_balance"] = not bool(
             context.user_data.get("use_wallet_balance"))
-        await _show_confirm(update, context)
+        await _show_confirm(update, context, tg_id)
     elif data in ("pay_wallet", "pay_card"):
         await _finalize_purchase(
-            update, context, method="wallet" if data == "pay_wallet" else "card")
+            update, context, method="wallet" if data == "pay_wallet" else "card",
+            tg_id=tg_id)
     elif data == "renew":
         if _maint_blocked(update, tg_id):
             await _show_maintenance(update)
@@ -1494,7 +1548,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                       state: dict, text: str) -> bool:
     kind = state.get("kind")
-    tg_id = update.effective_user.id
+    tg_id = _pv_tg(context, update.effective_user.id)
     uid = user_id_by_tg(tg_id)
 
     if kind == "ref_ask":
