@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.161")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.162")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.161" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.162" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.161" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.162" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9277,4 +9277,52 @@ _asyncio.run(_adm_h.handle_text(_upd161c, _ctx161, _ctx161.user_data["state"], "
 _161cbs2 = _markup_cbs(_upd161c.message.reply_text.call_args.kwargs.get("reply_markup"))
 check("نتیجه جستجو با دکمه انتخاب معرف نمایش داده می‌شود",
       f"adm:refpick:{_t160_id}:{_a160_id}" in _161cbs2)
+print("== جستجو و انتخاب معرف توسط کاربر + قفل تغییر معرف (نسخه 1.3.162) ==")
+with SessionLocal() as _db162:
+    _db162.add(User(telegram_id=888260, first_name="PickerRef160", username="pickerref160"))
+    _db162.add(User(telegram_id=888261, first_name="PickUser160", username="pickuser160"))
+    _db162.add(User(telegram_id=888262, first_name="NoRefYet160", username="norefyet160"))
+    _db162.commit()
+    _cand162_id = _db162.query(User).filter_by(telegram_id=888260).first().id
+    _pu162_id = _db162.query(User).filter_by(telegram_id=888261).first().id
+_ctx162 = _NS(user_data={"state": {"kind": "ref_ask"}}, bot=_AMock())
+_upd162 = _NS(message=_NS(text="pickerref", reply_text=_AMock()),
+              effective_user=_NS(id=888261))
+_asyncio.run(_usr_h.handle_text(_upd162, _ctx162, _ctx162.user_data["state"], "pickerref"))
+_162cbs = _markup_cbs(_upd162.message.reply_text.call_args.kwargs.get("reply_markup"))
+check("کاربر با جستجو در کاربران معرفش را از لیست انتخاب می‌کند",
+      "refpick:888260" in _162cbs)
+_upd162b, _q162b = _fake_cb("refpick:888260", tg=888261)
+_asyncio.run(_usr_h.handle_callback(_upd162b, _NS(user_data={}, bot=_AMock()),
+                                    "refpick:888260", 888261))
+with SessionLocal() as _db162b:
+    _pu162_row = _db162b.get(User, _pu162_id)
+check("انتخاب از لیست جستجو معرف کاربر را ثبت کرد",
+      _pu162_row.referrer_id == _cand162_id)
+_ctx162c = _NS(user_data={"state": {"kind": "ref_ask"}}, bot=_AMock())
+_upd162c = _NS(message=_NS(text="@pickerref160", reply_text=_AMock()),
+               effective_user=_NS(id=888261))
+_asyncio.run(_usr_h.handle_text(_upd162c, _ctx162c, _ctx162c.user_data["state"],
+                                "@pickerref160"))
+_162ctxt = str(_upd162c.message.reply_text.call_args.args[0])
+_upd162d, _q162d = _fake_cb("refpick:888262", tg=888261)
+_asyncio.run(_usr_h.handle_callback(_upd162d, _NS(user_data={}, bot=_AMock()),
+                                    "refpick:888262", 888261))
+with SessionLocal() as _db162d:
+    _pu162_row2 = _db162d.get(User, _pu162_id)
+check("کاربر نمی‌تواند معرفش را عوض کند (فقط مدیریت)",
+      "قبلاً ثبت شده" in _162ctxt and "فقط توسط مدیریت" in _162ctxt
+      and _pu162_row2.referrer_id == _cand162_id)
+_upd162e, _q162e = _fake_cb("referral", tg=888262)
+_ctx162e = _NS(user_data={}, bot=_AMock())
+_ctx162e.bot.get_me = _AMock(return_value=_NS(username="TestBot"))
+_asyncio.run(_usr_h.handle_callback(_upd162e, _ctx162e, "referral", 888262))
+_162ecbs = _markup_cbs(_q162e.edit_message_text.call_args.kwargs.get("reply_markup"))
+_upd162f, _q162f = _fake_cb("referral", tg=888261)
+_ctx162f = _NS(user_data={}, bot=_AMock())
+_ctx162f.bot.get_me = _AMock(return_value=_NS(username="TestBot"))
+_asyncio.run(_usr_h.handle_callback(_upd162f, _ctx162f, "referral", 888261))
+_162fcbs = _markup_cbs(_q162f.edit_message_text.call_args.kwargs.get("reply_markup"))
+check("پنل معرفی: کاربر بدون معرف دکمه «ثبت معرف من» دارد، دارای معرف ندارد",
+      "setref" in _162ecbs and "setref" not in _162fcbs)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

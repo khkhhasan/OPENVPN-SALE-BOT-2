@@ -675,6 +675,7 @@ async def _show_referral(update: Update, context, tg_id: int):
         _purchasers157 = db.scalar(select(func.count(func.distinct(Order.user_id))).where(
             Order.referrer_id == uid, Order.status.in_(["paid", "completed"]),
             Order.product_id.is_not(None))) or 0
+        _myref162 = db.scalar(select(User.referrer_id).where(User.id == uid)) if uid else None
     me = await context.bot.get_me()
     link = f"https://t.me/{me.username}?start=ref_{tg_id}"
     _rw = referral_svc.reward_percent()
@@ -694,6 +695,9 @@ async def _show_referral(update: Update, context, tg_id: int):
     except Exception:  # noqa: BLE001 — PTB قدیمی بدون copy_text؛ لینک <code> با ضربه کپی می‌شود
         pass
     _kb_rows158 = list(_copy_rows158)
+    if uid and not _myref162:
+        # کاربر بدون معرف (مثلاً با لینک اصلی آمده و رد کرده) می‌تواند بعداً از همین‌جا معرفش را انتخاب کند (نسخه 1.3.162)
+        _kb_rows158.append([InlineKeyboardButton("🎁 ثبت معرف من", callback_data="setref")])
     _kb_rows158.append([InlineKeyboardButton("📱 ثبت/ویرایش شماره موبایل من",
                                              callback_data="setphone")])
     _kb_rows158.append([InlineKeyboardButton("🔙 بازگشت", callback_data="main"),
@@ -1281,11 +1285,41 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _show_account_detail(update, tg_id, int(data.split(":")[1]))
     elif data == "referral":
         await _show_referral(update, context, tg_id)
+    elif data.startswith("refpick:"):
+        # انتخاب معرف از لیست نتایج جستجوی کاربر (نسخه 1.3.162)؛ تغییر بعدی فقط با مدیریت
+        _uid162 = user_id_by_tg(tg_id)
+        _ok162 = referral_svc.set_referrer_by_telegram_id(
+            _uid162, int(data.split(":")[1]))
+        clear_state(context)
+        if _ok162:
+            await safe_edit(q, "✅ معرف شما ثبت شد.",
+                            reply_markup=result_keyboard(tg_id, "referral"))
+        else:
+            await safe_edit(q, "⚠️ ثبت معرف انجام نشد؛ اگر معرف شما قبلاً ثبت شده باشد، "
+                            "تغییر آن فقط توسط مدیریت انجام می‌شود.",
+                            reply_markup=result_keyboard(tg_id, "referral"))
+        return True
+    elif data == "setref":
+        # ثبت معرف (فقط وقتی هنوز معرف ندارد) از پنل معرفی — بعداً فقط مدیریت عوض می‌کند (نسخه 1.3.162)
+        _uid162 = user_id_by_tg(tg_id)
+        with SessionLocal() as _db162:
+            _me162 = _db162.get(User, _uid162) if _uid162 else None
+            _has_ref162 = bool(_me162 and _me162.referrer_id)
+        if _has_ref162:
+            await safe_edit(q, "🎁 معرف شما قبلاً ثبت شده است و فقط توسط مدیریت قابل تغییر است.",
+                            reply_markup=back_only("referral"))
+            return True
+        set_state(context, "ref_ask")
+        await safe_edit(q, "👤 نام کاربری تلگرام (مثلاً @username)، شماره موبایل یا بخشی از نام معرفتان را ارسال کنید:\n"
+                        "اگر چند کاربر پیدا شود، از لیست انتخاب می‌کنید.",
+                        reply_markup=back_only("referral"))
+        return True
     elif data.startswith("ref:"):
         _uid = user_id_by_tg(tg_id)
         if data == "ref:yes":
             set_state(context, "ref_ask")
-            await safe_edit(q, "👤 نام کاربری تلگرام (مثلاً @username) یا شماره موبایل معرفتان را ارسال کنید:",
+            await safe_edit(q, "👤 نام کاربری تلگرام (مثلاً @username) یا شماره موبایل معرفتان را ارسال کنید:\n"
+                            "بخشی از نام را هم بفرستید تا از لیست انتخاب کنید.",
                             reply_markup=back_only("main"))
         else:  # ref:no / ref:later
             if _uid:
@@ -1415,9 +1449,27 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if ok:
             clear_state(context)
             await update.message.reply_text(f"✅ {msg}", reply_markup=result_keyboard(tg_id, "main"))
-        else:
-            await update.message.reply_text(f"⚠️ {msg}\nدوباره تلاش کنید یا یکی از دکمه‌های زیر را بزنید:",
-                                            reply_markup=referral_prompt_keyboard())
+            return True
+        if "قبلاً ثبت شده" in msg:
+            # تغییر معرف فقط با مدیریت است (نسخه 1.3.162)
+            clear_state(context)
+            await update.message.reply_text(
+                f"⚠️ {msg}\nتغییر معرف فقط توسط مدیریت انجام می‌شود.",
+                reply_markup=result_keyboard(tg_id, "referral"))
+            return True
+        # جستجو بین کاربران: ورودی دقیق نبود → لیست انتخاب (نسخه 1.3.162)
+        _cands162 = referral_svc.search_users_for_ref(text, exclude_user_id=uid)
+        if _cands162:
+            _rows162 = [[(f"👤 {c['first_name']} {c['last_name']} "
+                          f"(@{c['username'] or '—'} — #{c['telegram_id']})",
+                          f"refpick:{c['telegram_id']}")]
+                        for c in _cands162]
+            await update.message.reply_text(
+                "🔍 معرف را از لیست زیر انتخاب کنید:",
+                reply_markup=menu(_rows162, "main"))
+            return True
+        await update.message.reply_text(f"⚠️ {msg}\nدوباره تلاش کنید یا یکی از دکمه‌های زیر را بزنید:",
+                                        reply_markup=referral_prompt_keyboard())
         return True
 
     if kind == "set_phone":
