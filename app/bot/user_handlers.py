@@ -672,17 +672,22 @@ async def _show_referral(update: Update, context, tg_id: int):
             User.referrer_id == uid)) or 0
         earned = db.scalar(select(func.coalesce(func.sum(Commission.amount), 0)).where(
             Commission.beneficiary_user_id == uid, Commission.status == "paid")) or 0
+        _purchasers157 = db.scalar(select(func.count(func.distinct(Order.user_id))).where(
+            Order.referrer_id == uid, Order.status.in_(["paid", "completed"]),
+            Order.product_id.is_not(None))) or 0
     me = await context.bot.get_me()
-    link = f"https://t.me/{me.username}?start=ref={tg_id}"
+    link = f"https://t.me/{me.username}?start=ref_{tg_id}"
     _rw = referral_svc.reward_percent()
     _dc = referral_svc.discount_percent()
     _rules = ""
     if _rw or _dc:
         _rules = (f"\n🎁 پاداش شما از هر خریدِ دعوت‌شده‌ها: {_rw:g}٪ مبلغ پرداختی\n"
                   f"🏷 تخفیفی که دعوت‌شده‌های شما می‌گیرند: {_dc:g}٪\n")
+    _gift157 = (f"\n🎁 هدیه دعوت: به‌ازای هر ۵ دعوت‌شده‌ای که خرید کند، یک ماه پلن ۳۰ گیگ رایگان در رزرو اکانت شما فعال می‌شود\n"
+                f"🔄 به‌ازای مجموع هر {referral_svc.renewal_gift_every()} تمدیدِ دعوت‌شده‌های شما هم همان هدیه دوباره داده می‌شود\n")
     await safe_edit(update.callback_query,
-                    REFERRAL_TITLE + f"\n\n👥 دعوت‌شده‌ها: {invited}\n"
-                    f"🎁 پورسانت دریافتی: {rial(earned)}\n{_rules}\nلینک دعوت شما:\n{link}",
+                    REFERRAL_TITLE + f"\n\n👥 دعوت‌شده‌ها: {invited} — خریدکرده‌ها: {_purchasers157}\n"
+                    f"🎁 پورسانت دریافتی: {rial(earned)}\n{_rules}{_gift157}\nلینک دعوت شما:\n{link}",
                     reply_markup=menu(
                         [[("📱 ثبت/ویرایش شماره موبایل من", "setphone")]], "main"))
 
@@ -900,7 +905,7 @@ async def _show_seller_link(update: Update, context, tg_id: int):
         invited = db.scalar(select(func.count(User.id)).where(
             User.referrer_id == seller_user_id)) or 0
     me = await context.bot.get_me()
-    link = f"https://t.me/{me.username}?start=ref={seller.telegram_id}"
+    link = f"https://t.me/{me.username}?start=ref_{seller.telegram_id}"
     _rows = []
     try:
         from telegram import CopyTextButton

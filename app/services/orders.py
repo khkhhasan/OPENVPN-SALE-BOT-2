@@ -381,6 +381,67 @@ def _split_first_purchase_reward(order_id: int) -> None:
         db.commit()
 
 
+def _send_telegram_text157(tg_id, text: str) -> None:
+    """ارسال پیام تلگرام از لایه سرویس، فقط برای اعلان هدیه دعوت (نسخه 1.3.157)."""
+    try:
+        from app.config import settings as _settings157
+        import httpx as _httpx157
+        _token = _settings157.telegram_bot_token
+        if not _token or not tg_id:
+            return
+        _httpx157.post(f"https://api.telegram.org/bot{_token}/sendMessage",
+                       json={"chat_id": int(tg_id), "text": text}, timeout=5)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _check_invite_gifts157(referrer_id) -> None:
+    """اعطای هدیه‌های دعوت عقب‌افتادهٔ معرف (نسخه 1.3.157).
+
+    دو milestone: هر ۵ دعوت‌شدهٔ خریدکننده یک هدیه، و هر
+    renewal_gift_every() تمدید مجموع دعوت‌شده‌ها یک هدیهٔ دوباره. هدیه =
+    یک ماه پلن ۳۰ گیگ رایگان در رزرو اکانت معرف + اعلان تلگرامی «هدیه
+    دعوت‌های شما». تعداد هدیه‌های داده‌شده از AuditLog شمرده می‌شود.
+    """
+    if not referrer_id:
+        return
+    from app.services.provisioning import grant_invite_gift_reserve
+    from app.services import referral as _referral157
+    with SessionLocal() as db:
+        _purchasers = db.scalar(select(func.count(func.distinct(Order.user_id))).where(
+            Order.referrer_id == referrer_id, Order.status.in_(["paid", "completed"]),
+            Order.product_id.is_not(None))) or 0
+        _renewals = db.scalar(select(func.count(Order.id)).where(
+            Order.referrer_id == referrer_id, Order.status.in_(["paid", "completed"]),
+            Order.account_id.is_not(None))) or 0
+        _gifts_all = db.scalars(select(AuditLog).where(
+            AuditLog.action == "invite_gift_granted")).all()
+    _gifts = [g for g in _gifts_all
+              if (g.detail or {}).get("referrer_user_id") == referrer_id]
+    _exp_p = int(_purchasers) // 5
+    _thr = _referral157.renewal_gift_every()
+    _exp_r = int(_renewals) // _thr if _thr > 0 else 0
+    _granted157: list = []
+    _done_p = sum(1 for g in _gifts if (g.detail or {}).get("kind") == "purchases")
+    for _ms in range(_done_p + 1, _exp_p + 1):
+        _res = grant_invite_gift_reserve(referrer_id, "purchases", _ms * 5)
+        if not _res:
+            break
+        _granted157.append(_res)
+    _done_r = sum(1 for g in _gifts if (g.detail or {}).get("kind") == "renewals")
+    for _ms in range(_done_r + 1, _exp_r + 1):
+        _res = grant_invite_gift_reserve(referrer_id, "renewals", _ms * _thr)
+        if not _res:
+            break
+        _granted157.append(_res)
+    if _granted157:
+        _last157 = _granted157[-1]
+        _send_telegram_text157(_last157.get("telegram_id"),
+            "🎁 هدیه دعوت‌های شما\n"
+            f"یک ماه پلن ۳۰ گیگ (۳۰ روزه) رایگان به رزرو اکانت «{_last157.get('username')}» اضافه شد.\n"
+            "با تمام‌شدن بسته فعلی خودکار فعال می‌شود یا می‌توانید از «اکانت‌های من» دستی فعالش کنید.")
+
+
 def settle_commissions(order_id: int) -> None:
     """تسویه پورسانت‌های pending سفارش پرداخت‌شده (Idempotent).
 
@@ -422,6 +483,12 @@ def settle_commissions(order_id: int) -> None:
         if not _already_cb156:
             wallet_credit(_buyer_id, _cb_amount156, "renewal_cashback", order_id,
                           note="بازگشت درصدی مبلغ تمدید به کیف پول (کاربر بدون معرف)")
+
+    # هدیه‌های دعوت معرف: هر ۵ خریدکننده و هر آستانه مجموع تمدیدها (نسخه 1.3.157)
+    try:
+        _check_invite_gifts157(_snap0.get("referrer_id"))
+    except Exception:  # noqa: BLE001 — نباید تسویه را متوقف کند
+        pass
 
     # تقسیم پاداش خرید اول بین معرف و مدیر میانی (نسخه 1.3.97) — قبل از خواندن پورسانت‌های در انتظار
     _split_first_purchase_reward(order_id)

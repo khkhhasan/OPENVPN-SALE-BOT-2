@@ -133,6 +133,8 @@ _SETTINGS_SEARCH_INDEX = [
      "adm:setcard:referral_discount_percent", "settings"),
     ("🎁 بازگشت تمدید بدون معرف (٪)", "بازگشت کیف پول کش بک تمدید بدون معرف درصد renewal_cashback_percent",
      "adm:setcard:renewal_cashback_percent", "settings"),
+    ("🎁 هدیه تمدید دعوت (عدد)", "هدیه دعوت جایزه رایگان رزرو مجموع تمدید referral_renewal_gift_every",
+     "adm:setcard:referral_renewal_gift_every", "settings"),
     ("💳 شماره کارت", "شماره کارت کارت به کارت card_number", "adm:setcard:card_number", "settings"),
     ("👤 صاحب حساب", "صاحب حساب کارت card_holder", "adm:setcard:card_holder", "settings"),
     ("💳 کارت پرداخت من", "کارت من کارت پرداخت اختصاصی مدیر میانی شماره کارت من واریز احراز mycard",
@@ -3279,6 +3281,7 @@ async def _show_settings_admin(update: Update, tg_id: int):
     _rw = admin_service.get_setting("referral_reward_percent", "5")
     _dc = admin_service.get_setting("referral_discount_percent", "0")
     _cb156 = admin_service.get_setting("renewal_cashback_percent", "0")
+    _thr157 = admin_service.get_setting("referral_renewal_gift_every", "15")
     text = ("⚙️ تنظیمات سیستم\n\n"
             f"🔧 حالت تعمیرات: {await _fa_bool(maint)}\n"
             f"🔄 تمدید خودکار سراسری: {await _fa_bool(auto)}\n"
@@ -3286,6 +3289,7 @@ async def _show_settings_admin(update: Update, tg_id: int):
             f"💰 پاداش معرف (از مبلغ پرداختی خریدار): {_rw}٪\n"
             f"🏷 تخفیف خریدارِ دارای معرف: {_dc}٪\n"
             f"🎁 بازگشت تمدیدِ بدون معرف به کیف پول: {_cb156}٪\n"
+            f"🎁 هدیه دعوت: هر ۵ خریدکننده + هر {_thr157} مجموع تمدید دعوت‌شده‌ها ← یک ماه پلن ۳۰ گیگ رایگان در رزرو معرف\n"
             f"💰 پاداش مدیر میانی: در خرید اول نصف درصد معرف با معرف تقسیم می‌شود؛ در تمدیدها کل درصد برای مدیر میانی است (معرف پاداشی نمی‌گیرد)\n\n"
             f"📎 فایل خام کانفیگ پیش‌فرض: {_defovpn['file_name'] if _defovpn else '—'}\n"
             f"📣 کانال اطلاع‌رسانی: {_chan}\n\n"
@@ -3297,6 +3301,7 @@ async def _show_settings_admin(update: Update, tg_id: int):
         [("💰 پاداش معرف (٪)", "adm:setcard:referral_reward_percent")],
         [("🏷 تخفیف خریدار با معرف (٪)", "adm:setcard:referral_discount_percent")],
         [("🎁 بازگشت تمدید بدون معرف (٪)", "adm:setcard:renewal_cashback_percent")],
+        [("🎁 هدیه تمدید دعوت (عدد)", "adm:setcard:referral_renewal_gift_every")],
         [("💳 شماره کارت", "adm:setcard:card_number")],
         [("👤 صاحب حساب", "adm:setcard:card_holder")],
         [("📝 یادداشت پرداخت", "adm:setcard:card_note")],
@@ -4833,6 +4838,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return True
         set_state(context, "adm_set_card", field=field)
         _hint = " (درصد بین ۰ تا ۱۰۰)" if (field.startswith("referral_") and field.endswith("_percent")) or field == "renewal_cashback_percent" else ""
+        if field == "referral_renewal_gift_every":
+            _hint = " (عدد صحیح مثبت؛ مجموع تمدید دعوت‌شده‌ها برای هدیه دوباره معرف)"
         if field == "channel_url":
             _hint = "\n(لینک کامل مثل https://t.me/... یا @نام_کانال؛ برای حذف نمایش دکمه «-» بفرستید)"
         _set_labels125 = {"card_number": "شماره کارت", "card_holder": "صاحب حساب",
@@ -4840,7 +4847,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                           "channel_url": "لینک کانال اطلاع‌رسانی",
                           "referral_reward_percent": "پاداش معرف (٪)",
                           "referral_discount_percent": "تخفیف خریدار با معرف (٪)",
-                          "renewal_cashback_percent": "بازگشت تمدید بدون معرف (٪)"}
+                          "renewal_cashback_percent": "بازگشت تمدید بدون معرف (٪)",
+                          "referral_renewal_gift_every": "هدیه تمدید دعوت (عدد)"}
         _set_label125 = _set_labels125.get(field, field)
         _set_cur125 = admin_service.get_setting(field)
         if _set_cur125 is None and field in ("card_number", "card_holder", "card_note"):
@@ -5760,7 +5768,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _seller_link = ""
         try:
             _me = await context.bot.get_me()
-            _seller_link = f"https://t.me/{_me.username}?start=ref={s.telegram_id}"
+            _seller_link = f"https://t.me/{_me.username}?start=ref_{s.telegram_id}"
         except Exception:  # noqa: BLE001
             _seller_link = ""
         if _seller_link:
@@ -6071,6 +6079,17 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             admin_service.set_setting(field, f"{_v:g}")
             await update.message.reply_text("✅ تنظیم معرف ذخیره شد و از خریدهای بعدی اعمال می‌شود.",
                                             reply_markup=back_only("adm:settings"))
+        elif field == "referral_renewal_gift_every":
+            try:
+                _thr_v157 = admin_service.parse_positive_int(text, "عدد مجموع تمدید")
+            except ValueError as e:
+                await update.message.reply_text(f"⚠️ {e}",
+                                                reply_markup=back_only("adm:settings"))
+                return True
+            admin_service.set_setting(field, str(_thr_v157))
+            await update.message.reply_text(
+                f"✅ ذخیره شد: به‌ازای هر {_thr_v157} مجموع تمدیدِ دعوت‌شده‌ها، هدیه یک ماه پلن ۳۰ گیگ رایگان در رزرو معرف فعال می‌شود.",
+                reply_markup=back_only("adm:settings"))
         elif field == "channel_url":
             _v = text.strip()
             if _v == "-":

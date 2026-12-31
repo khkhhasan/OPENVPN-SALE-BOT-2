@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.156")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.157")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.156" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.157" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.156" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.157" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -1588,7 +1588,7 @@ _ctx = _NS(user_data={}, bot=_AMock())
 _ctx.bot.get_me = _AMock(return_value=_NS(username="TestBot"))
 _asyncio.run(_usr_h.handle_callback(_upd, _ctx, "referral", 888012))
 check("صفحه معرفی دوستان بدون callback_query.bot لینک دعوت می‌سازد",
-      "https://t.me/TestBot?start=ref=888012" in str(_q.edit_message_text.call_args.args[0]))
+      "https://t.me/TestBot?start=ref_888012" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.update_test_config("is_active", False)
 _usr_h.um.ensure_profile_and_limitation = _orig_d_ens  # type: ignore
 _usr_h.um.create_user = _orig_d_cu  # type: ignore
@@ -5658,11 +5658,11 @@ _copy104 = [getattr(_b.copy_text, "text", None) for _row in _kb104l.inline_keybo
             for _b in _row if getattr(_b, "copy_text", None)]
 check("پنل نماینده دکمه لینک دعوت دارد و صفحه لینک، لینک اختصاصی و تعداد دعوت‌شده‌ها را نشان می‌دهد",
       "seller_link" in _cbs104p
-      and "https://t.me/TestBot?start=ref=1001" in _txt104l
+      and "https://t.me/TestBot?start=ref_1001" in _txt104l
       and "به ربات آمده‌اند:" in _txt104l)
 check("لینک دعوت نماینده با یک ضربه کپی می‌شود (دکمه copy_text + لینک <code>) (نسخه 1.3.105)",
-      _copy104 == ["https://t.me/TestBot?start=ref=1001"]
-      and "<code>https://t.me/TestBot?start=ref=1001</code>" in _txt104l
+      _copy104 == ["https://t.me/TestBot?start=ref_1001"]
+      and "<code>https://t.me/TestBot?start=ref_1001</code>" in _txt104l
       and _q104l.edit_message_text.call_args.kwargs.get("parse_mode") == "HTML")
 # ۴) غیرنماینده لینک دعوت نماینده نمی‌گیرد
 _upd104x, _q104x = _fake_cb("seller_link", tg=2001)
@@ -5682,10 +5682,10 @@ _dm104 = [c for c in _ctx104c.bot.send_message.call_args_list
           if c.kwargs.get("chat_id") == 5301]
 _admin_txt104 = str(_upd104c.message.reply_text.call_args.args[0])
 check("هنگام ساخت نماینده، لینک دعوت برای خودش ارسال و در پاسخ مدیر نمایش داده می‌شود",
-      len(_dm104) == 1 and "start=ref=5301" in str(_dm104[0].kwargs.get("text"))
-      and "start=ref=5301" in _admin_txt104)
+      len(_dm104) == 1 and "start=ref_5301" in str(_dm104[0].kwargs.get("text"))
+      and "start=ref_5301" in _admin_txt104)
 check("لینک دعوت ارسالی هنگام ساخت نماینده هم داخل <code> است تا با ضربه کپی شود (نسخه 1.3.105)",
-      "<code>https://t.me/TestBot?start=ref=5301</code>" in str(_dm104[0].kwargs.get("text"))
+      "<code>https://t.me/TestBot?start=ref_5301</code>" in str(_dm104[0].kwargs.get("text"))
       and _dm104[0].kwargs.get("parse_mode") == "HTML")
 
 
@@ -9069,4 +9069,100 @@ check("درصد کش‌بک در تنظیمات پنل و مانده کیف پو
       and "مانده کیف پول خریدار" in _read156("app/bot/main.py")
       and "مانده کیف پول:" in _read156("app/bot/admin_handlers.py"))
 admin_service.set_setting("renewal_cashback_percent", "0")
+print("== لینک دعوت استاندارد + هدیه رزرو معرف (نسخه 1.3.157) ==")
+from app.models import AuditLog as _AL157
+with SessionLocal() as _db157:
+    _db157.add(User(telegram_id=888170, first_name="Inviter157"))
+    _db157.add(User(telegram_id=888171, first_name="Invitee157"))
+    _db157.commit()
+    _inviter157_id = _db157.query(User).filter_by(telegram_id=888170).first().id
+    _invitee157_id = _db157.query(User).filter_by(telegram_id=888171).first().id
+_ref_ok157 = referral_svc.set_referrer_by_telegram_id(_invitee157_id, 888170)
+with SessionLocal() as _db157b:
+    _invitee_row157 = _db157b.get(User, _invitee157_id)
+check("معرف از لینک دعوت (payload تلگرامی) ثبت می‌شود؛ تکراری/خودارجاعی رد می‌شود",
+      _ref_ok157 is True and _invitee_row157.referrer_id == _inviter157_id
+      and referral_svc.set_referrer_by_telegram_id(_invitee157_id, 888170) is False
+      and referral_svc.set_referrer_by_telegram_id(_inviter157_id, 888170) is False)
+_gift_prod157 = admin_service.create_product({
+    "name": "InviteGift30x30", "price": 150000, "duration_days": 30,
+    "volume_bytes": 30 * 1024 ** 3})
+_buy_prod157 = admin_service.create_product({
+    "name": "InviteBuy157", "price": 100000, "duration_days": 30,
+    "volume_bytes": 1024 ** 3})
+admin_service.set_setting("referral_renewal_gift_every", "3")
+with SessionLocal() as _db157c:
+    _db157c.add(User(telegram_id=888180, first_name="GiftRef157"))
+    _db157c.commit()
+    _gref157_id = _db157c.query(User).filter_by(telegram_id=888180).first().id
+    _gacc157 = UserAccount(user_id=_gref157_id, username="vpngiftref", password_encrypted="",
+                           server_id=server_id, status="active",
+                           volume_limit_bytes=10 * 1024 ** 3)
+    _db157c.add(_gacc157); _db157c.commit(); _gacc157_id = _gacc157.id
+_sent157 = []
+_old_send157 = orders._send_telegram_text157
+orders._send_telegram_text157 = lambda tg, txt: _sent157.append((tg, txt))
+try:
+    _inv_ids157, _inv_acc157 = [], []
+    for _i157 in range(5):
+        with SessionLocal() as _dbi157:
+            _uu157 = User(telegram_id=888190 + _i157, first_name=f"Inv{_i157}",
+                          referrer_id=_gref157_id)
+            _dbi157.add(_uu157); _dbi157.commit()
+            _inv_ids157.append(_uu157.id)
+            _aa157 = UserAccount(user_id=_uu157.id, username=f"vpninv{_i157}",
+                                 password_encrypted="", server_id=server_id,
+                                 status="active", volume_limit_bytes=10 * 1024 ** 3)
+            _dbi157.add(_aa157); _dbi157.commit()
+            _inv_acc157.append(_aa157.id)
+    for _i157 in range(5):
+        _o157 = orders.create_order(_inv_ids157[_i157], _buy_prod157.id, "wallet",
+                                    server_id=server_id,
+                                    idempotency_key=f"v157-buy{_i157}")
+        orders.mark_paid(_o157.id)
+        if _i157 == 3:
+            with SessionLocal() as _dbm157:
+                _mid157 = _dbm157.get(UserAccount, _gacc157_id).reserve_product_id
+            check("قبل از پنجمین خرید دعوت‌شده هدیه‌ای داده نشده است", _mid157 is None)
+    with SessionLocal() as _dbf157:
+        _racc157 = _dbf157.get(UserAccount, _gacc157_id)
+        _gifts157 = [g for g in _dbf157.query(_AL157).filter_by(action="invite_gift_granted").all()
+                     if (g.detail or {}).get("referrer_user_id") == _gref157_id]
+    check("بعد از ۵ خرید دعوت‌شده: پلن ۳۰ گیگ رایگان در رزرو معرف فعال و اعلان هدیه ارسال شد",
+          _racc157.reserve_product_id is not None
+          and _racc157.reserve_duration_days == 30
+          and _racc157.reserve_volume_bytes == 30 * 1024 ** 3
+          and len(_gifts157) == 1
+          and (_gifts157[0].detail or {}).get("kind") == "purchases"
+          and any(tg == 888180 and "هدیه دعوت‌های شما" in txt for tg, txt in _sent157))
+    with SessionLocal() as _dbr157:
+        _dbr157.get(UserAccount, _gacc157_id).reserve_product_id = None
+        _dbr157.commit()
+    for _i157 in range(3):
+        _o157r = orders.create_order(_inv_ids157[_i157], _buy_prod157.id, "wallet",
+                                     server_id=server_id, account_id=_inv_acc157[_i157],
+                                     idempotency_key=f"v157-renew{_i157}")
+        orders.mark_paid(_o157r.id)
+    with SessionLocal() as _dbr2_157:
+        _racc157b = _dbr2_157.get(UserAccount, _gacc157_id)
+        _rgifts157 = [g for g in _dbr2_157.query(_AL157).filter_by(action="invite_gift_granted").all()
+                      if (g.detail or {}).get("referrer_user_id") == _gref157_id
+                      and (g.detail or {}).get("kind") == "renewals"]
+    check("با رسیدن مجموع تمدید دعوت‌شده‌ها به آستانه (تنظیم‌پذیر)، هدیه دوباره به معرف داده شد",
+          _racc157b.reserve_product_id is not None and len(_rgifts157) == 1
+          and int((_rgifts157[0].detail or {}).get("milestone") or 0) == 3)
+finally:
+    orders._send_telegram_text157 = _old_send157
+    admin_service.set_setting("referral_renewal_gift_every", "15")
+_root157 = os.path.join(os.path.dirname(__file__), "..")
+def _read157(rel):
+    with open(os.path.join(_root157, rel), encoding="utf-8") as f:
+        return f.read()
+check("همه لینک‌های دعوت با فرمت استاندارد ref_ ساخته می‌شوند و دکمه تنظیم عدد ۱۵ هست",
+      "?start=ref_{tg_id}" in _read157("app/bot/user_handlers.py")
+      and "?start=ref_{seller.telegram_id}" in _read157("app/bot/user_handlers.py")
+      and "?start=ref_{s.telegram_id}" in _read157("app/bot/admin_handlers.py")
+      and "start=ref=" not in _read157("app/bot/user_handlers.py")
+      and "start=ref=" not in _read157("app/bot/admin_handlers.py")
+      and "adm:setcard:referral_renewal_gift_every" in _read157("app/bot/admin_handlers.py"))
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

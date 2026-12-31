@@ -17,6 +17,10 @@ from app.models import SystemSetting, User
 REWARD_KEY = "referral_reward_percent"
 DISCOUNT_KEY = "referral_discount_percent"
 ENABLED_KEY = "referral_enabled"
+RENEWAL_GIFT_EVERY_KEY = "referral_renewal_gift_every"
+# هدیه دعوت (نسخه 1.3.157): به‌ازای هر ۵ دعوت‌شدهٔ خریدکننده و هر
+# RENEWAL_GIFT_EVERY_KEY تمدید مجموع دعوت‌شده‌ها، یک ماه پلن ۳۰ گیگ رایگان
+# در رزرو معرف فعال می‌شود.
 
 
 def _setting(key: str, default: str) -> str:
@@ -53,6 +57,37 @@ def discount_percent() -> float:
         return max(0.0, min(100.0, float(_setting(DISCOUNT_KEY, "0"))))
     except (TypeError, ValueError):
         return 0.0
+
+
+def renewal_gift_every() -> int:
+    """آستانهٔ مجموع تمدید دعوت‌شده‌ها برای هدیهٔ دوباره به معرف (نسخه 1.3.157).
+
+    عدد از تنظیمات پنل مدیریت خوانده می‌شود؛ نامعتبر/خالی یعنی پیش‌فرض ۱۵.
+    """
+    try:
+        v = int(float(_setting(RENEWAL_GIFT_EVERY_KEY, "15")))
+    except (TypeError, ValueError):
+        return 15
+    return v if v > 0 else 15
+
+
+def set_referrer_by_telegram_id(user_id: int, ref_tg_id: int) -> bool:
+    """ثبت معرف از لینک دعوت تلگرام (payload لینک)؛ فقط اگر معرف قبلاً ثبت نشده باشد."""
+    try:
+        _ref_tg = int(ref_tg_id)
+    except (TypeError, ValueError):
+        return False
+    with SessionLocal() as db:
+        user = db.get(User, int(user_id))
+        if not user or user.referrer_id or user.telegram_id == _ref_tg:
+            return False
+        ref = db.scalar(select(User).where(User.telegram_id == _ref_tg))
+        if not ref or ref.id == user.id:
+            return False
+        user.referrer_id = ref.id
+        user.referral_prompted = True
+        db.commit()
+        return True
 
 
 _FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")

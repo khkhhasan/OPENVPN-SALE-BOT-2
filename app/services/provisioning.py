@@ -467,6 +467,53 @@ def attach_reserve_for_admin(account_id: int, product_id: int,
                 "volume_bytes": acc.reserve_volume_bytes}
 
 
+def grant_invite_gift_reserve(referrer_user_id: int, kind: str, milestone: int) -> Optional[dict]:
+    """فعال‌کردن هدیهٔ دعوت در رزرو معرف (نسخه 1.3.157): یک ماه پلن ۳۰ گیگ رایگان.
+
+    محصول هدیه = محصول فعال ۳۰ روزه با حجم ۳۰ گیگابایت. روی قدیمی‌ترین اکانت
+    فعال معرف که رزرو خالی دارد ثبت می‌شود؛ اگر محصول یا اکانت مناسبی نبود
+    None برمی‌گردد (و رویداد ثبت نمی‌شود تا در فرصت بعدی دوباره تلاش شود).
+    برمی‌گرداند: {account_id, username, product, telegram_id}.
+    """
+    with SessionLocal() as db:
+        product = (db.query(Product)
+                   .filter(Product.is_active.is_(True),
+                           Product.duration_days == 30,
+                           Product.volume_bytes == 30 * 1024 ** 3)
+                   .order_by(Product.id)
+                   .first())
+        if not product:
+            return None
+        accounts = (db.query(UserAccount)
+                    .filter(UserAccount.user_id == int(referrer_user_id),
+                            UserAccount.status == "active",
+                            UserAccount.is_extra.is_(False),
+                            UserAccount.is_test.is_(False))
+                    .order_by(UserAccount.id)
+                    .all())
+        acc = next((a for a in accounts if not a.reserve_product_id), None)
+        if not acc:
+            return None
+        ref_user = db.get(User, int(referrer_user_id))
+        acc.reserve_product_id = product.id
+        acc.reserve_duration_days = int(product.duration_days or 0)
+        acc.reserve_volume_bytes = int(product.volume_bytes or 0)
+        acc.reserve_order_id = None
+        db.add(AuditLog(
+            actor_type="system", action="invite_gift_granted",
+            entity="user_account", entity_id=acc.id,
+            detail={"referrer_user_id": int(referrer_user_id), "kind": kind,
+                    "milestone": int(milestone), "username": acc.username,
+                    "product": product.name,
+                    "duration_days": acc.reserve_duration_days,
+                    "volume_bytes": acc.reserve_volume_bytes,
+                    "source": "invite_gift"}))
+        db.commit()
+        return {"account_id": acc.id, "username": acc.username,
+                "product": product.name,
+                "telegram_id": ref_user.telegram_id if ref_user else None}
+
+
 def activate_reserve_package(account_id: int, actor_type: str = "system",
                              actor_id: Optional[int] = None) -> dict:
     """فعال‌کردن بسته رزروِ ثبت‌شده روی اکانت (نسخه 1.3.128).

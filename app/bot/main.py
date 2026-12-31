@@ -55,6 +55,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await common.clear_admin_chat_history(context.bot, user.telegram_id)
         await admin_handlers.show_admin_home_message(context.bot, user.telegram_id)
         return
+    # ورود با لینک دعوت برای کاربر قدیمیِ بدون معرف: معرف از payload لینک ثبت می‌شود (نسخه 1.3.157)
+    if not user.referrer_id:
+        _args157 = (update.message and update.message.text
+                    and update.message.text.split()) or []
+        if len(_args157) > 1 and (_args157[1].startswith("ref_")
+                                  or _args157[1].startswith("ref=")):
+            try:
+                if referral_svc.set_referrer_by_telegram_id(user.id, int(_args157[1][4:])):
+                    user = get_or_create_user(update)
+            except ValueError:
+                pass
     # اولین ورود: اگر معرف ندارد و سؤال «معرف داری؟» هنوز پرسیده نشده، اول آن را نشان بده
     # (مدیران و کاربران دارای معرف از لینک دعوت، نیازی به پرسش ندارند)
     if (not common.is_admin(user.telegram_id) and referral_svc.referral_enabled()

@@ -57,7 +57,8 @@ def get_or_create_user(update: Update) -> User:
         if not user:
             referrer_id = None
             args = update.message and update.message.text.split()
-            if args and len(args) > 1 and args[1].startswith("ref="):
+            # لینک دعوت: ref_<telegram_id> (فرمت استاندارد تلگرام)؛ ref= قدیمی هم پذیرفته می‌شود (نسخه 1.3.157)
+            if args and len(args) > 1 and (args[1].startswith("ref_") or args[1].startswith("ref=")):
                 try:
                     ref_tg = int(args[1][4:])
                     ref = db.scalar(stmt_user(ref_tg))
