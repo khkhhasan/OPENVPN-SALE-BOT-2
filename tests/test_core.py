@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.160")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.161")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.160" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.161" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.160" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.161" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9257,4 +9257,24 @@ _asyncio.run(_bot_main.text_handler(_upd160c, _ctx160c))
 _160ctxt = str(_upd160c.message.reply_text.call_args.args[0])
 check("عدد فارسی در کل ربات مثل انگلیسی قبول می‌شود (شارژ کیف پول با رقم فارسی)",
       "شماره سفارش" in _160ctxt and "باید عدد باشد" not in _160ctxt)
+print("== دکمه جستجوی کاربر در صفحه تعیین معرف (نسخه 1.3.161) ==")
+with SessionLocal() as _db161:
+    _a160_id = _db161.query(User).filter_by(telegram_id=888241).first().id
+_upd161, _q161 = _fake_cb(f"adm:userref:{_t160_id}", tg=111)
+_ctx161 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_adm_h.handle_callback(_upd161, _ctx161, f"adm:userref:{_t160_id}", 111))
+_161cbs = _markup_cbs(_q161.edit_message_text.call_args.kwargs.get("reply_markup"))
+check("صفحه تعیین معرف دکمه «🔍 جستجوی کاربر» دارد",
+      f"adm:refsearch:{_t160_id}" in _161cbs)
+_upd161b, _q161b = _fake_cb(f"adm:refsearch:{_t160_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd161b, _ctx161, f"adm:refsearch:{_t160_id}", 111))
+_161state = _ctx161.user_data.get("state") or {}
+check("دکمه جستجو فلو جستجوی کاربر را باز می‌کند",
+      _161state.get("kind") == "adm_user_ref_search")
+_upd161c = _NS(message=_NS(text="refsearcha", reply_text=_AMock()),
+               effective_user=_NS(id=111))
+_asyncio.run(_adm_h.handle_text(_upd161c, _ctx161, _ctx161.user_data["state"], "refsearcha"))
+_161cbs2 = _markup_cbs(_upd161c.message.reply_text.call_args.kwargs.get("reply_markup"))
+check("نتیجه جستجو با دکمه انتخاب معرف نمایش داده می‌شود",
+      f"adm:refpick:{_t160_id}:{_a160_id}" in _161cbs2)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

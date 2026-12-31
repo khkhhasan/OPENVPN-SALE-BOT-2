@@ -4325,6 +4325,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         set_state(context, "adm_send_user", user_id=_uid)
         await safe_edit(q, "✉️ پیام اختصاصی برای کاربر را ارسال کنید:",
                         reply_markup=back_only("admin"))
+    elif route.startswith("refsearch:"):
+        # دکمه جستجوی کاربر در صفحه تعیین معرف پنل مدیریت (نسخه 1.3.161)
+        if await _deny(update, tg_id, "users"):
+            return True
+        _uid161 = int(route.split(":")[1])
+        if not _can_manage_user(tg_id, _uid161):
+            await safe_edit(q, "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
+                            reply_markup=back_only("adm:users"))
+            return True
+        set_state(context, "adm_user_ref_search", user_id=_uid161)
+        await safe_edit(q, "🔍 بخشی از نام، نام‌کاربری، آیدی تلگرام یا شماره موبایل کاربر را ارسال کنید:",
+                        reply_markup=back_only(f"adm:user:{_uid161}"))
     elif route.startswith("refpick:"):
         # انتخاب معرف از نتایج جستجوی کاربران (نسخه 1.3.160)
         if await _deny(update, tg_id, "users"):
@@ -4355,10 +4367,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                    if _ref159 else "ثبت نشده")
         _nm159 = ((_card159 or {}).get("first_name") or "")
         await safe_edit(q, f"🎁 معرف فعلی {_nm159}: {_cur159}\n\n"
-                        "معرف جدید را ارسال کنید: آیدی عددی تلگرام، @نام‌کاربری یا شماره موبایل؛ "
-                        "یا بخشی از نام کاربر را بفرستید تا از لیست انتخاب کنید.\n"
+                        "معرف جدید را ارسال کنید: آیدی عددی تلگرام، @نام‌کاربری یا شماره موبایل.\n"
+                        "با دکمه زیر هم می‌توانید کاربر را جستجو و از لیست انتخاب کنید.\n"
                         "برای پاک‌کردن معرف کاربر: -",
-                        reply_markup=back_only(f"adm:user:{_uid}"))
+                        reply_markup=menu(
+                            [[("🔍 جستجوی کاربر", f"adm:refsearch:{_uid}")]],
+                            f"adm:user:{_uid}"))
     elif route.startswith("user:"):
         await _show_user_card(update, tg_id, int(route.split(":")[1]))
     elif route.startswith("accconc:"):
@@ -5512,6 +5526,30 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 "آپدیت، سرور، گواهی، پیام همگانی.",
                 reply_markup=list_keyboard([("🔍 جستجوی دوباره", "adm:setsearch")],
                                            "admin", cols=2))
+        return True
+
+    if kind == "adm_user_ref_search":
+        _uid161 = int(state.get("user_id") or 0)
+        if not _can_manage_user(tg_id, _uid161):
+            await update.message.reply_text(
+                "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
+                reply_markup=back_only("adm:users"))
+            return True
+        clear_state(context)
+        from app.services import referral as _refsvc161
+        _cands161 = _refsvc161.search_users_for_ref(text, exclude_user_id=_uid161)
+        if not _cands161:
+            await update.message.reply_text(
+                "⚠️ کاربری با این مشخصات یافت نشد.",
+                reply_markup=back_only(f"adm:user:{_uid161}"))
+            return True
+        _rows161 = [[(f"👤 {c['first_name']} {c['last_name']} "
+                      f"(@{c['username'] or '—'} — #{c['telegram_id']})",
+                      f"adm:refpick:{_uid161}:{c['id']}")]
+                    for c in _cands161]
+        await update.message.reply_text(
+            "🔍 معرف را از لیست زیر انتخاب کنید:",
+            reply_markup=menu(_rows161, f"adm:user:{_uid161}"))
         return True
 
     if kind == "adm_user_referrer":
