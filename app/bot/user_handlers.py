@@ -1073,6 +1073,38 @@ async def _review_seller_receipt(update: Update, context, receipt_id: int,
 # ---------------------------------------------------------------------------
 # روتر Callback سمت کاربر
 # ---------------------------------------------------------------------------
+async def _notify_identity_request(context, req: dict) -> None:
+    """اعلان درخواست تأیید هویت جدید برای پشتیبان فروش و مدیرهای اصلی (نسخه 1.3.155).
+
+    از مسیر «درخواست تأیید هویت از مدیر» در صفحه اکانت و از دکمهٔ «درخواست
+    تأیید مدیریت» در نتیجهٔ جستجوی اکانت قبلی (claimidv) مشترکاً استفاده می‌شود.
+    """
+    _recipients = set()
+    if req.get("support_admin_telegram_id"):
+        _recipients.add(int(req["support_admin_telegram_id"]))
+    _recipients.update(int(x) for x in settings.super_admin_ids)
+    with SessionLocal() as db:
+        _recipients.update(int(t) for t in db.scalars(select(Admin.telegram_id).where(
+            Admin.is_super.is_(True), Admin.is_active.is_(True))).all())
+    _kb_idv = InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ تأیید هویت و تحویل کانفیگ",
+                             callback_data=f"adm:idvok:{req['id']}"),
+        InlineKeyboardButton("❌ رد درخواست",
+                             callback_data=f"adm:idvno:{req['id']}"),
+    ]])
+    _idv_text = (
+        "🪪 درخواست تأیید هویت جدید\n"
+        f"👤 اکانت: {req['username']}\n"
+        "این اکانت با جستجو در ربات ثبت شده و کانفیگ/یوزر/پسورد آن قفل است.\n"
+        "✅ با تأیید شما، کانفیگ و یوزر/پسورد برای کاربر ارسال می‌شود.")
+    for _rtg in _recipients:
+        try:
+            common.track_sent_message(_rtg, await context.bot.send_message(
+                chat_id=_rtg, text=_idv_text, reply_markup=_kb_idv))
+        except Exception:  # noqa: BLE001
+            continue
+
+
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                           data: str, tg_id: int) -> bool:
     q = update.callback_query
@@ -1183,30 +1215,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                    "پس از تأیید، کانفیگ و یوزر/پسورد همین‌جا تحویل داده می‌شود.",
                 reply_markup=back_only(f"acc:{acc_id}"))
             return True
-        _recipients = set()
-        if _req.get("support_admin_telegram_id"):
-            _recipients.add(int(_req["support_admin_telegram_id"]))
-        _recipients.update(int(x) for x in settings.super_admin_ids)
-        with SessionLocal() as db:
-            _recipients.update(int(t) for t in db.scalars(select(Admin.telegram_id).where(
-                Admin.is_super.is_(True), Admin.is_active.is_(True))).all())
-        _kb_idv = InlineKeyboardMarkup([[
-            InlineKeyboardButton("✅ تأیید هویت و تحویل کانفیگ",
-                                 callback_data=f"adm:idvok:{_req['id']}"),
-            InlineKeyboardButton("❌ رد درخواست",
-                                 callback_data=f"adm:idvno:{_req['id']}"),
-        ]])
-        _idv_text = (
-            "🪪 درخواست تأیید هویت جدید\n"
-            f"👤 اکانت: {_req['username']}\n"
-            "این اکانت با جستجو در ربات ثبت شده و کانفیگ/یوزر/پسورد آن قفل است.\n"
-            "✅ با تأیید شما، کانفیگ و یوزر/پسورد برای کاربر ارسال می‌شود.")
-        for _rtg in _recipients:
-            try:
-                common.track_sent_message(_rtg, await context.bot.send_message(
-                    chat_id=_rtg, text=_idv_text, reply_markup=_kb_idv))
-            except Exception:  # noqa: BLE001
-                continue
+        await _notify_identity_request(context, _req)
         await safe_edit(
             q, "✅ درخواست تأیید هویت شما برای مدیر ارسال شد.\n"
                "پس از تأیید مدیر، کانفیگ و یوزر/پسورد همین‌جا تحویل داده می‌شود؛ "
@@ -1314,6 +1323,44 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                            "🔒 تا انجام ۲ تمدید یا تأیید هویت توسط مدیر، کانفیگ و رمز عبور نمایش داده نمی‌شود و فقط امکان تمدید فعال است.\n"
                            "از بخش «اکانت‌های من» می‌توانید اکانت را تمدید کنید یا «درخواست تأیید هویت» بفرستید.",
                         reply_markup=result_keyboard(tg_id, "accounts"))
+    elif data.startswith("claimidv:"):
+        # ثبت اکانت پیدا‌شده + ارسال درخواست تأیید مدیریت در یک ضربه، از همان نتیجهٔ جستجو (نسخه 1.3.155)
+        if _maint_blocked(update, tg_id):
+            await _show_maintenance(update)
+            return True
+        _uid155 = user_id_by_tg(tg_id)
+        _acc155_id = int(data.split(":")[1])
+        try:
+            _r155 = claim_unclaimed_account(_uid155, _acc155_id)
+        except ValueError as e:
+            # اگر اکانت قبلاً توسط همین کاربر ثبت شده باشد، فقط درخواست تأیید هویت فرستاده می‌شود
+            with SessionLocal() as _db155:
+                _acc155 = _db155.get(UserAccount, _acc155_id)
+                _mine155 = bool(_acc155 and _acc155.user_id == _uid155)
+                _uname155 = _acc155.username if _acc155 else ""
+            if not _mine155:
+                await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("main"))
+                return True
+            _r155 = {"username": _uname155}
+        try:
+            _req155, _created155 = await asyncio.to_thread(
+                create_identity_request, _acc155_id, _uid155)
+        except ValueError as e:
+            await safe_edit(q, f"✅ اکانت {_r155['username']} به حساب شما ثبت شد.\n⚠️ {e}",
+                            reply_markup=result_keyboard(tg_id, "accounts"))
+            return True
+        if _created155:
+            await _notify_identity_request(context, _req155)
+            _msg155 = ("✅ اکانت به حساب شما ثبت شد و درخواست تأیید مدیریت برای مدیر ارسال گردید.\n"
+                       "پس از تأیید مدیر، کانفیگ و یوزر/پسورد همین‌جا تحویل داده می‌شود؛ "
+                       "در غیر این صورت پس از ۲ تمدید فعال خواهد شد.")
+        else:
+            _msg155 = ("✅ اکانت به حساب شما ثبت شد.\n"
+                       "⏳ درخواست تأیید هویت شما قبلاً ارسال شده و منتظر بررسی مدیر است.\n"
+                       "پس از تأیید، کانفیگ و یوزر/پسورد همین‌جا تحویل داده می‌شود.")
+        await safe_edit(q, _msg155,
+                        reply_markup=result_keyboard(tg_id, f"acc:{_acc155_id}"))
+        return True
     elif data == "claim":
         set_state(context, "claim_username")
         await safe_edit(q,
@@ -1444,12 +1491,15 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 "بخش دیگری از نام کاربری را امتحان کنید یا دوباره از «ثبت اکانت قبلی» شروع کنید.",
                 reply_markup=result_keyboard(tg_id, "main"))
             return True
-        _items = [(f"👤 {a['username']} — {a['server_name']}", f"claimpick:{a['account_id']}")
-                  for a in _found]
+        # کنار هر اکانت دو دکمه: ثبت اکانت، یا ثبت + درخواست تأیید مدیریت در یک ضربه (نسخه 1.3.155)
+        _rows155 = [[(f"👤 {a['username']} — {a['server_name']}", f"claimpick:{a['account_id']}"),
+                     ("🪪 درخواست تأیید مدیریت", f"claimidv:{a['account_id']}")]
+                    for a in _found]
         await update.message.reply_text(
             "🔍 اکانت خود را از لیست زیر انتخاب کنید:\n"
-            "🔒 پس از ثبت، تا انجام ۲ تمدید کانفیگ و رمز عبور تحویل داده نمی‌شود و فقط امکان تمدید فعال است.",
-            reply_markup=list_keyboard(_items, "main"))
+            "👤 = فقط ثبت اکانت به حساب شما. 🪪 = ثبت + ارسال درخواست تأیید مدیریت (بازشدن قفل کانفیگ با تأیید مدیر).\n"
+            "🔒 بدون تأیید مدیر، تا انجام ۲ تمدید کانفیگ و رمز عبور تحویل داده نمی‌شود و فقط امکان تمدید فعال است.",
+            reply_markup=menu(_rows155, "main"))
         return True
 
     if kind == "claim_code":

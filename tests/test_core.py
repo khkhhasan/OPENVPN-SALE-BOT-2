@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.154")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.155")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.154" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.155" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.154" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.155" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -8969,4 +8969,36 @@ check("اعلان رسید تمدید همیشه کامنت را از MikroTik �
 check("فهرست‌های MikroTik کامنت زنده سرور را می‌خوانند و در ربات ذخیره می‌کنند",
       '_cmt_updates151' in _read154("app/services/provisioning.py")
       and '"comment": str(u.get("comment") or "")' in _read154("app/mikrotik/user_manager.py"))
+print("== درخواست تأیید مدیریت مستقیم از نتیجه جستجو (نسخه 1.3.155) ==")
+with SessionLocal() as _db155:
+    _db155.add(User(telegram_id=888155, first_name="Finder155"))
+    _db155.commit()
+    _u155_id = _db155.query(User).filter_by(telegram_id=888155).first().id
+    _a155 = UserAccount(user_id=None, username="vpn155found", password_encrypted="",
+                        server_id=server_id, status="active", is_imported=True,
+                        volume_limit_bytes=10 * 1024 ** 3)
+    _db155.add(_a155); _db155.commit()
+    _a155_id = _a155.id
+_upd155, _q155 = _fake_cb("claim", tg=888155)
+_ctx155 = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_text(_upd155, _ctx155, {"kind": "claim_username"}, "vpn155found"))
+_155cbs = _markup_cbs(_upd155.message.reply_text.call_args.kwargs.get("reply_markup"))
+check("نتیجه جستجو دکمه درخواست تأیید مدیریت دارد",
+      f"claimpick:{_a155_id}" in _155cbs and f"claimidv:{_a155_id}" in _155cbs)
+_upd155b, _q155b = _fake_cb(f"claimidv:{_a155_id}", tg=888155)
+_ctx155b = _NS(user_data={}, bot=_AMock())
+_asyncio.run(_usr_h.handle_callback(_upd155b, _ctx155b, f"claimidv:{_a155_id}", 888155))
+_155txt = str(_q155b.edit_message_text.call_args.args[0])
+with SessionLocal() as _db155c:
+    _row155 = _db155c.get(UserAccount, _a155_id)
+    _pend155 = provisioning.get_pending_identity_request(_a155_id)
+check("دکمه تأیید مدیریت: اکانت ثبت و درخواست تأیید هویت همان لحظه ساخته شد",
+      "درخواست تأیید مدیریت برای مدیر ارسال گردید" in _155txt
+      and _row155.user_id == _u155_id and _row155.search_claimed
+      and _pend155 is not None and _pend155["account_id"] == _a155_id)
+_upd155c, _q155c = _fake_cb(f"claimidv:{_a155_id}", tg=888155)
+_asyncio.run(_usr_h.handle_callback(_upd155c, _ctx155b, f"claimidv:{_a155_id}", 888155))
+_155txt2 = str(_q155c.edit_message_text.call_args.args[0])
+check("ضربه دوم روی تأیید مدیریت: درخواست تکراری ساخته نمی‌شود",
+      "قبلاً ارسال شده" in _155txt2)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
