@@ -261,12 +261,15 @@ def search_all_users_for_ref(query, exclude_user_id: Optional[int] = None,
     """جستجو در همه کاربران یکجا (نسخه 1.3.164): ربات + کاربران زنده MikroTik همه سرورها.
 
     برمی‌گرداند: {"bot_users": [...], "mikrotik_users": [{username, server_id,
-    server_name, account_id}]}. کاربر میکروتیکی که صاحب ربات دارد در bot_users
-    می‌آید؛ خطای هر سرور بی‌صدا رد می‌شود.
+    server_name, account_id, comment}], "live_errors": [...]}. کاربر میکروتیکی که
+    صاحب ربات دارد در bot_users می‌آید؛ خطای هر سرور در live_errors ثبت می‌شود
+    تا در صورت خالی بودن نتایج، علت (مثلاً قطع بودن سرور) قابل تشخیص باشد
+    (نسخه 1.3.171).
     """
     _bot = search_users_for_ref(query, exclude_user_id=exclude_user_id, limit=limit)
     _bot_ids = {int(c["id"]) for c in _bot}
     _mt: list[dict] = []
+    _live_errors: list[str] = []
     _q = str(query or "").strip().lower()
     if _q:
         try:
@@ -281,12 +284,16 @@ def search_all_users_for_ref(query, exclude_user_id: Optional[int] = None,
             _sid64 = _srv.get("id") if isinstance(_srv, dict) else getattr(_srv, "id", None)
             if _sid64 is None:
                 continue
+            _srv_name = (str(_srv.get("name") or "") if isinstance(_srv, dict)
+                         else (getattr(_srv, "name", "") or ""))
             try:
                 _raw_users, _ferrs = _um164.fetch_existing_users(int(_sid64))
-            except Exception:  # noqa: BLE001
+            except Exception as _e170:  # noqa: BLE001
+                _live_errors.append(f"{_srv_name or _sid64}: {_e170}")
                 continue
-            _srv_name = ("" if isinstance(_srv, dict)
-                         else (getattr(_srv, "name", "") or ""))
+            if _ferrs:
+                _live_errors.append(
+                    f"{_srv_name or _sid64}: {'؛'.join(str(x) for x in _ferrs)[:160]}")
             for _it in _raw_users or []:
                 _uname = str(_it.get("username") or "")
                 _cmt170 = str(_it.get("comment") or "")
@@ -320,7 +327,7 @@ def search_all_users_for_ref(query, exclude_user_id: Optional[int] = None,
                             "comment": _cmt170})
                 if len(_mt) >= limit:
                     break
-    return {"bot_users": _bot, "mikrotik_users": _mt}
+    return {"bot_users": _bot, "mikrotik_users": _mt, "live_errors": _live_errors}
 
 
 def admin_set_referrer(user_id: int, ref_user_id, actor_tg=None) -> tuple[bool, str]:

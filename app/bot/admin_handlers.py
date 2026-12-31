@@ -5655,11 +5655,24 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             _rows_pv.append([(f"🔑 {_a170['username']} — ایمپورت MikroTik "
                               f"(بدون مالک) — {_a170.get('server_name') or '—'}",
                               f"adm:pvacc:{_a170['id']}")])
+        _all170 = {"bot_users": [], "mikrotik_users": [], "live_errors": []}
         try:
             from app.services import referral as _ref_pv170
-            _live170 = _ref_pv170.search_all_users_for_ref(text, limit=10)["mikrotik_users"]
+            _all170 = _ref_pv170.search_all_users_for_ref(text, limit=10)
         except Exception:  # noqa: BLE001 — نبود نتیجه زنده نباید جستجو را بشکند
-            _live170 = []
+            pass
+        # ادغام کاربران رباتِ جستجوی یکجا که در جستجوی اصلی نیامده‌اند (نسخه 1.3.171)
+        _seen170 = {int(c["id"]) for c in _res_pv if int(c.get("telegram_id") or 0) > 0}
+        for _c170 in _all170.get("bot_users") or []:
+            if int(_c170.get("id") or 0) in _seen170 or int(_c170.get("telegram_id") or 0) <= 0:
+                continue
+            _seen170.add(int(_c170["id"]))
+            _rows_pv.append([(f"👤 {(_c170.get('first_name') or _c170.get('username') or 'کاربر')} "
+                              f"(@{_c170.get('username')} | {_c170.get('telegram_id')})"
+                              if _c170.get("username") else
+                              f"👤 {(_c170.get('first_name') or 'کاربر')} ({_c170.get('telegram_id')})",
+                              f"adm:pvu:{_c170['id']}")])
+        _live170 = _all170.get("mikrotik_users") or []
         for _m170 in _live170:
             if _m170.get("account_id") is not None:
                 continue  # اکانت دیتابیسی در بخش بدون مالک بالا آمده است
@@ -5672,8 +5685,17 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 "👁 کاربر موردنظر را انتخاب کنید:",
                 reply_markup=menu(_rows_pv, "adm:pvusers"))
         else:
+            # تشخیص علت خالی بودن (نسخه 1.3.171): اگر خواندن سرورها خطا داشته
+            # باشد همین‌جا دیده می‌شود تا «یافت نشد» با قطع بودن سرور اشتباه نشود.
+            _diag170 = ("🔍 بررسی شد و نتیجه‌ای نبود: کاربران ربات و اکانت‌های بدون "
+                        "مالک در دیتابیس یافت نشدند و در سرورهای میکروتیک زنده هم "
+                        "این عبارت در نام کاربری/کامنت نبود.")
+            _lerr170 = _all170.get("live_errors") or []
+            if _lerr170:
+                _diag170 += ("\n⚠️ خطای خواندن بعضی سرورها: "
+                             + " | ".join(str(x)[:120] for x in _lerr170[:3]))
             await update.message.reply_text(
-                "⚠️ کاربری با این مشخصات یافت نشد.",
+                "⚠️ کاربری با این مشخصات یافت نشد.\n" + _diag170,
                 reply_markup=back_only("adm:pvusers"))
         return True
 
