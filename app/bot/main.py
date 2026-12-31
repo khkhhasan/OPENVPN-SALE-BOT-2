@@ -130,7 +130,8 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     state = common.get_state(context)
     if not state or not update.message or not update.message.text:
         return
-    text = update.message.text
+    # ارقام فارسی/عربی در کل ربات (مدیر و کاربر) مثل ارقام انگلیسی پذیرفته می‌شوند (نسخه 1.3.160)
+    text = common.en_digits(update.message.text)
     kind = state.get("kind") or ""
     if kind.startswith("adm_"):
         try:

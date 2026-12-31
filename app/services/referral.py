@@ -9,7 +9,7 @@
 from __future__ import annotations
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import String, func, or_, select
 
 from app.database import SessionLocal
 from app.models import AuditLog, SystemSetting, User
@@ -105,6 +105,39 @@ def find_user_for_admin_ref(identifier, exclude_user_id: Optional[int] = None) -
                 db.expunge(u)
                 return u
     return find_referrer(s, exclude_user_id=exclude_user_id)
+
+
+def search_users_for_ref(query, exclude_user_id: Optional[int] = None,
+                         limit: int = 10) -> list[dict]:
+    """جستجوی کاربران برای انتخاب معرف از پنل مدیریت (نسخه 1.3.160).
+
+    روی بخشی از نام، نام کاربری، آیدی تلگرام یا شماره موبایل جستجو می‌کند؛
+    ارقام فارسی/عربی هم انگلیسی می‌شوند. کاربر هدف از نتایج حذف می‌شود.
+    """
+    s = str(query or "").strip().translate(
+        str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    if not s:
+        return []
+    _like = f"%{s.lower()}%"
+    _digits = "".join(ch for ch in s if ch.isdigit())
+    _conds = [func.lower(User.username).like(_like),
+              func.lower(User.first_name).like(_like),
+              func.lower(User.last_name).like(_like)]
+    if s.isdigit():
+        _conds.append(func.cast(User.telegram_id, String).like(f"%{s}%"))
+    if len(_digits) >= 3:
+        _conds.append(User.phone_number.like(f"%{_digits}%"))
+    with SessionLocal() as db:
+        rows = db.scalars(select(User).where(or_(*_conds))
+                          .order_by(User.id.desc()).limit(int(limit))).all()
+        out = []
+        for u in rows:
+            if exclude_user_id is not None and u.id == int(exclude_user_id):
+                continue
+            out.append({"id": u.id, "first_name": u.first_name or "",
+                        "last_name": u.last_name or "", "username": u.username or "",
+                        "telegram_id": u.telegram_id})
+        return out
 
 
 def admin_set_referrer(user_id: int, ref_user_id, actor_tg=None) -> tuple[bool, str]:

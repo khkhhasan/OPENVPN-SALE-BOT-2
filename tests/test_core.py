@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.159")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.160")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.159" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.160" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.159" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.160" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9221,4 +9221,40 @@ with SessionLocal() as _db159z:
     _brow159z = _db159z.get(User, _ub159_id)
 check("تعیین معرف از پنل با آیدی تلگرام فارسی هم انجام شد",
       _brow159z.referrer_id == _ua159_id)
+print("== جستجوی کاربر در تعیین معرف + ارقام فارسی در کل ربات (نسخه 1.3.160) ==")
+with SessionLocal() as _db160:
+    _db160.add(User(telegram_id=888240, first_name="Target160", username="target160"))
+    _db160.add(User(telegram_id=888241, first_name="RefSearchA160", username="refsearcha160"))
+    _db160.add(User(telegram_id=888242, first_name="RefSearchB160", username="refsearchb160"))
+    _db160.commit()
+    _t160_id = _db160.query(User).filter_by(telegram_id=888240).first().id
+    _b160_id = _db160.query(User).filter_by(telegram_id=888242).first().id
+_srch160 = referral_svc.search_users_for_ref("refsearchb", exclude_user_id=_t160_id)
+check("جستجوی بخشی از نام کاربر برای انتخاب معرف کار می‌کند",
+      [c["id"] for c in _srch160] == [_b160_id])
+_ctx160 = _NS(user_data={"state": {"kind": "adm_user_referrer", "user_id": _t160_id}},
+              bot=_AMock())
+_upd160 = _NS(message=_NS(text="refsearchb", reply_text=_AMock()),
+              effective_user=_NS(id=111))
+_asyncio.run(_adm_h.handle_text(_upd160, _ctx160, _ctx160.user_data["state"], "refsearchb"))
+_160cbs = _markup_cbs(_upd160.message.reply_text.call_args.kwargs.get("reply_markup"))
+check("متن جستجو در تعیین معرف، لیست انتخاب کاربر نشان می‌دهد",
+      f"adm:refpick:{_t160_id}:{_b160_id}" in _160cbs)
+_upd160b, _q160b = _fake_cb(f"adm:refpick:{_t160_id}:{_b160_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(
+    _upd160b, _NS(user_data={}, bot=_AMock()),
+    f"adm:refpick:{_t160_id}:{_b160_id}", 111))
+with SessionLocal() as _db160b:
+    _trow160 = _db160b.get(User, _t160_id)
+check("انتخاب از لیست جستجو معرف کاربر را تعیین کرد", _trow160.referrer_id == _b160_id)
+with SessionLocal() as _db160c:
+    _db160c.add(User(telegram_id=888250, first_name="FaDigits160"))
+    _db160c.commit()
+_upd160c = _NS(message=_NS(text="۵۰۰۰۰", reply_text=_AMock()),
+               effective_user=_NS(id=888250))
+_ctx160c = _NS(user_data={"state": {"kind": "charge_amount"}}, bot=_AMock())
+_asyncio.run(_bot_main.text_handler(_upd160c, _ctx160c))
+_160ctxt = str(_upd160c.message.reply_text.call_args.args[0])
+check("عدد فارسی در کل ربات مثل انگلیسی قبول می‌شود (شارژ کیف پول با رقم فارسی)",
+      "شماره سفارش" in _160ctxt and "باید عدد باشد" not in _160ctxt)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
