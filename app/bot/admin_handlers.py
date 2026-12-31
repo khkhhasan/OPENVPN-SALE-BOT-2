@@ -1352,15 +1352,14 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int, notice: s
                 c = _c2
         except Exception:  # noqa: BLE001 — نشد؛ دکمه خواندن دستی زیر پیام می‌ماند
             pass
-    if not c.get("comment"):
-        # کامنتِ روی MikroTik اگر در ربات نیست، از سرور خوانده و ذخیره می‌شود (نسخه 1.3.151)
-        try:
-            await asyncio.to_thread(refresh_account_comment, acc_id)
-            _c2 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
-            if _c2:
-                c = _c2
-        except Exception:  # noqa: BLE001 — نشد؛ صفحه بدون کامنت نشان داده می‌شود
-            pass
+    # کامنت همیشه اول از MikroTik خوانده می‌شود تا تازه‌ترین مقدار سرور نمایش داده شود (نسخه 1.3.154)
+    try:
+        await asyncio.to_thread(refresh_account_comment, acc_id)
+        _c2 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+        if _c2:
+            c = _c2
+    except Exception:  # noqa: BLE001 — نشد؛ مقدار ذخیره‌شده ربات نشان داده می‌شود
+        pass
     back = f"adm:user:{c['user_id']}" if c.get("user_id") else "adm:users"
     rows = []
     if c.get("password"):

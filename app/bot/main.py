@@ -197,8 +197,8 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 Admin.is_active.is_(True))).all()]
     if seller_tg:
         admin_ids = [seller_tg, *admin_ids]
-    # اگر کامنت در ربات خالی بود، یک‌بار از MikroTik خوانده شود تا در اعلان باشد (نسخه 1.3.152)
-    if _acc_id152 and not _acc_cmt152:
+    # کامنت اکانت همیشه از MikroTik خوانده می‌شود تا در اعلان رسید تازه‌ترین مقدار باشد (نسخه 1.3.154)
+    if _acc_id152:
         try:
             from app.services import provisioning as _prov152
             _r152 = await asyncio.to_thread(_prov152.refresh_account_comment, _acc_id152)
