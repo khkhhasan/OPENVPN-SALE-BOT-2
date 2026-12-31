@@ -129,7 +129,7 @@ _SETTINGS_SEARCH_INDEX = [
     ("🎁 سیستم معرفی دوستان", "معرفی referral زیرمجموعه", "adm:settoggle:referral_enabled", "settings"),
     ("💰 پاداش معرف (٪)", "پاداش معرف معرفی درصد کمیسیون referral_reward_percent",
      "adm:setcard:referral_reward_percent", "settings"),
-    ("🏷 تخفیف خریدار با معرف (٪)", "تخفیف خریدار معرف معرفی درصد referral_discount_percent",
+    ("🏷 بازگشت کیف پول خریدار با معرف (٪)", "بازگشت خریدار با معرف معرفی کیف پول بعد از خرید درصد referral_discount_percent",
      "adm:setcard:referral_discount_percent", "settings"),
     ("🎁 بازگشت تمدید بدون معرف (٪)", "بازگشت کیف پول کش بک تمدید بدون معرف درصد renewal_cashback_percent",
      "adm:setcard:renewal_cashback_percent", "settings"),
@@ -317,11 +317,16 @@ async def _show_pending_receipts(update: Update, tg_id: int, notice: str | None 
             if o and o.product_id:
                 _pr = db.get(Product, o.product_id)
                 _prod_name = _pr.name if _pr else "محصول"
-            _card_part = ""
+            # جزئیات مالی همیشه کنار رسید در فهرست مدیر هست (نسخه 1.3.165):
+            # کسر از کیف پول یا عدم استفاده از آن + مبلغ کارت + مانده کیف پول.
             if _wu:
                 _wbal156 = wallet_svc.get_balance(r.user_id) if r.user_id else 0
-                _card_part = (f" — 💳 قابل پرداخت با کارت: {rial(_amt - _wu)}"
+                _card_part = (f" — 💳 کسر از کیف پول: {rial(_wu)}"
+                              f" — قابل پرداخت با کارت: {rial(_amt - _wu)}"
                               f" — مانده کیف پول: {rial(_wbal156)}")
+            else:
+                _card_part = (f" — 💳 از کیف پول استفاده نشده"
+                              f" — قابل پرداخت با کارت: {rial(_amt)}")
             # کامنت اکانت تمدیدی کنار رسید نشان داده می‌شود (نسخه 1.3.152)
             _cmt_part152 = ""
             if o and o.account_id:
@@ -3306,7 +3311,7 @@ async def _show_settings_admin(update: Update, tg_id: int):
             f"🔄 تمدید خودکار سراسری: {await _fa_bool(auto)}\n"
             f"🎁 سیستم معرفی: {await _fa_bool(ref)}\n"
             f"💰 پاداش معرف (از مبلغ پرداختی خریدار): {_rw}٪\n"
-            f"🏷 تخفیف خریدارِ دارای معرف: {_dc}٪\n"
+            f"🏷 بازگشت به کیف پول خریدارِ دارای معرف (پس از خرید موفق — تخفیف مستقیم از مبلغ کم نمی‌شود): {_dc}٪\n"
             f"🎁 بازگشت تمدیدِ بدون معرف به کیف پول: {_cb156}٪\n"
             f"🎁 هدیه دعوت: هر ۵ خریدکننده + هر {_thr157} مجموع تمدید دعوت‌شده‌ها ← یک ماه پلن ۳۰ گیگ رایگان در رزرو معرف\n"
             f"💰 پاداش مدیر میانی: در خرید اول نصف درصد معرف با معرف تقسیم می‌شود؛ در تمدیدها کل درصد برای مدیر میانی است (معرف پاداشی نمی‌گیرد)\n\n"
@@ -3318,7 +3323,7 @@ async def _show_settings_admin(update: Update, tg_id: int):
         [("🔄 تمدید خودکار", "adm:settoggle:auto_renew")],
         [("🎁 معرفی دوستان", "adm:settoggle:referral_enabled")],
         [("💰 پاداش معرف (٪)", "adm:setcard:referral_reward_percent")],
-        [("🏷 تخفیف خریدار با معرف (٪)", "adm:setcard:referral_discount_percent")],
+        [("🏷 بازگشت کیف پول خریدار با معرف (٪)", "adm:setcard:referral_discount_percent")],
         [("🎁 بازگشت تمدید بدون معرف (٪)", "adm:setcard:renewal_cashback_percent")],
         [("🎁 هدیه تمدید دعوت (عدد)", "adm:setcard:referral_renewal_gift_every")],
         [("💳 شماره کارت", "adm:setcard:card_number")],
@@ -4929,7 +4934,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                           "card_note": "یادداشت پرداخت",
                           "channel_url": "لینک کانال اطلاع‌رسانی",
                           "referral_reward_percent": "پاداش معرف (٪)",
-                          "referral_discount_percent": "تخفیف خریدار با معرف (٪)",
+                          "referral_discount_percent": "بازگشت کیف پول خریدار با معرف (٪)",
                           "renewal_cashback_percent": "بازگشت تمدید بدون معرف (٪)",
                           "referral_renewal_gift_every": "هدیه تمدید دعوت (عدد)"}
         _set_label125 = _set_labels125.get(field, field)

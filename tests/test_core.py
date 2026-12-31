@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.162")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.165")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.162" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.165" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.162" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.165" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -5119,23 +5119,33 @@ check("با رد رسید، کسر کیف پول بازگردانده می‌ش�
       and orders.refund_wallet_deduction(_o94c.id) == 0
       and wallet.get_balance(_buy94_id) == _bal_buy_pre94 + 80000)
 
-# دکمه «کسر موجودی از مبلغ کل» در صفحه تأیید خرید
+# سؤال صریح «موجودی کیف پول را از مبلغ خرید کم کنم؟» با دکمه بله/نه (نسخه 1.3.165)
 _upd94, _q94 = _fake_cb("x", tg=94102)
 _ctx94 = _NS(user_data={"buy_pid": product_id}, bot=_AMock())
 _asyncio.run(_usr_h._show_confirm(_upd94, _ctx94))
 _kb94 = _q94.edit_message_text.call_args.kwargs.get("reply_markup")
-_btn94 = [b for row in _kb94.inline_keyboard for b in row if b.callback_data == "usewallet"]
-check("صفحه تأیید خرید دکمه کسر موجودی از مبلغ کل دارد و موجودی را نشان می‌دهد",
-      len(_btn94) == 1 and "خاموش" in _btn94[0].text
-      and "موجودی کیف پول شما" in str(_q94.edit_message_text.call_args.args[0]))
+_btn94 = [b for row in _kb94.inline_keyboard for b in row
+          if b.callback_data in ("usewallet:yes", "usewallet:no")]
+_txt94 = str(_q94.edit_message_text.call_args.args[0])
+check("صفحه تأیید خرید سؤال کسر از کیف پول را صریح می‌پرسد و دکمه بله/نه دارد",
+      len(_btn94) == 2
+      and any(b.callback_data == "usewallet:yes" and "بله" in b.text for b in _btn94)
+      and any(b.callback_data == "usewallet:no" and "نه" in b.text for b in _btn94)
+      and "موجودی کیف پول شما" in _txt94
+      and "از مبلغ خرید کم کنم؟" in _txt94
+      and "پاسخ شما «نه» است" in _txt94)
 _ctx94.user_data["use_wallet_balance"] = True
 _upd94b, _q94b = _fake_cb("x", tg=94102)
 _asyncio.run(_usr_h._show_confirm(_upd94b, _ctx94))
 _kb94b = _q94b.edit_message_text.call_args.kwargs.get("reply_markup")
-_btn94b = [b for row in _kb94b.inline_keyboard for b in row if b.callback_data == "usewallet"]
-check("با روشن‌کردن کسر از کیف پول، مبلغ کسر و باقی‌مانده در صفحه تأیید نمایش داده می‌شود",
-      len(_btn94b) == 1 and "روشن" in _btn94b[0].text
-      and "کسر از کیف پول" in str(_q94b.edit_message_text.call_args.args[0]))
+_btn94b = [b for row in _kb94b.inline_keyboard for b in row
+           if b.callback_data in ("usewallet:yes", "usewallet:no")]
+_txt94b = str(_q94b.edit_message_text.call_args.args[0])
+check("با پاسخ «بله» مبلغ کسر از کیف پول و باقی‌مانده در صفحه تأیید نمایش داده می‌شود",
+      len(_btn94b) == 2
+      and any(b.callback_data == "usewallet:yes" and b.text.startswith("✅") for b in _btn94b)
+      and "پاسخ شما «بله» است" in _txt94b
+      and "از کیف پول کسر می‌شود" in _txt94b)
 
 # کارت پرداخت اختصاصی مدیر میانی: پیش‌فرض کارت سراسری مدیر اصلی است
 with SessionLocal() as db:
@@ -5881,7 +5891,7 @@ _txt111 = str(_q111.edit_message_text.call_args.args[0])
 check("تخفیف ۲۰٪ خرید اول مشتری مدیر میانی (بدون معرف) به کیف پول خریدار واریز و در صفحه تأیید اعلام می‌شود",
       _snap111.get("referral_discount_amount") == _disc111_amt
       and wallet.get_balance(_b111_id) == _bal111_pre + _disc111_amt
-      and "تخفیف معرف شما (20٪)" in _txt111)
+      and "بازگشت معرف شما (20٪)" in _txt111)
 
 
 print("== بخش همه کاربران یکجا با وضعیت فعال/مسدود (نسخه 1.3.112) ==")
@@ -9439,4 +9449,86 @@ try:
           and _orphan_acc164.user_id == _ph2_164.id)
 finally:
     um.fetch_existing_users = _orig_fetch164
+
+
+print("== بدون تخفیف مستقیم؛ بازگشت به کیف پول بعد از خرید + سؤال صریح کیف پول + جزئیات مالی رسید مدیر (نسخه 1.3.165) ==")
+from pathlib import Path as _Path165
+admin_service.set_setting("referral_enabled", "true")
+admin_service.set_setting("referral_reward_percent", "10")
+admin_service.set_setting("referral_discount_percent", "10")
+with SessionLocal() as _db165:
+    _ref165 = User(telegram_id=8883651, first_name="معرف۱۶۵")
+    _db165.add(_ref165); _db165.flush()
+    _buy165 = User(telegram_id=8883652, first_name="خریدار۱۶۵",
+                   username="buyer165", referrer_id=_ref165.id, status="active")
+    _db165.add(_buy165); _db165.commit()
+    _ref165_id, _buy165_id = _ref165.id, _buy165.id
+    _price165 = int(_db165.get(Product, product_id).price)
+wallet.credit(_buy165_id, 50000, "gift", note="موجودی تست ۱۶۵")
+_exp165 = int(_price165 * 10 / 100)
+# ۱) سؤال صریح بله/نه در صفحه تأیید خرید و اعمال انتخاب کاربر
+_upd165, _q165 = _fake_cb("x", tg=8883652)
+_ctx165 = _NS(user_data={"buy_pid": product_id}, bot=_AMock())
+_asyncio.run(_usr_h._show_confirm(_upd165, _ctx165))
+_txt165 = str(_q165.edit_message_text.call_args.args[0])
+_cbs165 = _markup_cbs(_q165.edit_message_text.call_args.kwargs.get("reply_markup"))
+_upd165y, _q165y = _fake_cb("usewallet:yes", tg=8883652)
+_asyncio.run(_usr_h.handle_callback(_upd165y, _ctx165, "usewallet:yes", 8883652))
+_txt165y = str(_q165y.edit_message_text.call_args.args[0])
+_upd165n, _q165n = _fake_cb("usewallet:no", tg=8883652)
+_asyncio.run(_usr_h.handle_callback(_upd165n, _ctx165, "usewallet:no", 8883652))
+_txt165n = str(_q165n.edit_message_text.call_args.args[0])
+check("صفحه تأیید خرید صریح می‌پرسد از کیف پول کم کند؟ و بله/نه اعمال می‌شود",
+      "usewallet:yes" in _cbs165 and "usewallet:no" in _cbs165
+      and "از مبلغ خرید کم کنم؟" in _txt165
+      and "پاسخ شما «بله» است" in _txt165y
+      and "پاسخ شما «نه» است" in _txt165n
+      and _ctx165.user_data.get("use_wallet_balance") is False)
+# ۲) تخفیف مستقیم نیست: مبلغ کامل، واریز بازگشت/پاداش فقط پس از خرید موفق
+_bal165_buy_pre = wallet.get_balance(_buy165_id)
+_bal165_ref_pre = wallet.get_balance(_ref165_id)
+_o165 = orders.create_order(_buy165_id, product_id, "wallet", server_id=server_id,
+                            idempotency_key="v165-nodirect")
+_snap165o = _o165.commission_snapshot or {}
+_bal165_buy_mid = wallet.get_balance(_buy165_id)
+orders.mark_paid(_o165.id)
+check("خرید با معرف تخفیف مستقیم ندارد (مبلغ کامل) و هر دو مبلغ پس از خرید به کیف پول واریز می‌شود",
+      _o165.amount == _price165
+      and int(_snap165o.get("referral_discount_amount") or 0) == _exp165
+      and _bal165_buy_mid == _bal165_buy_pre
+      and wallet.get_balance(_buy165_id) == _bal165_buy_pre + _exp165
+      and wallet.get_balance(_ref165_id) == _bal165_ref_pre + _exp165)
+# ۳) اعلان رسید مدیر با کسر از کیف پول: بلوک جزئیات مالی کامل
+_o165c = orders.create_order(_buy165_id, product_id, "card", server_id=server_id,
+                             idempotency_key="v165-receipt-wallet")
+orders.apply_wallet_deduction(_o165c.id, 20000)
+_bot165 = _AMock()
+_upd165r = _NS(message=_NS(photo=[_NS(file_id="FID165")],
+                           from_user=_NS(id=8883652), reply_text=_AMock()),
+               effective_user=_NS(id=8883652))
+_asyncio.run(_bot_main.receipt_handler(_upd165r, _NS(user_data={}, bot=_bot165)))
+_texts165 = [c.kwargs.get("text", "") for c in _bot165.send_message.await_args_list]
+check("اعلان رسید مدیر (با کسر کیف پول) جزئیات مالی کامل دارد",
+      any("جزئیات مالی سفارش" in t and _common.rial(_price165) in t
+          and _common.rial(_price165 - 20000) in t
+          and "کسر از کیف پول خریدار" in t and "مانده کیف پول خریدار" in t
+          and "پس از تأیید رسید" in t for t in _texts165))
+# ۴) رسید بدون کیف پول صریح است + متن پنل/تنظیمات ادعای تخفیف مستقیم نمی‌کند
+_o165d = orders.create_order(_buy165_id, product_id, "card", server_id=server_id,
+                             idempotency_key="v165-receipt-nowallet")
+_bot165d = _AMock()
+_upd165rd = _NS(message=_NS(photo=[_NS(file_id="FID165D")],
+                            from_user=_NS(id=8883652), reply_text=_AMock()),
+                effective_user=_NS(id=8883652))
+_asyncio.run(_bot_main.receipt_handler(_upd165rd, _NS(user_data={}, bot=_bot165d)))
+_texts165d = [c.kwargs.get("text", "") for c in _bot165d.send_message.await_args_list]
+_src165u = _Path165("app/bot/user_handlers.py").read_text(encoding="utf-8")
+_src165a = _Path165("app/bot/admin_handlers.py").read_text(encoding="utf-8")
+check("رسید بدون کیف پول صریحاً عدم استفاده را می‌گوید و پنل/تنظیمات تخفیف مستقیم را وعده نمی‌دهند",
+      any("از کیف پول استفاده نشده است" in t and _common.rial(_price165) in t
+          for t in _texts165d)
+      and "تخفیفی که دعوت‌شده‌های شما می‌گیرند" not in _src165u
+      and "بازگشت به کیف پول دعوت‌شده" in _src165u
+      and "بازگشت کیف پول خریدار با معرف" in _src165a
+      and "تخفیف خریدار با معرف (٪)" not in _src165a)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

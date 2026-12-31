@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from telegram import Update
 from telegram.error import Conflict
 from telegram.ext import (
@@ -26,7 +26,7 @@ from app.version import APP_VERSION
 
 logger = logging.getLogger(__name__)
 from app.database import SessionLocal
-from app.models import Admin, Order, PaymentReceipt, Product, Seller, User, UserAccount
+from app.models import Admin, Commission, Order, PaymentReceipt, Product, Seller, User, UserAccount
 from app.bot import admin_handlers, common, user_handlers
 from app.bot.common import build_ovpn_config, get_or_create_user  # re-export (تست‌ها/سازگاری)
 from app.bot.i18n import PAYMENT_RECEIPT_SENT
@@ -184,10 +184,20 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _wu = int((order.commission_snapshot or {}).get("wallet_used_amount") or 0)
         _buyer = f"@{user.username}" if user.username else (user.first_name or "")
         # مانده کیف پول خریدار بعد از کسر سهم کیف پول از سفارش (نسخه 1.3.156)
-        _wbal156 = 0
-        if _wu:
-            from app.services.wallet import compute_balance as _compute_bal156
-            _wbal156 = _compute_bal156(db, user.id)
+        from app.services.wallet import compute_balance as _compute_bal156
+        _wbal156 = _compute_bal156(db, user.id)
+        # جزئیات مالی کامل سفارش برای اعلان رسید مدیر (نسخه 1.3.165): مبلغ محصول،
+        # تخفیف کد، کسر از کیف پول (یا عدم استفاده)، مبلغ کارت، مانده کیف پول و
+        # واریزی‌های پس از تأیید — تا مدیر بدون حدس رسید را تأیید کند.
+        _snap165 = dict(order.commission_snapshot or {})
+        _orig165 = int(_snap165.get("original_price") or _amt)
+        _coup165 = int(_snap165.get("discount") or 0)
+        _coup_code165 = str(_snap165.get("coupon_code") or "")
+        _refdisc165 = int(_snap165.get("referral_discount_amount") or 0)
+        _comm165 = int(db.query(func.coalesce(func.sum(Commission.amount), 0)).filter(
+            Commission.order_id == order.id,
+            Commission.beneficiary_user_id.is_not(None),
+            Commission.status == "pending").scalar() or 0)
         # کامنت اکانت تمدیدی در اعلان رسید به مدیر نشان داده می‌شود (نسخه 1.3.152)
         _acc_cmt152 = ""
         _acc_id152 = order.account_id
@@ -225,14 +235,30 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         PAYMENT_RECEIPT_SENT + f"\nشماره سفارش: {order_id}",
         reply_markup=common.result_keyboard(tg_id, "main"))
+    _fin165 = f"💰 جزئیات مالی سفارش:\n• مبلغ سفارش: {common.rial(_amt)}\n"
+    if _coup165:
+        _fin165 += (f"• مبلغ محصول قبل از کد تخفیف: {common.rial(_orig165)} — تخفیف کد"
+                    f"{f' ({_coup_code165})' if _coup_code165 else ''}: {common.rial(_coup165)}\n")
+    if _wu:
+        _fin165 += (f"• کسر از کیف پول خریدار: {common.rial(_wu)}\n"
+                    f"• مبلغ قابل پرداخت با کارت: {common.rial(_amt - _wu)}\n")
+    else:
+        _fin165 += ("• کسر از کیف پول خریدار: ۰ تومان — از کیف پول استفاده نشده است\n"
+                    f"• مبلغ قابل پرداخت با کارت: {common.rial(_amt)}\n")
+    _fin165 += f"• مانده کیف پول خریدار: {common.rial(_wbal156)}\n"
+    if _refdisc165:
+        _fin165 += (f"• پس از تأیید رسید: {common.rial(_refdisc165)} بابت بازگشت خرید با معرف "
+                    "به کیف پول خریدار واریز می‌شود\n")
+    if _comm165:
+        _fin165 += (f"• پس از تأیید رسید: {common.rial(_comm165)} پورسانت معرف/پشتیبان "
+                    "به کیف پولشان واریز می‌شود\n")
     for aid in dict.fromkeys(admin_ids):
         try:
             common.track_sent_message(aid, await context.bot.send_message(
                 chat_id=aid,
                 text=f"🧾 رسید جدید برای سفارش #{order_id} ثبت شد.\n"
                      f"📦 محصول: {_prod_name}\n"
-                     f"💰 مبلغ سفارش: {common.rial(_amt)}\n"
-                     + (f"💳 از کیف پول کسر شده: {common.rial(_wu)} — مبلغ قابل پرداخت با کارت: {common.rial(_amt - _wu)} — مانده کیف پول خریدار: {common.rial(_wbal156)}\n" if _wu else "")
+                     + _fin165
                      + f"👤 خریدار: {_buyer}\n"
                      + (f"💬 کامنت اکانت: {_acc_cmt152}\n" if _acc_cmt152 else "")
                      + f"🧾 رسید را با محصول و مبلغ بالا تطبیق دهید و از پنل مدیریت بررسی کنید.",

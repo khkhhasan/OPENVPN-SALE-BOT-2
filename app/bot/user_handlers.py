@@ -186,27 +186,42 @@ async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _dp = referral_svc.discount_percent() if (
                 _u and (_u.referrer_id or _u.support_admin_id)) else 0.0
             if _dp:
-                lines += (f"🎁 تخفیف معرف شما ({_dp:g}٪) پس از پرداخت موفق به کیف پول‌تان "
-                          "واریز می‌شود و در خرید بعدی می‌توانید آن را از مبلغ کل کم کنید.\n")
+                lines += (f"🎁 بازگشت معرف شما ({_dp:g}٪) تخفیف مستقیم نیست و از مبلغ خرید کم نمی‌شود؛ "
+                          "پس از پرداخت موفق، به کیف پول‌تان واریز می‌گردد و در خرید بعدی "
+                          "فقط اگر خودتان تأیید کنید از مبلغ کسر می‌شود.\n")
             if context.user_data.get("mode") == "renew":
                 lines += "🔄 با این تمدید، مصرف اکانت شما صفر می‌شود.\n"
             if context.user_data.get("mode") == "reserve":
                 lines += "📦 این خرید «بسته رزرو» است: وقتی بسته فعلی تمام شود خودکار فعال می‌شود.\n"
             lines += "\n💳 روش پرداخت را انتخاب کنید:"
-    # کسر اختیاری موجودی کیف پول از مبلغ کل (نسخه 1.3.94) — پیش‌فرض خاموش است.
+    # سؤال صریح «موجودی کیف پول را از مبلغ خرید کم کنم؟» (نسخه 1.3.165؛
+    # کسر اختیاری از 1.3.94) — پیش‌فرض «نه» است و از کاربر بله/نه پرسیده می‌شود:
+    # بله + موجودی کافی ← خرید کامل با کیف پول؛ بله + موجودی ناکافی ← کسر
+    # موجودی و پرداخت باقی‌مانده با کارت؛ نه ← بدون کیف پول، کل مبلغ پرداخت می‌شود.
     _balance = wallet_svc.get_balance(_uid) if _uid else 0
     _use_wallet = bool(context.user_data.get("use_wallet_balance"))
     if _balance > 0:
         lines += f"\n💳 موجودی کیف پول شما: {rial(_balance)}"
+        lines += "\n❓ موجودی کیف پول را از مبلغ خرید کم کنم؟"
         if _use_wallet:
             _deduct = min(_balance, _est_due)
-            lines += (f"\n✅ کسر از کیف پول: {rial(_deduct)} — باقی‌مانده "
-                      f"({rial(max(_est_due - _deduct, 0))}) با روش پرداختی انتخابی پرداخت می‌شود.")
+            if _deduct >= _est_due:
+                lines += ("\n✅ پاسخ شما «بله» است: کل مبلغ از کیف پول پرداخت می‌شود "
+                          "و خرید کامل می‌گردد.")
+            else:
+                lines += (f"\n✅ پاسخ شما «بله» است: {rial(_deduct)} از کیف پول کسر می‌شود "
+                          f"و باقی‌مانده ({rial(_est_due - _deduct)}) را با روش پرداختی "
+                          "انتخابی (کارت‌به‌کارت) پرداخت می‌کنید.")
+        else:
+            lines += (f"\n⭕ پاسخ شما «نه» است: از کیف پول استفاده نمی‌شود و کل مبلغ "
+                      f"({rial(_est_due)}) با روش پرداختی انتخابی پرداخت می‌گردد.")
     _rows = [[("💳 پرداخت از کیف پول", "pay_wallet"), ("🏦 کارت به کارت", "pay_card")]]
     if _balance > 0:
-        _rows.append([(
-            f"{'✅' if _use_wallet else '⭕'} کسر موجودی از مبلغ کل: "
-            f"{'روشن' if _use_wallet else 'خاموش'}", "usewallet")])
+        _rows.append([
+            (f"{'✅' if _use_wallet else '⭕'} بله — از کیف پول کم کن", "usewallet:yes"),
+            (f"{'✅' if not _use_wallet else '⭕'} نه — بدون استفاده از کیف پول",
+             "usewallet:no"),
+        ])
     _rows.append([("🎟 وارد کردن کد تخفیف", "coupon")])
     kb = menu(_rows, "main")
     await safe_edit(update.callback_query, lines, reply_markup=kb)
@@ -285,8 +300,10 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
             context.user_data.pop("use_wallet_balance", None)
             await safe_edit(
                 q, card_payment_lines(order_amount - wallet_used, tg_id)
-                + f"\n\n💳 مبلغ {rial(wallet_used)} از کیف پول شما کسر شد و باقی‌مانده را "
-                  f"کارت‌به‌کارت پرداخت کنید.\nشماره سفارش: {order_id}\n"
+                + f"\n\n💳 چون پاسخ شما «بله» بود، مبلغ {rial(wallet_used)} از کیف پول شما کسر شد "
+                  f"(مانده کیف پول شما پس از کسر: {rial(wallet_svc.get_balance(user_id))}) و "
+                  f"باقی‌مانده ({rial(order_amount - wallet_used)}) را کارت‌به‌کارت پرداخت کنید."
+                  f"\nشماره سفارش: {order_id}\n"
                   "پس از تأیید رسید، سفارش فعال می‌شود؛ در صورت رد رسید، مبلغ کیف پول بازگردانده می‌شود.",
                 reply_markup=common.card_copy_keyboard("main", tg_id),
                 parse_mode="HTML")
@@ -296,7 +313,12 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
         else:
             context.user_data.pop("coupon_code", None)
             context.user_data.pop("use_wallet_balance", None)
+            _nowallet165 = ""
+            if not use_wallet and wallet_svc.get_balance(user_id) > 0:
+                _nowallet165 = ("\n⭕ چون پاسخ شما «نه» بود، از کیف پول استفاده نشد و "
+                                f"کل مبلغ ({rial(order_amount)}) را با کارت پرداخت کنید.")
             await safe_edit(q, card_payment_lines(order_amount, tg_id)
+                            + _nowallet165
                             + f"\n\nشماره سفارش: {order_id}",
                             reply_markup=common.card_copy_keyboard("main", tg_id),
                             parse_mode="HTML")
@@ -336,8 +358,14 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
     context.user_data.pop("use_wallet_balance", None)
     mark_paid(order_id)
 
-    _credit_note = (f"\n🎁 تخفیف معرف ({rial(_ref_credit)}) به کیف پول شما واریز شد و در "
-                    "خرید بعدی قابل کسر است." if _ref_credit > 0 else "")
+    _credit_note = ""
+    if method == "wallet":
+        _credit_note += ("\n💳 کل مبلغ از کیف پول شما پرداخت شد. مانده کیف پول: "
+                         f"{rial(wallet_svc.get_balance(user_id))}")
+    if _ref_credit > 0:
+        _credit_note += (f"\n🎁 بازگشت خرید با معرف ({rial(_ref_credit)}) — تخفیف مستقیم از مبلغ کم نشد؛ "
+                         "پس از خرید موفق به کیف پول شما واریز شد و در خرید بعدی "
+                         "فقط با تأیید شما از مبلغ کسر می‌شود.")
     if mode != "renew":
         _renew_note = ""
     elif result.get("usage_zeroed"):
@@ -680,10 +708,15 @@ async def _show_referral(update: Update, context, tg_id: int):
     link = f"https://t.me/{me.username}?start=ref_{tg_id}"
     _rw = referral_svc.reward_percent()
     _dc = referral_svc.discount_percent()
-    _rules = ""
-    if _rw or _dc:
-        _rules = (f"\n🎁 پاداش شما از هر خریدِ دعوت‌شده‌ها: {_rw:g}٪ مبلغ پرداختی\n"
-                  f"🏷 تخفیفی که دعوت‌شده‌های شما می‌گیرند: {_dc:g}٪\n")
+    _rules165 = ""
+    if _rw:
+        _rules165 += (f"\n🎁 پاداش شما از هر خریدِ دعوت‌شده‌ها: {_rw:g}٪ مبلغ پرداختی — "
+                      "پس از خرید موفق به کیف پول شما واریز می‌شود\n")
+    if _dc:
+        _rules165 += (f"🎁 بازگشت به کیف پول دعوت‌شده: {_dc:g}٪ مبلغ پرداختی — تخفیف مستقیم "
+                      "از مبلغ خرید کم نمی‌شود؛ پس از خرید موفق به کیف پول دعوت‌شده واریز "
+                      "می‌گردد تا در خرید بعدی فقط اگر خودش تأیید کند از مبلغ کسر شود\n")
+    _rules = _rules165
     _gift157 = (f"\n🎁 هدیه دعوت: به‌ازای هر ۵ دعوت‌شده‌ای که خرید کند، یک ماه پلن ۳۰ گیگ رایگان در رزرو اکانت شما فعال می‌شود\n"
                 f"🔄 به‌ازای مجموع هر {referral_svc.renewal_gift_every()} تمدیدِ دعوت‌شده‌های شما هم همان هدیه دوباره داده می‌شود\n")
     # لینک دعوت قابل کپی: داخل <code> (با ضربه کپی می‌شود) + دکمه کپی اختصاصی (نسخه 1.3.158، مثل پنل نماینده)
@@ -1159,6 +1192,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     elif data == "coupon":
         set_state(context, "coupon_code")
         await safe_edit(q, "🎟 کد تخفیف را ارسال کنید:", reply_markup=back_only("main"))
+    elif data.startswith("usewallet:"):
+        # پاسخ صریح به سؤال «موجودی کیف پول را از مبلغ خرید کم کنم؟» (نسخه 1.3.165)
+        context.user_data["use_wallet_balance"] = data.split(":", 1)[1] == "yes"
+        await _show_confirm(update, context)
     elif data == "usewallet":
         context.user_data["use_wallet_balance"] = not bool(
             context.user_data.get("use_wallet_balance"))
