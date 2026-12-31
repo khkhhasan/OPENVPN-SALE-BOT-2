@@ -251,13 +251,10 @@ def _admin_home_content(tg_id: int):
     if has_perm(tg_id, "users"):
         items.append(("📦 بسته‌های رزرو", "adm_reserves"))
     items.append(("💳 کارت پرداخت من", "adm:mycard"))
-    # «حالت نما» (نسخه 1.3.166): فقط مدیر اصلی می‌بیند و وارد می‌شود؛ مدیر میانی
-    # این دکمه‌ها را ندارد و نمی‌تواند به‌جای دیگری وارد شود.
+    # «نمای دمو» (نسخه 1.3.166؛ یکجا از 1.3.167): فقط مدیر اصلی می‌بیند و وارد
+    # می‌شود؛ هر چهار نما داخل همین یک صفحه‌اند تا پنل اصلی شلوغ نشود.
     if _is_super_admin(tg_id):
-        items.append(("👁 نمای کاربر (خودم)", "adm:pvselfuser"))
-        items.append(("👤 نمای یک کاربر…", "adm:pvusers"))
-        items.append(("🧑‍💼 نمای مدیر میانی (خودکار)", "adm:pvmidauto"))
-        items.append(("🎛 نمای یک مدیر میانی…", "adm:pvmids"))
+        items.append(("👁 نمای دمو", "adm:pvdemo"))
     if has_perm(tg_id, "users"):
         try:
             _scope_home = _support_scope_id(tg_id)
@@ -319,6 +316,28 @@ def _pv_enter(context, kind: str, target_tg: int, label: str,
     for _k in ("buy_pid", "buy_sid", "mode", "renew_acc_id", "reserve_acc_id",
                "coupon_code", "use_wallet_balance"):
         context.user_data.pop(_k, None)
+
+
+async def _show_pv_demo_menu(update: Update, tg_id: int):
+    """صفحه «نمای دمو» (نسخه 1.3.167): هر چهار نما داخل یک صفحه، تا خانه پنل
+    مدیریت شلوغ نشود. ورود به هر نما فقط برای مدیر اصلی است."""
+    if not _is_super_admin(tg_id):
+        await safe_edit(update.callback_query,
+                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
+                        reply_markup=back_only("admin"))
+        return
+    _rows = [
+        [("👤 نمای کاربر (خودم)", "adm:pvselfuser")],
+        [("👤 نمای یک کاربر مشخص…", "adm:pvusers")],
+        [("🧑‍💼 نمای مدیر میانی (خودکار)", "adm:pvmidauto")],
+        [("🎛 نمای یک مدیر میانی مشخص…", "adm:pvmids")],
+    ]
+    await safe_edit(update.callback_query,
+                    "👁 نمای دمو\n\n"
+                    "همان چیزی را می‌بینید که کاربر یا مدیر میانی می‌بیند؛ "
+                    "اقدامات در این نماها واقعی‌اند و با «⏹ خروج از حالت نما» "
+                    "به پنل مدیریت برمی‌گردید.",
+                    reply_markup=menu(_rows, "admin"))
 
 
 def _pv_user_tg_by_id(user_id):
@@ -3751,6 +3770,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     route = data[4:]
 
     # حالت نما (نسخه 1.3.166): ورود به نمای کاربر/مدیر میانی — فقط مدیر اصلی
+    if route == "pvdemo":
+        await _show_pv_demo_menu(update, tg_id)
+        return True
     if route == "pvselfuser":
         await _pv_enter_user(update, context, tg_id, tg_id, generic=True)
         return True

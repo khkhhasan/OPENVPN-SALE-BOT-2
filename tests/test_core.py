@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.166")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.167")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.166" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.167" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.166" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.167" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9541,9 +9541,17 @@ _cbs166_mid = _markup_cbs(_kb166_mid)
 _ctx166deny = _NS(user_data={}, bot=_AMock())
 _upd166deny, _q166deny = _fake_cb("adm:pvselfuser", tg=2001)
 _asyncio.run(_adm_h.handle_callback(_upd166deny, _ctx166deny, "adm:pvselfuser", 2001))
-check("دکمه‌های نما فقط در پنل مدیر اصلی‌اند و مدیر میانی نمی‌تواند وارد حالت نما شود",
-      all(c in _cbs166_main for c in
-          ("adm:pvselfuser", "adm:pvusers", "adm:pvmidauto", "adm:pvmids"))
+_upd166dm, _q166dm = _fake_cb("adm:pvdemo", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd166dm, _NS(user_data={}, bot=_AMock()), "adm:pvdemo", 111))
+_txt166dm = str(_q166dm.edit_message_text.call_args.args[0])
+_cbs166dm = _markup_cbs(_q166dm.edit_message_text.call_args.kwargs.get("reply_markup"))
+check("در خانه پنل فقط یک دکمه «نمای دمو» است و هر چهار نما داخل آن‌اند؛ مدیر میانی وارد نمی‌شود",
+      "adm:pvdemo" in _cbs166_main
+      and not any(c in _cbs166_main for c in
+                  ("adm:pvselfuser", "adm:pvusers", "adm:pvmidauto", "adm:pvmids"))
+      and "نمای دمو" in _txt166dm
+      and all(c in _cbs166dm for c in
+              ("adm:pvselfuser", "adm:pvusers", "adm:pvmidauto", "adm:pvmids"))
       and not any(c.startswith("adm:pv") for c in _cbs166_mid)
       and "pv" not in _ctx166deny.user_data)
 _upd166u, _q166u = _fake_cb(f"adm:pvu:{_buy94_id}", tg=111)
