@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.155")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.156")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.155" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.156" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.155" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.156" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9001,4 +9001,72 @@ _asyncio.run(_usr_h.handle_callback(_upd155c, _ctx155b, f"claimidv:{_a155_id}", 
 _155txt2 = str(_q155c.edit_message_text.call_args.args[0])
 check("ضربه دوم روی تأیید مدیریت: درخواست تکراری ساخته نمی‌شود",
       "قبلاً ارسال شده" in _155txt2)
+print("== اعداد فارسی + بازگشت درصدی تمدید بدون معرف به کیف پول (نسخه 1.3.156) ==")
+check("en_digits ارقام فارسی و عربی را انگلیسی می‌کند",
+      _common.en_digits("۱۲۳۴۵") == "12345" and _common.en_digits("١٢٣") == "123"
+      and _common.en_digits("a۱۲b") == "a12b")
+from app.models import WalletTransaction as _WT156
+_pr156 = admin_service.create_product({
+    "name": "Cashback156Prod", "price": 200000, "duration_days": 30,
+    "volume_bytes": 1024 ** 3})
+admin_service.set_setting("renewal_cashback_percent", "10")
+with SessionLocal() as _db156:
+    _db156.add(User(telegram_id=888156, first_name="NoRef156"))
+    _db156.commit()
+    _u156_id = _db156.query(User).filter_by(telegram_id=888156).first().id
+    _a156 = UserAccount(user_id=_u156_id, username="vpn156acc", password_encrypted="",
+                        server_id=server_id, status="active",
+                        volume_limit_bytes=10 * 1024 ** 3)
+    _db156.add(_a156); _db156.commit(); _a156_id = _a156.id
+wallet.credit(_u156_id, 1_000_000, "gift", note="تست کش‌بک ۱۵۶")
+_bal_before156 = wallet.get_balance(_u156_id)
+_o156 = orders.create_order(_u156_id, _pr156.id, "wallet", server_id=server_id,
+                            account_id=_a156_id, idempotency_key="v156-cashback")
+orders.mark_paid(_o156.id)
+orders.settle_commissions(_o156.id)  # فراخوانی دوباره: نباید دوباره واریز شود
+with SessionLocal() as _db156b:
+    _snap156 = _db156b.get(Order, _o156.id).commission_snapshot or {}
+    _cb_count156 = (_db156b.query(_WT156)
+                    .filter_by(ref_type="renewal_cashback", ref_id=_o156.id).count())
+_bal_after156 = wallet.get_balance(_u156_id)
+check("تمدید بدون معرف: درصد در اسنپ‌شات و یک‌بار به کیف پول واریز شد (Idempotent)",
+      float(_snap156.get("renewal_cashback_percent") or 0) == 10.0
+      and int(_snap156.get("renewal_cashback_amount") or 0) == 20000
+      and _cb_count156 == 1 and _bal_after156 - _bal_before156 == 20000)
+with SessionLocal() as _db156c:
+    _db156c.add(User(telegram_id=888157, first_name="Ref156"))
+    _db156c.commit()
+    _ref156_id = _db156c.query(User).filter_by(telegram_id=888157).first().id
+    _db156c.add(User(telegram_id=888158, first_name="WithRef156", referrer_id=_ref156_id))
+    _db156c.commit()
+    _u156b_id = _db156c.query(User).filter_by(telegram_id=888158).first().id
+    _a156b = UserAccount(user_id=_u156b_id, username="vpn156accb", password_encrypted="",
+                         server_id=server_id, status="active",
+                         volume_limit_bytes=10 * 1024 ** 3)
+    _db156c.add(_a156b); _db156c.commit(); _a156b_id = _a156b.id
+_o156b = orders.create_order(_u156b_id, _pr156.id, "wallet", server_id=server_id,
+                             account_id=_a156b_id, idempotency_key="v156-cashback-ref")
+orders.mark_paid(_o156b.id)
+_o156c = orders.create_order(_u156_id, _pr156.id, "wallet", server_id=server_id,
+                             idempotency_key="v156-cashback-first")
+orders.mark_paid(_o156c.id)
+with SessionLocal() as _db156d:
+    _cb_ref156 = (_db156d.query(_WT156)
+                  .filter_by(ref_type="renewal_cashback", ref_id=_o156b.id).count())
+    _cb_first156 = (_db156d.query(_WT156)
+                    .filter_by(ref_type="renewal_cashback", ref_id=_o156c.id).count())
+check("کاربر دارای معرف و خرید اول: کش‌بک تمدید تعلق نمی‌گیرد",
+      _cb_ref156 == 0 and _cb_first156 == 0)
+_root156 = os.path.join(os.path.dirname(__file__), "..")
+def _read156(rel):
+    with open(os.path.join(_root156, rel), encoding="utf-8") as f:
+        return f.read()
+check("ورودی‌های عددی کاربر و مدیر ارقام فارسی را می‌گیرند",
+      "common.en_digits(text)" in _read156("app/bot/user_handlers.py")
+      and "common.en_digits(str(raw))" in _read156("app/bot/admin_handlers.py"))
+check("درصد کش‌بک در تنظیمات پنل و مانده کیف پول در اعلان/لیست رسید هست",
+      "adm:setcard:renewal_cashback_percent" in _read156("app/bot/admin_handlers.py")
+      and "مانده کیف پول خریدار" in _read156("app/bot/main.py")
+      and "مانده کیف پول:" in _read156("app/bot/admin_handlers.py"))
+admin_service.set_setting("renewal_cashback_percent", "0")
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

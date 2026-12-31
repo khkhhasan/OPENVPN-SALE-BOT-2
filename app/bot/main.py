@@ -171,6 +171,11 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _amt = int(order.amount or 0)
         _wu = int((order.commission_snapshot or {}).get("wallet_used_amount") or 0)
         _buyer = f"@{user.username}" if user.username else (user.first_name or "")
+        # مانده کیف پول خریدار بعد از کسر سهم کیف پول از سفارش (نسخه 1.3.156)
+        _wbal156 = 0
+        if _wu:
+            from app.services.wallet import compute_balance as _compute_bal156
+            _wbal156 = _compute_bal156(db, user.id)
         # کامنت اکانت تمدیدی در اعلان رسید به مدیر نشان داده می‌شود (نسخه 1.3.152)
         _acc_cmt152 = ""
         _acc_id152 = order.account_id
@@ -215,7 +220,7 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 text=f"🧾 رسید جدید برای سفارش #{order_id} ثبت شد.\n"
                      f"📦 محصول: {_prod_name}\n"
                      f"💰 مبلغ سفارش: {common.rial(_amt)}\n"
-                     + (f"💳 از کیف پول کسر شده: {common.rial(_wu)} — مبلغ قابل پرداخت با کارت: {common.rial(_amt - _wu)}\n" if _wu else "")
+                     + (f"💳 از کیف پول کسر شده: {common.rial(_wu)} — مبلغ قابل پرداخت با کارت: {common.rial(_amt - _wu)} — مانده کیف پول خریدار: {common.rial(_wbal156)}\n" if _wu else "")
                      + f"👤 خریدار: {_buyer}\n"
                      + (f"💬 کامنت اکانت: {_acc_cmt152}\n" if _acc_cmt152 else "")
                      + f"🧾 رسید را با محصول و مبلغ بالا تطبیق دهید و از پنل مدیریت بررسی کنید.",

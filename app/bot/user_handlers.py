@@ -1393,7 +1393,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
     uid = user_id_by_tg(tg_id)
 
     if kind == "ref_ask":
-        ok, msg = referral_svc.set_referrer_by_identifier(uid, text)
+        ok, msg = referral_svc.set_referrer_by_identifier(uid, common.en_digits(text))
         if ok:
             clear_state(context)
             await update.message.reply_text(f"✅ {msg}", reply_markup=result_keyboard(tg_id, "main"))
@@ -1404,14 +1404,14 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if kind == "set_phone":
         clear_state(context)
-        ok, msg = referral_svc.set_own_phone(uid, text)
+        ok, msg = referral_svc.set_own_phone(uid, common.en_digits(text))
         await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg,
                                         reply_markup=result_keyboard(tg_id, "referral"))
         return True
 
     if kind == "charge_amount":
         clear_state(context)
-        raw = text.replace(",", "").replace("٬", "").strip()
+        raw = common.en_digits(text).replace(",", "").replace("٬", "").strip()
         try:
             amount = int(raw) * 10
         except ValueError:

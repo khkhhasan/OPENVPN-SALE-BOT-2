@@ -127,6 +127,25 @@ def create_order(
             ))
             seller_id = seller.id if seller else None
 
+        # بازگشت درصدی مبلغ تمدید به کیف پول خریدارِ بدون معرف (نسخه 1.3.156):
+        # درصد از تنظیم سراسری مدیر (renewal_cashback_percent) خوانده و در
+        # اسنپ‌شات سفارش ثبت می‌شود؛ پس از پرداخت موفق در settle_commissions
+        # به کیف پول خریدار واریز می‌گردد تا در خرید بعدی از مبلغ کسر شود.
+        renewal_cashback_pct = 0.0
+        renewal_cashback_amount = 0
+        if is_renewal and not referrer_id:
+            _cb_raw156 = db.scalar(select(SystemSetting.value).where(
+                SystemSetting.key == "renewal_cashback_percent"))
+            try:
+                renewal_cashback_pct = float(_cb_raw156 or 0)
+            except (TypeError, ValueError):
+                renewal_cashback_pct = 0.0
+            if not (0 < renewal_cashback_pct <= 100):
+                renewal_cashback_pct = 0.0
+            if renewal_cashback_pct:
+                renewal_cashback_amount = min(
+                    int(amount * renewal_cashback_pct / 100), amount)
+
         # اسنپ‌شات پورسانت (پورسانت معرف سراسری است، نه روی محصول — نسخه 1.2)
         snapshot = {
             "product_commission_rate": product.commission_rate,  # قدیمی، فقط برای سازگاری تاریخچه
@@ -141,6 +160,8 @@ def create_order(
             "support_admin_id": support_admin_id,
             "support_renewal_reward_percent": support_reward_pct,
             "support_reward_user_id": support_reward_user_id,
+            "renewal_cashback_percent": renewal_cashback_pct,
+            "renewal_cashback_amount": renewal_cashback_amount,
             "original_price": product.price,
             "discount": discount,
             "coupon_code": coupon_code,
@@ -385,6 +406,22 @@ def settle_commissions(order_id: int) -> None:
         if not _already_disc:
             wallet_credit(_buyer_id, _buyer_discount, "referral_discount", order_id,
                           note="تخفیف معرف — واریز به کیف پول برای خرید بعدی")
+
+    # بازگشت درصدی مبلغ تمدید کاربرِ بدون معرف به کیف پول خودش (نسخه 1.3.156):
+    # پس از پرداخت موفق تمدید، مبلغ اسنپ‌شات‌شده یک‌بار به کیف پول خریدار
+    # واریز می‌شود تا در خرید بعدی از مبلغ سفارش کسر و با آن پرداخت کند.
+    _cb_amount156 = int(_snap0.get("renewal_cashback_amount") or 0)
+    if (_buyer_id and _cb_amount156 > 0 and _snap0.get("is_renewal")
+            and not _snap0.get("referrer_id")):
+        with SessionLocal() as db:
+            _already_cb156 = db.scalar(select(WalletTransaction.id).where(
+                WalletTransaction.user_id == _buyer_id,
+                WalletTransaction.type == "credit",
+                WalletTransaction.ref_type == "renewal_cashback",
+                WalletTransaction.ref_id == order_id))
+        if not _already_cb156:
+            wallet_credit(_buyer_id, _cb_amount156, "renewal_cashback", order_id,
+                          note="بازگشت درصدی مبلغ تمدید به کیف پول (کاربر بدون معرف)")
 
     # تقسیم پاداش خرید اول بین معرف و مدیر میانی (نسخه 1.3.97) — قبل از خواندن پورسانت‌های در انتظار
     _split_first_purchase_reward(order_id)

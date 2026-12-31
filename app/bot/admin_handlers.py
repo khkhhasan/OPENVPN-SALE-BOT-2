@@ -131,6 +131,8 @@ _SETTINGS_SEARCH_INDEX = [
      "adm:setcard:referral_reward_percent", "settings"),
     ("🏷 تخفیف خریدار با معرف (٪)", "تخفیف خریدار معرف معرفی درصد referral_discount_percent",
      "adm:setcard:referral_discount_percent", "settings"),
+    ("🎁 بازگشت تمدید بدون معرف (٪)", "بازگشت کیف پول کش بک تمدید بدون معرف درصد renewal_cashback_percent",
+     "adm:setcard:renewal_cashback_percent", "settings"),
     ("💳 شماره کارت", "شماره کارت کارت به کارت card_number", "adm:setcard:card_number", "settings"),
     ("👤 صاحب حساب", "صاحب حساب کارت card_holder", "adm:setcard:card_holder", "settings"),
     ("💳 کارت پرداخت من", "کارت من کارت پرداخت اختصاصی مدیر میانی شماره کارت من واریز احراز mycard",
@@ -313,7 +315,11 @@ async def _show_pending_receipts(update: Update, tg_id: int, notice: str | None 
             if o and o.product_id:
                 _pr = db.get(Product, o.product_id)
                 _prod_name = _pr.name if _pr else "محصول"
-            _card_part = f" — 💳 قابل پرداخت با کارت: {rial(_amt - _wu)}" if _wu else ""
+            _card_part = ""
+            if _wu:
+                _wbal156 = wallet_svc.get_balance(r.user_id) if r.user_id else 0
+                _card_part = (f" — 💳 قابل پرداخت با کارت: {rial(_amt - _wu)}"
+                              f" — مانده کیف پول: {rial(_wbal156)}")
             # کامنت اکانت تمدیدی کنار رسید نشان داده می‌شود (نسخه 1.3.152)
             _cmt_part152 = ""
             if o and o.account_id:
@@ -3272,12 +3278,14 @@ async def _show_settings_admin(update: Update, tg_id: int):
     _chan = admin_service.get_setting("channel_url", "") or "—"
     _rw = admin_service.get_setting("referral_reward_percent", "5")
     _dc = admin_service.get_setting("referral_discount_percent", "0")
+    _cb156 = admin_service.get_setting("renewal_cashback_percent", "0")
     text = ("⚙️ تنظیمات سیستم\n\n"
             f"🔧 حالت تعمیرات: {await _fa_bool(maint)}\n"
             f"🔄 تمدید خودکار سراسری: {await _fa_bool(auto)}\n"
             f"🎁 سیستم معرفی: {await _fa_bool(ref)}\n"
             f"💰 پاداش معرف (از مبلغ پرداختی خریدار): {_rw}٪\n"
             f"🏷 تخفیف خریدارِ دارای معرف: {_dc}٪\n"
+            f"🎁 بازگشت تمدیدِ بدون معرف به کیف پول: {_cb156}٪\n"
             f"💰 پاداش مدیر میانی: در خرید اول نصف درصد معرف با معرف تقسیم می‌شود؛ در تمدیدها کل درصد برای مدیر میانی است (معرف پاداشی نمی‌گیرد)\n\n"
             f"📎 فایل خام کانفیگ پیش‌فرض: {_defovpn['file_name'] if _defovpn else '—'}\n"
             f"📣 کانال اطلاع‌رسانی: {_chan}\n\n"
@@ -3288,6 +3296,7 @@ async def _show_settings_admin(update: Update, tg_id: int):
         [("🎁 معرفی دوستان", "adm:settoggle:referral_enabled")],
         [("💰 پاداش معرف (٪)", "adm:setcard:referral_reward_percent")],
         [("🏷 تخفیف خریدار با معرف (٪)", "adm:setcard:referral_discount_percent")],
+        [("🎁 بازگشت تمدید بدون معرف (٪)", "adm:setcard:renewal_cashback_percent")],
         [("💳 شماره کارت", "adm:setcard:card_number")],
         [("👤 صاحب حساب", "adm:setcard:card_holder")],
         [("📝 یادداشت پرداخت", "adm:setcard:card_note")],
@@ -4823,14 +4832,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if await _deny(update, tg_id, "settings"):
             return True
         set_state(context, "adm_set_card", field=field)
-        _hint = " (درصد بین ۰ تا ۱۰۰)" if field.startswith("referral_") and field.endswith("_percent") else ""
+        _hint = " (درصد بین ۰ تا ۱۰۰)" if (field.startswith("referral_") and field.endswith("_percent")) or field == "renewal_cashback_percent" else ""
         if field == "channel_url":
             _hint = "\n(لینک کامل مثل https://t.me/... یا @نام_کانال؛ برای حذف نمایش دکمه «-» بفرستید)"
         _set_labels125 = {"card_number": "شماره کارت", "card_holder": "صاحب حساب",
                           "card_note": "یادداشت پرداخت",
                           "channel_url": "لینک کانال اطلاع‌رسانی",
                           "referral_reward_percent": "پاداش معرف (٪)",
-                          "referral_discount_percent": "تخفیف خریدار با معرف (٪)"}
+                          "referral_discount_percent": "تخفیف خریدار با معرف (٪)",
+                          "renewal_cashback_percent": "بازگشت تمدید بدون معرف (٪)"}
         _set_label125 = _set_labels125.get(field, field)
         _set_cur125 = admin_service.get_setting(field)
         if _set_cur125 is None and field in ("card_number", "card_holder", "card_note"):
@@ -5113,14 +5123,14 @@ async def _finish_step(update, context, steps, state, text, next_prompt_reply):
 
 def _num(raw: str, fa: str) -> int:
     try:
-        return int(str(raw).replace(",", "").replace("٬", "").strip())
+        return int(common.en_digits(str(raw)).replace(",", "").replace("٬", "").strip())
     except ValueError:
         raise ValueError(f"«{fa}» باید عدد باشد")
 
 
 def _float(raw: str, fa: str) -> float:
     try:
-        return float(str(raw).replace(",", "").strip())
+        return float(common.en_digits(str(raw)).replace(",", "").strip())
     except ValueError:
         raise ValueError(f"«{fa}» باید عدد باشد")
 
@@ -6047,8 +6057,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if kind == "adm_set_card":
         clear_state(context)
         field = state["field"]
-        if field in ("referral_reward_percent", "referral_discount_percent"):
-            _raw = text.strip().replace(",", "").replace("٬", "").replace("٪", "").replace("%", "")
+        if field in ("referral_reward_percent", "referral_discount_percent",
+                     "renewal_cashback_percent"):
+            _raw = common.en_digits(text).strip().replace(",", "").replace("٬", "").replace("٪", "").replace("%", "")
             try:
                 _v = float(_raw)
                 if not (0 <= _v <= 100):

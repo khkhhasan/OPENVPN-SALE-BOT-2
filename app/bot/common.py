@@ -250,6 +250,18 @@ def fmt_dt(dt, date_only: bool = False, with_seconds: bool = True) -> str:
     return out
 
 
+def en_digits(s) -> str:
+    """تبدیل ارقام فارسی/عربی متن به ارقام انگلیسی (نسخه 1.3.156).
+
+    اگر کاربر یا مدیر عدد را با رقم فارسی/عربی بفرستد (مثلاً «۱۲۳»)، همان
+    عدد با ارقام انگلیسی پردازش می‌شود.
+    """
+    if s is None:
+        return ""
+    _t = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    return str(s).translate(_t)
+
+
 def toman(n) -> str:
     """نمایش مبلغ داخلی (ریال) به تومان (نسخه 1.3.131)."""
     v = int(n or 0)
