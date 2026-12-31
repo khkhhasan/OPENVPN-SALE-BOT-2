@@ -5564,8 +5564,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
                 reply_markup=back_only("admin"))
             return True
-        from app.services import referral as _ref_pv166
-        _res_pv = _ref_pv166.search_users_for_ref(text, limit=10)
+        # همان جستجوی اصلی مدیریت (نرمال‌شده: نام کامل، @، فارسی/عربی، کامنت) —
+        # وگرنه «علی رضایی» یا «@username» در این انتخاب‌گر پیدا نمی‌شد (نسخه 1.3.169)
+        _res_pv = admin_service.search_users(text, limit=10)
         _rows_pv = [[(f"👤 {(c.get('first_name') or c.get('username') or 'کاربر')} "
                       f"(@{c.get('username')} | {c.get('telegram_id')})"
                       if c.get("username") else

@@ -134,8 +134,9 @@ def search_users_for_ref(query, exclude_user_id: Optional[int] = None,
 
     روی بخشی از نام، نام کاربری، آیدی تلگرام یا شماره موبایل جستجو می‌کند؛
     ارقام فارسی/عربی هم انگلیسی می‌شوند. کاربر هدف از نتایج حذف می‌شود.
+    نام کامل («علی رضایی») و آیدی با @ هم پذیرفته می‌شود (نسخه 1.3.169).
     """
-    s = str(query or "").strip().translate(
+    s = str(query or "").strip().lstrip("@").translate(
         str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
     if not s:
         return []
@@ -152,6 +153,12 @@ def search_users_for_ref(query, exclude_user_id: Optional[int] = None,
               User.id.in_(select(UserAccount.user_id).where(
                   UserAccount.user_id.is_not(None),
                   func.lower(UserAccount.comment).like(_like)))]
+    # نام کامل با فاصله: هر بخش جداگانه روی نام/نام خانوادگی تطابق می‌گیرد (نسخه 1.3.169)
+    _words169 = [w for w in s.split() if w]
+    if len(_words169) > 1:
+        for _w169 in _words169:
+            _conds.append(func.lower(User.first_name).like(f"%{_w169.lower()}%"))
+            _conds.append(func.lower(User.last_name).like(f"%{_w169.lower()}%"))
     if s.isdigit():
         _conds.append(func.cast(User.telegram_id, String).like(f"%{s}%"))
     if len(_digits) >= 3:

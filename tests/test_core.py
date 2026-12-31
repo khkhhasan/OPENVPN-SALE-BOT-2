@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.168")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.169")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.168" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.169" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.168" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.169" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9623,4 +9623,21 @@ _items168 = [{"username": "aa1", "comment": "یادداشت شعبه شیراز"
 check("فیلتر جستجوی فهرست میکروتیک (یک سرور و همه سرورها) با کامنت کاربر را پیدا می‌کند",
       [i["username"] for i in _adm_h._mkt_filtered_items({"items": _items168}, "q_شعبهشیراز")] == ["aa1"]
       and [i["username"] for i in _adm_h._allmkt_filtered(_items168, "q_شعبهشیراز")] == ["aa1"])
+
+
+print("== اصلاح جستجوی نمای کاربر مشخص: نام کامل و @ (نسخه 1.3.169) ==")
+with SessionLocal() as _db169:
+    _u169 = User(telegram_id=8883691, first_name="علیرضا", last_name="محمدی",
+                 username="alimohammadi169", phone_number="09121112233", status="active")
+    _db169.add(_u169); _db169.commit(); _u169_id = _u169.id
+check("جستجوی انتخاب معرف نام کامل و @یوزرنیم را پیدا می‌کند",
+      _u169_id in [c["id"] for c in referral_svc.search_users_for_ref("علیرضا محمدی")]
+      and _u169_id in [c["id"] for c in referral_svc.search_users_for_ref("@alimohammadi169")])
+_ctx169 = _NS(user_data={"state": {"kind": "adm_pv_user_search"}}, bot=_AMock())
+_upd169 = _NS(message=_NS(text="علیرضا محمدی", reply_text=_AMock(), message_id=9),
+              effective_user=_NS(id=111), effective_chat=_NS(id=111))
+_asyncio.run(_bot_main.text_handler(_upd169, _ctx169))
+_cbs169 = _markup_cbs(_upd169.message.reply_text.call_args.kwargs.get("reply_markup"))
+check("جستجو در نمای کاربر مشخص با نام کامل نتیجه و دکمه ورود به نما می‌دهد",
+      f"adm:pvu:{_u169_id}" in _cbs169)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
