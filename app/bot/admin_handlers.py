@@ -404,6 +404,75 @@ async def _pv_enter_mid(update: Update, context, tg_id: int, admin_id: int,
     await _show_admin_home(update, _target_tg, context)
 
 
+async def _pv_enter_resolved(update: Update, context, tg_id: int,
+                             target_tg: int, label: str):
+    """ورود به نمای کاربر با رکورد ربات مشخص (تلگرامی یا placeholder میکروتیک)."""
+    if int(target_tg) > 0:
+        await _pv_enter_user(update, context, tg_id, int(target_tg), generic=False)
+        return
+    _pv_enter(context, "user", int(target_tg), label, generic=False, real_tg=tg_id)
+    from app.bot import user_handlers as _uh_pv170
+    await _uh_pv170._show_pv_user_home(update, context, int(target_tg))
+
+
+async def _pv_enter_account(update: Update, context, tg_id: int, account_id: int):
+    """نمای اکانت ایمپورت‌شده بدون مالک (نسخه 1.3.170): رکورد placeholder ربات
+    برای کاربر میکروتیک ساخته/یافت و اکانت به آن وصل می‌شود تا نما باز شود."""
+    if not _is_super_admin(tg_id):
+        await safe_edit(update.callback_query,
+                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
+                        reply_markup=back_only("admin"))
+        return
+    with SessionLocal() as db:
+        _acc = db.get(UserAccount, int(account_id))
+        if not _acc:
+            await safe_edit(update.callback_query, "⚠️ اکانت یافت نشد.",
+                            reply_markup=back_only("adm:pvusers"))
+            return
+        _acc_uname, _acc_srv, _acc_owner = _acc.username, _acc.server_id, _acc.user_id
+    if _acc_owner:
+        with SessionLocal() as db:
+            _own = db.get(User, _acc_owner)
+            _own_tg = int(_own.telegram_id) if _own else 0
+        if _own_tg > 0:
+            await _pv_enter_user(update, context, tg_id, _own_tg, generic=False)
+            return
+    from app.services import referral as _ref_pv170
+    _ph_id = _ref_pv170.resolve_mikrotik_referrer_user(_acc_srv, _acc_uname)
+    if _ph_id is None:
+        await safe_edit(update.callback_query, "⚠️ کاربر میکروتیک یافت نشد.",
+                        reply_markup=back_only("adm:pvusers"))
+        return
+    with SessionLocal() as db:
+        _ph = db.get(User, _ph_id)
+        _ph_tg = int(_ph.telegram_id) if _ph else 0
+    await _pv_enter_resolved(
+        update, context, tg_id, _ph_tg,
+        f"نمای کاربر میکروتیک: {_acc_uname} (بدون تلگرام)")
+
+
+async def _pv_enter_mikrotik(update: Update, context, tg_id: int,
+                             server_id: int, username: str):
+    """نمای کاربر فقط-میکروتیک (نسخه 1.3.170): ساخت/یافتن رکورد ربات او و ورود به نما."""
+    if not _is_super_admin(tg_id):
+        await safe_edit(update.callback_query,
+                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
+                        reply_markup=back_only("admin"))
+        return
+    from app.services import referral as _ref_pv170
+    _ph_id = _ref_pv170.resolve_mikrotik_referrer_user(server_id, username)
+    if _ph_id is None:
+        await safe_edit(update.callback_query, "⚠️ کاربر میکروتیک یافت نشد.",
+                        reply_markup=back_only("adm:pvusers"))
+        return
+    with SessionLocal() as db:
+        _ph = db.get(User, _ph_id)
+        _ph_tg = int(_ph.telegram_id) if _ph else 0
+    await _pv_enter_resolved(
+        update, context, tg_id, _ph_tg,
+        f"نمای کاربر میکروتیک: {username} (بدون تلگرام)")
+
+
 async def _show_pv_user_picker(update: Update, tg_id: int):
     if not _is_super_admin(tg_id):
         await safe_edit(update.callback_query,
@@ -3787,7 +3856,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=back_only("admin"))
             return True
         set_state(context, "adm_pv_user_search")
-        await safe_edit(q, "🔍 نام، نام کاربری، آیدی تلگرام یا شماره موبایل کاربر را ارسال کنید:",
+        await safe_edit(q, "🔍 نام، نام کاربری، آیدی تلگرام، شماره موبایل، یا بخشی از نام کاربری/کامنت اکانت میکروتیک را ارسال کنید:",
                         reply_markup=back_only("adm:pvusers"))
         return True
     if route.startswith("pvu:"):
@@ -3796,6 +3865,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await safe_edit(q, "⚠️ کاربر یافت نشد.", reply_markup=back_only("adm:pvusers"))
             return True
         await _pv_enter_user(update, context, tg_id, _pvu, generic=False)
+        return True
+    if route.startswith("pvacc:"):
+        await _pv_enter_account(update, context, tg_id, int(route.split(":")[1]))
+        return True
+    if route.startswith("pvmt:"):
+        _pvmt_parts = route.split(":", 2)
+        await _pv_enter_mikrotik(update, context, tg_id, int(_pvmt_parts[1]),
+                                 _pvmt_parts[2] if len(_pvmt_parts) > 2 else "")
         return True
     if route == "pvmidauto":
         _mids_auto = _pv_support_admin_rows()
@@ -5557,22 +5634,39 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
     clear = True  # اکثر فلوها یک‌مرحله‌ای‌اند؛ چندمرحله‌ای‌ها خودشان clear می‌کنند
 
     if kind == "adm_pv_user_search":
-        # جستجوی کاربر برای «حالت نما» (نسخه 1.3.166) — فقط مدیر اصلی
+        # جستجوی کاربر برای «حالت نما» (نسخه 1.3.166) — فقط مدیر اصلی.
+        # سه منبع (نسخه 1.3.170): کاربران ربات (همان جستجوی اصلی نرمال‌شده)،
+        # اکانت‌های ایمپورت‌شده بدون مالک، و کاربران زنده فقط-میکروتیک — با
+        # تطابق بخشی از نام کاربری اکانت یا کامنت در هر سه.
         clear_state(context)
         if not _is_super_admin(tg_id):
             await update.message.reply_text(
                 "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
                 reply_markup=back_only("admin"))
             return True
-        # همان جستجوی اصلی مدیریت (نرمال‌شده: نام کامل، @، فارسی/عربی، کامنت) —
-        # وگرنه «علی رضایی» یا «@username» در این انتخاب‌گر پیدا نمی‌شد (نسخه 1.3.169)
-        _res_pv = admin_service.search_users(text, limit=10)
+        _res_pv = admin_service.search_users(text, limit=50)
         _rows_pv = [[(f"👤 {(c.get('first_name') or c.get('username') or 'کاربر')} "
                       f"(@{c.get('username')} | {c.get('telegram_id')})"
                       if c.get("username") else
                       f"👤 {(c.get('first_name') or 'کاربر')} ({c.get('telegram_id')})",
                       f"adm:pvu:{c['id']}")] for c in _res_pv
                     if int(c.get("telegram_id") or 0) > 0]
+        for _a170 in admin_service.search_unclaimed_accounts(text, limit=10):
+            _rows_pv.append([(f"🔑 {_a170['username']} — ایمپورت MikroTik "
+                              f"(بدون مالک) — {_a170.get('server_name') or '—'}",
+                              f"adm:pvacc:{_a170['id']}")])
+        try:
+            from app.services import referral as _ref_pv170
+            _live170 = _ref_pv170.search_all_users_for_ref(text, limit=10)["mikrotik_users"]
+        except Exception:  # noqa: BLE001 — نبود نتیجه زنده نباید جستجو را بشکند
+            _live170 = []
+        for _m170 in _live170:
+            if _m170.get("account_id") is not None:
+                continue  # اکانت دیتابیسی در بخش بدون مالک بالا آمده است
+            _rows_pv.append([(f"📡 {_m170['username']} — {_m170.get('server_name') or '—'} "
+                              f"(فقط میکروتیک)",
+                              f"adm:pvmt:{_m170['server_id']}:{_m170['username']}")])
+        _rows_pv = _rows_pv[:50]
         if _rows_pv:
             await update.message.reply_text(
                 "👁 کاربر موردنظر را انتخاب کنید:",

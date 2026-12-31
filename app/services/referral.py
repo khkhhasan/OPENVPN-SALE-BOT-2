@@ -289,7 +289,9 @@ def search_all_users_for_ref(query, exclude_user_id: Optional[int] = None,
                          else (getattr(_srv, "name", "") or ""))
             for _it in _raw_users or []:
                 _uname = str(_it.get("username") or "")
-                if _q not in _uname.lower():
+                _cmt170 = str(_it.get("comment") or "")
+                # تطابق با بخشی از نام کاربری یا کامنت زنده میکروتیک (نسخه 1.3.170)
+                if _q not in _uname.lower() and _q not in _cmt170.lower():
                     continue
                 # اکانت ربات متناظر (اگر ایمپورت شده) و مالکش:
                 _acc_id, _owner_id = None, None
@@ -314,7 +316,8 @@ def search_all_users_for_ref(query, exclude_user_id: Optional[int] = None,
                                 _bot_ids.add(_owner_id)
                     continue
                 _mt.append({"username": _uname, "server_id": int(_sid64),
-                            "server_name": _srv_name, "account_id": _acc_id})
+                            "server_name": _srv_name, "account_id": _acc_id,
+                            "comment": _cmt170})
                 if len(_mt) >= limit:
                     break
     return {"bot_users": _bot, "mikrotik_users": _mt}

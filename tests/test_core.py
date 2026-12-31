@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.169")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.170")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.169" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.170" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.169" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.170" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9640,4 +9640,64 @@ _asyncio.run(_bot_main.text_handler(_upd169, _ctx169))
 _cbs169 = _markup_cbs(_upd169.message.reply_text.call_args.kwargs.get("reply_markup"))
 check("جستجو در نمای کاربر مشخص با نام کامل نتیجه و دکمه ورود به نما می‌دهد",
       f"adm:pvu:{_u169_id}" in _cbs169)
+
+
+print("== جستجوی نمای کاربر مشخص با یوزرنیم اکانت/کامنت: ربات، بدون مالک و فقط میکروتیک (نسخه 1.3.170) ==")
+with SessionLocal() as _db170:
+    _own170 = User(telegram_id=8883701, first_name="Owner170", username="telowner170",
+                   status="active")
+    _db170.add(_own170); _db170.flush(); _own170_id = _own170.id
+    _db170.add(UserAccount(user_id=_own170.id, username="vpnuser_admin1_mvvt3e",
+                           password_encrypted="", server_id=server_id,
+                           status="active", comment="Fatehi"))
+    _orph170 = UserAccount(user_id=None, username="vpnuser_admin1_orphan170",
+                           password_encrypted="", server_id=server_id,
+                           status="active", comment="FatehiOrphan170")
+    _db170.add(_orph170); _db170.commit(); _orph170_id = _orph170.id
+
+def _pv_search_cbs170(_q170):
+    _ctx170 = _NS(user_data={"state": {"kind": "adm_pv_user_search"}}, bot=_AMock())
+    _upd170 = _NS(message=_NS(text=_q170, reply_text=_AMock(), message_id=11),
+                  effective_user=_NS(id=111), effective_chat=_NS(id=111))
+    _asyncio.run(_bot_main.text_handler(_upd170, _ctx170))
+    return _markup_cbs(_upd170.message.reply_text.call_args.kwargs.get("reply_markup"))
+
+check("جستجوی نمای کاربر مشخص با یوزرنیم کامل اکانت و با پیشوند vpnuser نتیجه می‌دهد",
+      f"adm:pvu:{_own170_id}" in _pv_search_cbs170("vpnuser_admin1_mvvt3e")
+      and f"adm:pvu:{_own170_id}" in _pv_search_cbs170("vpnuser"))
+check("جستجوی نمای کاربر مشخص با کامنت Fatehi صاحب اکانت را پیدا می‌کند",
+      f"adm:pvu:{_own170_id}" in _pv_search_cbs170("Fatehi"))
+_cbs170orph = _pv_search_cbs170("vpnuser_admin1_orphan170")
+_ctx170o = _NS(user_data={}, bot=_AMock())
+_upd170o, _q170o = _fake_cb(f"adm:pvacc:{_orph170_id}", tg=111)
+_asyncio.run(_adm_h.handle_callback(_upd170o, _ctx170o, f"adm:pvacc:{_orph170_id}", 111))
+_txt170o = str(_q170o.edit_message_text.call_args.args[0])
+_pv170o = _ctx170o.user_data.get("pv") or {}
+with SessionLocal() as _db170b:
+    _orph_acc170 = _db170b.get(UserAccount, _orph170_id)
+    _ph170 = (_db170b.get(User, _orph_acc170.user_id)
+              if _orph_acc170 and _orph_acc170.user_id else None)
+check("اکانت بدون مالک هم در جستجو می‌آید و نما برایش ساخته می‌شود (placeholder میکروتیک)",
+      f"adm:pvacc:{_orph170_id}" in _cbs170orph
+      and _pv170o.get("kind") == "user"
+      and int(_pv170o.get("tg") or 0) < 0
+      and "حالت نما" in _txt170o
+      and _ph170 is not None
+      and int(_ph170.telegram_id) == int(_pv170o.get("tg") or 0)
+      and _orph_acc170.user_id == _ph170.id)
+_orig_fetch170 = um.fetch_existing_users
+def _fake_fetch170(sid):
+    if int(sid) != int(server_id):
+        return [], []
+    return ([{"username": "vpnuser_admin1_live170", "comment": "FatehiLive170"}], [])
+um.fetch_existing_users = _fake_fetch170
+try:
+    _live170a = referral_svc.search_all_users_for_ref("FatehiLive170")["mikrotik_users"]
+    _live170b = referral_svc.search_all_users_for_ref("vpnuser_admin1_live170")["mikrotik_users"]
+finally:
+    um.fetch_existing_users = _orig_fetch170
+check("جستجوی زنده میکروتیک با نام کاربری و با کامنت کاربر فقط-میکروتیک را پیدا می‌کند",
+      [m["username"] for m in _live170a] == ["vpnuser_admin1_live170"]
+      and [m["username"] for m in _live170b] == ["vpnuser_admin1_live170"]
+      and _live170a[0].get("comment") == "FatehiLive170")
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

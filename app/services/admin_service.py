@@ -1783,8 +1783,14 @@ def search_users(query: str, limit: int = 20,
             for _an in acc_names.get(u.id, []):
                 _an_n = _search_norm(_an)
                 if q_norm and _an_n and q_norm in _an_n:
-                    score = max(score, 55)
-                    break
+                    # دقیق (۹۰) و پیشوند (۶۵) بالاتر از تطابق جزئی (۵۵) می‌آیند تا
+                    # یوزرنیم کامل بین ده‌ها اکانت هم‌پیشوند گم نشود (نسخه 1.3.170)
+                    if _an_n == q_norm:
+                        score = max(score, 90)
+                    elif _an_n.startswith(q_norm):
+                        score = max(score, 65)
+                    else:
+                        score = max(score, 55)
             # جستجو با بخشی از کامنت اکانت (نسخه 1.3.168)
             for _cm in acc_comments.get(u.id, []):
                 _cm_n = _search_norm(_cm)
