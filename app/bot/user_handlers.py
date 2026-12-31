@@ -685,11 +685,24 @@ async def _show_referral(update: Update, context, tg_id: int):
                   f"🏷 تخفیفی که دعوت‌شده‌های شما می‌گیرند: {_dc:g}٪\n")
     _gift157 = (f"\n🎁 هدیه دعوت: به‌ازای هر ۵ دعوت‌شده‌ای که خرید کند، یک ماه پلن ۳۰ گیگ رایگان در رزرو اکانت شما فعال می‌شود\n"
                 f"🔄 به‌ازای مجموع هر {referral_svc.renewal_gift_every()} تمدیدِ دعوت‌شده‌های شما هم همان هدیه دوباره داده می‌شود\n")
+    # لینک دعوت قابل کپی: داخل <code> (با ضربه کپی می‌شود) + دکمه کپی اختصاصی (نسخه 1.3.158، مثل پنل نماینده)
+    _copy_rows158 = []
+    try:
+        from telegram import CopyTextButton
+        _copy_rows158.append([InlineKeyboardButton(
+            "📋 کپی لینک دعوت", copy_text=CopyTextButton(text=link))])
+    except Exception:  # noqa: BLE001 — PTB قدیمی بدون copy_text؛ لینک <code> با ضربه کپی می‌شود
+        pass
+    _kb_rows158 = list(_copy_rows158)
+    _kb_rows158.append([InlineKeyboardButton("📱 ثبت/ویرایش شماره موبایل من",
+                                             callback_data="setphone")])
+    _kb_rows158.append([InlineKeyboardButton("🔙 بازگشت", callback_data="main"),
+                        InlineKeyboardButton("🏠 شروع مجدد", callback_data="main")])
     await safe_edit(update.callback_query,
                     REFERRAL_TITLE + f"\n\n👥 دعوت‌شده‌ها: {invited} — خریدکرده‌ها: {_purchasers157}\n"
-                    f"🎁 پورسانت دریافتی: {rial(earned)}\n{_rules}{_gift157}\nلینک دعوت شما:\n{link}",
-                    reply_markup=menu(
-                        [[("📱 ثبت/ویرایش شماره موبایل من", "setphone")]], "main"))
+                    f"🎁 پورسانت دریافتی: {rial(earned)}\n{_rules}{_gift157}\nلینک دعوت شما:\n<code>{link}</code>",
+                    parse_mode="HTML",
+                    reply_markup=InlineKeyboardMarkup(_kb_rows158))
 
 
 async def _show_tutorials_os(update: Update):

@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.157")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.158")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.157" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.158" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.157" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.158" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9165,4 +9165,18 @@ check("همه لینک‌های دعوت با فرمت استاندارد ref_ �
       and "start=ref=" not in _read157("app/bot/user_handlers.py")
       and "start=ref=" not in _read157("app/bot/admin_handlers.py")
       and "adm:setcard:referral_renewal_gift_every" in _read157("app/bot/admin_handlers.py"))
+print("== قابل کپی شدن لینک دعوت کاربر (نسخه 1.3.158) ==")
+_upd158, _q158 = _fake_cb("referral", tg=888012)
+_ctx158 = _NS(user_data={}, bot=_AMock())
+_ctx158.bot.get_me = _AMock(return_value=_NS(username="TestBot"))
+_asyncio.run(_usr_h.handle_callback(_upd158, _ctx158, "referral", 888012))
+_158args = _q158.edit_message_text.call_args
+_158txt = str(_158args.args[0])
+_158kb = _158args.kwargs.get("reply_markup")
+_158copies = [b.copy_text.text for _row158 in _158kb.inline_keyboard for b in _row158
+              if getattr(b, "copy_text", None)]
+check("لینک دعوت کاربر داخل <code> است و دکمه «📋 کپی لینک دعوت» دارد",
+      "<code>https://t.me/TestBot?start=ref_888012</code>" in _158txt
+      and _158copies == ["https://t.me/TestBot?start=ref_888012"]
+      and _158args.kwargs.get("parse_mode") == "HTML")
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
