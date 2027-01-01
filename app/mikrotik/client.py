@@ -79,8 +79,9 @@ def get_api(server_id: int):
     modes = (_pref175, not _pref175)
     api = None
     last_err = None
+    _mode_errs176: dict[bool, str] = {}
     for mode in modes:
-        for _attempt175 in range(2):
+        for _attempt175 in range(3):
             try:
                 api = _open_connection(srv, mode)
                 _WORKING_API_MODE[_cache_key175] = bool(mode)
@@ -88,17 +89,23 @@ def get_api(server_id: int):
             except Exception as e:  # noqa: BLE001 — هر خطای اتصال یعنی تلاش با پروتکل دیگر
                 last_err = e
                 api = None
-                # تایم‌اوت خواندن روی لینک پرتردد گذرا است؛ همان پروتکل یک بار دیگر تلاش شود (نسخه 1.3.175)
+                _mode_errs176[bool(mode)] = str(e)
+                # تایم‌اوت اتصال/خواندن روی لینک پرتردد گذرا است؛ روی پروتکل اصلی تا دو بار دیگر تلاش شود (نسخه 1.3.176)
                 _is_timeout175 = (isinstance(e, TimeoutError)
                                   or "timed out" in str(e).lower()
                                   or "timeout" in str(e).lower())
-                if _is_timeout175 and _attempt175 == 0 and bool(mode) == bool(_pref175):
+                if _is_timeout175 and _attempt175 < 2 and bool(mode) == bool(_pref175):
                     continue
                 break
         if api is not None:
             break
     if api is None:
-        raise MikroTikClientError(f"خطا در اتصال به {srv.name}: {last_err}")
+        _ssl_err176 = _mode_errs176.get(True, str(last_err))
+        _plain_err176 = _mode_errs176.get(False, str(last_err))
+        raise MikroTikClientError(
+            f"خطا در اتصال به {srv.name} ({srv.host}): "
+            f"API-SSL پورت {srv.api_ssl_port}: {_ssl_err176} | "
+            f"API پورت {srv.api_port}: {_plain_err176}")
     try:
         yield api
     except (LibRouterosError, OSError) as e:

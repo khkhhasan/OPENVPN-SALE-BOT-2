@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.175")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.176")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.175" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.176" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.175" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.176" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9944,4 +9944,59 @@ check("تایم‌اوت خواندن یک‌بار دیگر روی همان پ�
       _ok175a and _calls175_first == [(28728, False, 15), (28728, False, 15)]
       and _ok175b and _calls175 == [(28728, False, 15)])
 admin_service.delete_server(_srv175.id)
+
+
+print("== پیام کامل خطای اتصال و تلاش دوباره کل پروویژنینگ روی تایم‌اوت (نسخه 1.3.176) ==")
+_srv176 = admin_service.create_server({
+    "name": "ERR176", "host": "127.0.0.1", "api_port": 28728,
+    "api_ssl_port": 28729, "use_ssl": True, "username": "admin",
+    "password": "pw176", "location_id": 1})
+def _fake_all_refused176(host, port, username, password, login_method, ssl_wrapper, **_kw):
+    raise OSError("refused176")
+_orig_conn176 = _mt83.connect
+_mt83.connect = _fake_all_refused176
+_msg176 = ""
+try:
+    with _mt83.get_api(_srv176.id):
+        pass
+except _MtErr as _e176:
+    _msg176 = str(_e176)
+finally:
+    _mt83.connect = _orig_conn176
+check("خطای اتصال MikroTik، نتیجه هر دو پورت API و API-SSL را جداگانه نشان می‌دهد",
+      "API-SSL پورت 28729" in _msg176 and "API پورت 28728" in _msg176
+      and "refused176" in _msg176)
+admin_service.delete_server(_srv176.id)
+
+with SessionLocal() as _db176:
+    _db176.add(User(telegram_id=8883761, first_name="ProvRetry176", status="active"))
+    _db176.commit()
+    _u176_id = _db176.query(User).filter_by(telegram_id=8883761).first().id
+_o176 = orders.create_order(_u176_id, product_id, "card", idempotency_key="v176-provretry")
+with SessionLocal() as _db176b:
+    _db176b.add(_PR(order_id=_o176.id, user_id=_u176_id, photo_file_id="PH176", status="pending"))
+    _db176b.commit()
+    _rc176_id = _db176b.query(_PR).filter_by(order_id=_o176.id).first().id
+_prov_calls176 = [0]
+def _flaky_prov176(_oid):
+    _prov_calls176[0] += 1
+    if _prov_calls176[0] == 1:
+        raise _MtErr("خطا در اتصال به ایران: timed out")
+    return {"username": "vpn176retry", "password": "Pw176", "server_id": server_id,
+            "server_name": "DE-1", "host": "127.0.0.1", "ovpn_port": 1194, "ovpn_proto": "tcp",
+            "expires_at": _dt.now(_tz.utc), "volume_limit_bytes": 0, "concurrent_limit": 3}
+_orig_prov176 = _adm_h.provision_order
+_adm_h.provision_order = _flaky_prov176  # type: ignore
+try:
+    _upd176, _q176 = _fake_cb(f"receipt:{_rc176_id}:a", tg=111)
+    _ctx176 = _NS(user_data={}, bot=_AMock())
+    _asyncio.run(_adm_h._review_receipt(_upd176, _ctx176, _rc176_id, "a", 111))
+finally:
+    _adm_h.provision_order = _orig_prov176  # type: ignore
+_txt176 = str(_q176.edit_message_text.call_args.args[0])
+with SessionLocal() as _db176c:
+    _st176 = _db176c.get(_PR, _rc176_id).status
+check("تایم‌اوت پروویژنینگ هنگام تأیید رسید یک بار دیگر تلاش می‌شود و این بار رسید تأیید کامل می‌شود",
+      _prov_calls176[0] == 2 and _st176 == "approved"
+      and "تأیید و سرویس فعال شد" in _txt176)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

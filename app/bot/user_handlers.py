@@ -1163,20 +1163,28 @@ async def _review_seller_receipt(update: Update, context, receipt_id: int,
             await safe_edit(q, _ok_notice173, reply_markup=back_only("seller"))
         return
 
-    try:
-        result = await asyncio.wait_for(
-            asyncio.to_thread(provision_order, order_id),
-            timeout=_RECEIPT_PROVISION_TIMEOUT_SEC)
-    except TimeoutError:
-        await _show_seller_receipts(
-            update, tg_id,
-            notice=f"⏳ فعال‌سازی رسید #{receipt_id} روی MikroTik طول کشید و کامل نشد؛ رسید همچنان در انتظار است. اتصال سرور را بررسی کنید و دوباره تأیید بزنید.")
-        return
-    except Exception as e:  # noqa: BLE001 — MikroTikClientError و هر خطای دیگر پروویژنینگ (نسخه 1.3.173)
-        await _show_seller_receipts(
-            update, tg_id,
-            notice=f"⚠️ فعال‌سازی سرویس ناموفق بود، رسید همچنان در انتظار است:\n{e}")
-        return
+    result = None
+    for _prov_attempt176 in range(2):
+        try:
+            result = await asyncio.wait_for(
+                asyncio.to_thread(provision_order, order_id),
+                timeout=_RECEIPT_PROVISION_TIMEOUT_SEC)
+            break
+        except TimeoutError:
+            await _show_seller_receipts(
+                update, tg_id,
+                notice=f"⏳ فعال‌سازی رسید #{receipt_id} روی MikroTik طول کشید و کامل نشد؛ رسید همچنان در انتظار است. اتصال سرور را بررسی کنید و دوباره تأیید بزنید.")
+            return
+        except Exception as e:  # noqa: BLE001 — MikroTikClientError و هر خطای دیگر پروویژنینگ (نسخه 1.3.173)
+            # تایم‌اوت اتصال روی لینک پرتردد گذرا است؛ کل پروویژنینگ یک بار دیگر تلاش شود (نسخه 1.3.176)
+            _is_timeout176 = ("timed out" in str(e).lower() or "timeout" in str(e).lower())
+            if _prov_attempt176 == 0 and _is_timeout176:
+                await asyncio.sleep(5)
+                continue
+            await _show_seller_receipts(
+                update, tg_id,
+                notice=f"⚠️ فعال‌سازی سرویس ناموفق بود، رسید همچنان در انتظار است:\n{e}")
+            return
     try:
         if not already_credited:
             wallet_svc.credit(user_id, amount, "receipt", receipt_id)
