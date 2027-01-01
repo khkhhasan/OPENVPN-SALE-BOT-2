@@ -757,8 +757,15 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
     q = update.callback_query
     if await _deny(update, tg_id, "receipts"):
         return
-    # نسخه 1.3.181: بدون مرحله «در حال بررسی» میانی؛ کلیک تأیید مدیر مستقیم
-    # وارد پروویژنینگ و ساخت سرویس روی MikroTik می‌شود.
+    # نسخه 1.3.182: کلیک تأیید مدیر مستقیم وارد ساخت سرویس می‌شود؛ همان لحظه
+    # فقط وضعیت «در حال ساخت» نشان داده می‌شود تا کلیک بی‌واکنش به نظر نرسد
+    # (بدون مرحله بررسی میانی نسخه 1.3.181 که بی‌صدا می‌ماند).
+    if act == "a":
+        try:
+            await safe_edit(q, f"🔨 در حال ساخت سرویس رسید #{receipt_id} روی MikroTik؛ لطفاً صبر کنید...",
+                            reply_markup=back_only("admin"))
+        except Exception:  # noqa: BLE001 — پیام وضعیت نباید ساخت سرویس را متوقف کند
+            pass
     try:
         admin_service.backfill_support_admins()
     except Exception:  # noqa: BLE001 — به‌روزرسانی پشتیبان نباید تأیید رسید را متوقف کند

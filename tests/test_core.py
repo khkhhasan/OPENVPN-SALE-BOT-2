@@ -293,7 +293,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.181")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.182")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -424,7 +424,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.181" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.182" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -517,7 +517,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.181" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.182" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9909,7 +9909,7 @@ check("فراخوانی دوباره mark_paid روی سفارش paid، تسوی
       _comm173d is not None and _comm173d.status == "paid" and _tx173d == 1)
 
 
-print("== سقف زمانی فعال‌سازی هنگام تأیید رسید خرید جدید؛ از 1.3.181 بدون پیام بررسی میانی ==")
+print("== بازخورد فوری «در حال ساخت» و سقف زمانی هنگام تأیید رسید خرید جدید (نسخه‌های 1.3.174/1.3.182) ==")
 import time as _time174
 with SessionLocal() as _db174:
     _db174.add(User(telegram_id=8883741, first_name="SlowProv174", status="active"))
@@ -9939,8 +9939,9 @@ finally:
 _edits174 = [str(_c.args[0]) for _c in _q174.edit_message_text.call_args_list]
 with SessionLocal() as _db174c:
     _st174 = _db174c.get(_PR, _rc174_id).status
-check("کلیک تأیید خرید جدید بدون پیام «در حال بررسی» مستقیم وارد فعال‌سازی می‌شود و بعد از سقف زمانی علت را می‌گوید (نسخه 1.3.181)",
-      bool(_edits174) and all("در حال بررسی رسید" not in _t for _t in _edits174)
+check("کلیک تأیید خرید جدید همان لحظه وضعیت «در حال ساخت» می‌گیرد، بدون پیام بررسی میانی، و بعد از سقف زمانی علت را می‌گوید (نسخه 1.3.182)",
+      bool(_edits174) and "در حال ساخت سرویس" in _edits174[0]
+      and all("در حال بررسی رسید" not in _t for _t in _edits174)
       and any("طول کشید" in _t for _t in _edits174)
       and _st174 == "pending")
 

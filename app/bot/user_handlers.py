@@ -1079,8 +1079,14 @@ async def _review_seller_receipt(update: Update, context, receipt_id: int,
     if not seller:
         await safe_edit(q, "⛔ شما نماینده فروش نیستید.", reply_markup=back_only("main"))
         return
-    # نسخه 1.3.181: بدون مرحله «در حال بررسی» میانی؛ تأیید نماینده مستقیم
-    # وارد پروویژنینگ و ساخت سرویس مشتری روی MikroTik می‌شود.
+    # نسخه 1.3.182: تأیید نماینده مستقیم وارد ساخت سرویس مشتری می‌شود؛ همان
+    # لحظه فقط وضعیت «در حال ساخت» نشان داده می‌شود (بدون مرحله بررسی میانی).
+    if act == "a":
+        try:
+            await safe_edit(q, f"🔨 در حال ساخت سرویس مشتری رسید #{receipt_id} روی MikroTik؛ لطفاً صبر کنید...",
+                            reply_markup=back_only("seller"))
+        except Exception:  # noqa: BLE001 — پیام وضعیت نباید ساخت سرویس را متوقف کند
+            pass
     with SessionLocal() as db:
         pr = db.get(PaymentReceipt, receipt_id)
         if not pr or pr.status != "pending":
