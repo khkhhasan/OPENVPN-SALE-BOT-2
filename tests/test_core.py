@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.174")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.175")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.174" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.175" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.174" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.175" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -4333,7 +4333,7 @@ _srv83a = admin_service.create_server({
 _calls83 = []
 
 
-def _fake_ssl_fail83(host, port, username, password, login_method, ssl_wrapper):
+def _fake_ssl_fail83(host, port, username, password, login_method, ssl_wrapper, **_kw):
     _calls83.append((port, ssl_wrapper is not None))
     if ssl_wrapper is not None:
         raise OSError("ssl port refused")
@@ -4355,7 +4355,7 @@ _srv83b = admin_service.create_server({
 _calls83 = []
 
 
-def _fake_plain_fail83(host, port, username, password, login_method, ssl_wrapper):
+def _fake_plain_fail83(host, port, username, password, login_method, ssl_wrapper, **_kw):
     _calls83.append((port, ssl_wrapper is not None))
     if ssl_wrapper is None:
         raise OSError("plain port refused")
@@ -4372,7 +4372,7 @@ check("اگر API معمولی در دسترس نباشد، اتصال خودک�
       _ok83b and _calls83 == [(28728, False), (28729, True)])
 
 
-def _fake_all_fail83(host, port, username, password, login_method, ssl_wrapper):
+def _fake_all_fail83(host, port, username, password, login_method, ssl_wrapper, **_kw):
     raise OSError("no route to host")
 
 
@@ -4528,7 +4528,7 @@ class _FakeConn84:
         return iter([{".id": "*1", "name": "TEST84"}])
 
 
-def _conn84(host, port, username, password, login_method, ssl_wrapper):
+def _conn84(host, port, username, password, login_method, ssl_wrapper, **_kw):
     if ssl_wrapper is not None:
         raise OSError("ssl refused 84")
     return _FakeConn84()
@@ -4793,7 +4793,7 @@ check("ssl_wrapper برای API-SSL یک callable واقعی (ctx.wrap_socket) �
       and _mtc84._ssl_wrapper(False) is None)
 
 
-def _conn_typeerror90(host, port, username, password, login_method, ssl_wrapper):
+def _conn_typeerror90(host, port, username, password, login_method, ssl_wrapper, **_kw):
     if ssl_wrapper is not None:
         raise TypeError("'SSLContext' object is not callable")
     return _FakeConn84()
@@ -4856,7 +4856,7 @@ class _FakeCloseApi91:
 
 
 def _fake_conn91(fake):
-    def _conn91(host, port, username, password, login_method, ssl_wrapper):
+    def _conn91(host, port, username, password, login_method, ssl_wrapper, **_kw):
         if ssl_wrapper is not None and (not fake.ssl_works or fake.svcs["api-ssl"]["disabled"]
                                         in ("true", "yes")):
             raise OSError("ssl refused 91")
@@ -9909,4 +9909,39 @@ check("کلیک تأیید خرید جدید بلافاصله پیام «در ح
       bool(_edits174) and "در حال بررسی رسید" in _edits174[0]
       and any("طول کشید" in _t for _t in _edits174)
       and _st174 == "pending")
+
+
+print("== تلاش دوباره روی تایم‌اوت خواندن و حافظه پروتکل موفق MikroTik (نسخه 1.3.175) ==")
+class _FakeConn175:
+    def close(self):
+        pass
+_srv175 = admin_service.create_server({
+    "name": "RETRY175", "host": "127.0.0.1", "api_port": 28728,
+    "api_ssl_port": 28729, "use_ssl": False, "username": "admin",
+    "password": "pw175", "location_id": 1})
+_calls175 = []
+_plain_tries175 = [0]
+def _fake_conn175(host, port, username, password, login_method, ssl_wrapper, **_kw):
+    _calls175.append((port, ssl_wrapper is not None, _kw.get("timeout")))
+    if ssl_wrapper is not None:
+        raise OSError("ssl refused 175")
+    _plain_tries175[0] += 1
+    if _plain_tries175[0] == 1:
+        raise TimeoutError("The read operation timed out")
+    return _FakeConn175()
+_orig_conn175 = _mt83.connect
+_mt83.connect = _fake_conn175
+try:
+    with _mt83.get_api(_srv175.id) as _api175:
+        _ok175a = isinstance(_api175, _FakeConn175)
+    _calls175_first = list(_calls175)
+    _calls175.clear()
+    with _mt83.get_api(_srv175.id) as _api175b:
+        _ok175b = isinstance(_api175b, _FakeConn175)
+finally:
+    _mt83.connect = _orig_conn175
+check("تایم‌اوت خواندن یک‌بار دیگر روی همان پروتکل تلاش می‌شود و پروتکل موفق برای دفعات بعد به خاطر سپرده می‌شود",
+      _ok175a and _calls175_first == [(28728, False, 15), (28728, False, 15)]
+      and _ok175b and _calls175 == [(28728, False, 15)])
+admin_service.delete_server(_srv175.id)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

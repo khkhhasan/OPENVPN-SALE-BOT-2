@@ -46,6 +46,9 @@ def _ssl_wrapper(use_ssl: bool):
     return ctx.wrap_socket
 
 
+_WORKING_API_MODE: dict[tuple, bool] = {}
+
+
 def _open_connection(srv: MikroTikServer, use_ssl: bool):
     """یک کانکشن با حالت مشخص (API-SSL یا API معمولی) باز می‌کند؛ خطا را بالا می‌دهد."""
     return connect(
@@ -55,6 +58,7 @@ def _open_connection(srv: MikroTikServer, use_ssl: bool):
         password=decrypt(srv.password_encrypted),
         login_method=plain,  # روی کانال SSL امن است؛ بدون SSL فقط در شبکه خصوصی
         ssl_wrapper=_ssl_wrapper(use_ssl),
+        timeout=15,  # لینک‌های پرتأخیر/پرتردد (مثل سرور ایران) با مهلت خواندن ۱۰ ثانیه‌ای گاهی تایم‌اوت می‌گیرند (نسخه 1.3.175)
     )
 
 
@@ -66,16 +70,33 @@ def get_api(server_id: int):
     دامنه) و use_ssl فقط ترتیب تلاش است، نه الزام.
     """
     srv = _server_row(server_id)
-    modes = (True, False) if srv.use_ssl else (False, True)
+    # پروتکل موفق قبلی هر سرور اول امتحان می‌شود تا روی لینک‌های کند، وقت روی حالت ناموفق تلف نشود (نسخه 1.3.175)
+    _cache_key175 = (int(srv.id), str(srv.host or ""), int(srv.api_port or 0),
+                     int(srv.api_ssl_port or 0))
+    _pref175 = _WORKING_API_MODE.get(_cache_key175)
+    if _pref175 is None:
+        _pref175 = bool(srv.use_ssl)
+    modes = (_pref175, not _pref175)
     api = None
     last_err = None
     for mode in modes:
-        try:
-            api = _open_connection(srv, mode)
+        for _attempt175 in range(2):
+            try:
+                api = _open_connection(srv, mode)
+                _WORKING_API_MODE[_cache_key175] = bool(mode)
+                break
+            except Exception as e:  # noqa: BLE001 — هر خطای اتصال یعنی تلاش با پروتکل دیگر
+                last_err = e
+                api = None
+                # تایم‌اوت خواندن روی لینک پرتردد گذرا است؛ همان پروتکل یک بار دیگر تلاش شود (نسخه 1.3.175)
+                _is_timeout175 = (isinstance(e, TimeoutError)
+                                  or "timed out" in str(e).lower()
+                                  or "timeout" in str(e).lower())
+                if _is_timeout175 and _attempt175 == 0 and bool(mode) == bool(_pref175):
+                    continue
+                break
+        if api is not None:
             break
-        except Exception as e:  # noqa: BLE001 — هر خطای اتصال یعنی تلاش با پروتکل دیگر
-            last_err = e
-            api = None
     if api is None:
         raise MikroTikClientError(f"خطا در اتصال به {srv.name}: {last_err}")
     try:
