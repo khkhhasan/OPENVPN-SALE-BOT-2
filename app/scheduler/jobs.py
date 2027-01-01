@@ -26,7 +26,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy import select, update
 
 from app.database import SessionLocal
-from app.models import UserAccount, User, AuditLog, Backup
+from app.models import MikroTikServer, UserAccount, User, AuditLog, Backup
 from app.mikrotik import user_manager as um
 from app.mikrotik.client import MikroTikClientError
 from app.config import settings
@@ -210,6 +210,51 @@ def sync_usage_job():
                 um.set_user_comment(server_id, _uname151, _cmt151)
             except Exception:  # noqa: BLE001 - دوره بعدی دوباره تلاش می‌شود
                 pass
+    # تبدیل کاربران MikroTik به اکانت ربات (نسخه 1.3.179): در سینک روزانه، هر
+    # کاربر زندهٔ سرور که هنوز اکانت ربات ندارد به‌صورت اکانت ایمپورت‌شدهٔ بدون
+    # مالک ثبت می‌شود تا فهرست‌ها و جستجوها از دیتابیس خوانده شوند و نیازی به
+    # خواندن زنده از سرور نباشد. خطای یک سرور بقیه را متوقف نمی‌کند.
+    try:
+        from app.services.provisioning import (_auto_import_unmatched,
+                                               _merge_mikrotik_users)
+        with SessionLocal() as _db_srv179:
+            _all_sids179 = [int(_s.id) for _s in _db_srv179.scalars(
+                select(MikroTikServer).where(
+                    MikroTikServer.is_active.is_(True))).all()]
+    except Exception:  # noqa: BLE001 - بدون فهرست سرورها، سرورهای دارای اکانت فعال کفایت می‌کنند
+        _all_sids179 = list(by_server.keys())
+    for _sid179 in _all_sids179:
+        try:
+            _raw179, _ferrs179 = um.fetch_existing_users(_sid179)
+        except Exception:  # noqa: BLE001 - سرور بعدی هم امتحان شود
+            continue
+        try:
+            with SessionLocal() as _db_seen179:
+                _srv179 = _db_seen179.get(MikroTikServer, int(_sid179))
+                if _srv179:
+                    _srv179.last_seen = _now()
+                    _db_seen179.commit()
+            _merged179 = _merge_mikrotik_users(_raw179)
+            if not _merged179:
+                continue
+            with SessionLocal() as _db179:
+                _by_name179: dict = {}
+                _by_lower179: dict = {}
+                for _a179 in _db179.scalars(select(UserAccount).where(
+                        UserAccount.server_id == int(_sid179))).all():
+                    _info179 = {"account_id": _a179.id, "user_id": _a179.user_id,
+                                "owner_telegram_id": None, "bot_status": _a179.status,
+                                "bot_expires_at": _a179.expires_at}
+                    _by_name179[str(_a179.username)] = _info179
+                    _by_lower179[str(_a179.username).lower()] = _info179
+                _unmatched179 = [_n for _n in _merged179
+                                 if _n not in _by_name179
+                                 and _n.lower() not in _by_lower179]
+                if _unmatched179:
+                    _auto_import_unmatched(_db179, int(_sid179), _merged179,
+                                           _unmatched179, _by_name179, _by_lower179)
+        except Exception:  # noqa: BLE001 - سرور بعدی هم امتحان شود
+            continue
 
 
 def _backup_dir() -> Path:
@@ -564,6 +609,28 @@ def repair_concurrent_job():
         pass
 
 
+def daily_mikrotik_sync_job():
+    """سینک روزانه MikroTik ساعت ۰۰:۰۰ به وقت ایران (نسخه 1.3.179).
+
+    تنها خواندن زمان‌بندی‌شده از سرورها: مصرف/کامنت/محدودیت/انقضا خوانده و
+    کاربران میکروتیک به اکانت ربات تبدیل می‌شوند، سپس اصلاح shared-users و
+    اصلاح سرعت/حجم پروفایل محصولات اجرا می‌گردد. هیچ خواندن دوره‌ای دیگری
+    (هر ۱۵ دقیقه/۱۲ ساعت، یا هنگام استارت ربات) از MikroTik انجام نمی‌شود.
+    """
+    try:
+        sync_usage_job()
+    except Exception:  # noqa: BLE001 - خطای سینک روزانه در لاگ می‌ماند و روز بعد دوباره تلاش می‌شود
+        logger.exception("سینک روزانه کاربران/مصرف MikroTik ناموفق بود")
+    try:
+        repair_concurrent_job()
+    except Exception:  # noqa: BLE001
+        logger.exception("اصلاح روزانه shared-users ناموفق بود")
+    try:
+        repair_profile_rates_job()
+    except Exception:  # noqa: BLE001
+        logger.exception("اصلاح روزانه پروفایل محصولات ناموفق بود")
+
+
 def start_scheduler(schedule_backup: bool = True):
     """زمان‌بند پس‌زمینه (بدون وابستگی به ایونت‌لوپ ربات).
 
@@ -577,15 +644,13 @@ def start_scheduler(schedule_backup: bool = True):
         pass
     sched = BackgroundScheduler()
     sched.add_job(check_expiry_job, IntervalTrigger(minutes=10), id="expiry")
-    # سینک مصرف: اجرای فوری هنگام استارت (پر شدن مصرف یوزرهای ایمپورت‌شده) + هر ۱۵ دقیقه
-    sched.add_job(sync_usage_job, IntervalTrigger(minutes=15), id="sync", next_run_time=_now())
+    # سینک روزانه MikroTik ساعت ۰۰:۰۰ به وقت ایران (نسخه 1.3.179) — تنها خواندن
+    # زمان‌بندی‌شده از سرورها. هنگام استارت ربات هیچ خواندن سنگینی اجرا نمی‌شود
+    # تا راه‌اندازی و تأیید رسیدها پشت سینک‌های پس‌زمینه گیر نکنند.
+    sched.add_job(daily_mikrotik_sync_job,
+                  CronTrigger(hour=0, minute=0, timezone=_BACKUP_TZ),
+                  id="daily_mikrotik_sync")
     sched.add_job(auto_renew_job, IntervalTrigger(hours=1), id="autorenew")
-    # اصلاح اکانت‌های قبلی: اجرای فوری هنگام استارت ربات + تکرار هر ۱۲ ساعت
-    sched.add_job(repair_concurrent_job, IntervalTrigger(hours=12),
-                  id="repair_concurrent", next_run_time=_now())
-    # اصلاح سرعت محصولات قبلی: اجرای فوری هنگام استارت ربات + تکرار هر ۱۲ ساعت
-    sched.add_job(repair_profile_rates_job, IntervalTrigger(hours=12),
-                  id="repair_profile_rates", next_run_time=_now())
     if schedule_backup:
         _bh, _bm = (int(x) for x in get_backup_time().split(":"))
         sched.add_job(backup_job, CronTrigger(hour=_bh, minute=_bm,

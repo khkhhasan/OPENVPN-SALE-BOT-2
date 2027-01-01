@@ -293,7 +293,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.178")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.179")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -424,7 +424,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.178" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.179" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -517,7 +517,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.178" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.179" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -2147,9 +2147,10 @@ with SessionLocal() as db:
 with open(os.path.join(os.path.dirname(__file__), "..", "app", "scheduler", "jobs.py"),
           encoding="utf-8") as _f:
     _jobs_src2 = _f.read()
-check("اصلاح اکانت‌های قبلی هنگام استارت ربات به‌صورت خودکار اجرا می‌شود",
+check("اصلاح اکانت‌های قبلی در سینک روزانه ساعت ۲۴ اجرا می‌شود (نه هنگام استارت)",
       "def repair_concurrent_job" in _jobs_src2
-      and 'id="repair_concurrent"' in _jobs_src2 and "next_run_time=_now()" in _jobs_src2)
+      and 'id="daily_mikrotik_sync"' in _jobs_src2 and "daily_mikrotik_sync_job" in _jobs_src2
+      and "next_run_time=_now()" not in _jobs_src2.split("def start_scheduler")[1])
 
 print("== قانون shared-users: ربات‌ساز=3، تست=1، تمدید هر پلن=3 (نسخه 1.3.22) ==")
 with SessionLocal() as db:
@@ -2331,8 +2332,10 @@ check("آمار سشن PPP مقدار ذخیره‌شده قبلی را کمتر
 with open(os.path.join(os.path.dirname(__file__), "..", "app", "scheduler", "jobs.py"),
           encoding="utf-8") as _f:
     _jobs_src3 = _f.read()
-check("سینک مصرف هنگام استارت ربات هم فوراً اجرا می‌شود",
-      'id="sync", next_run_time=_now()' in _jobs_src3)
+check("سینک مصرف فقط ساعت ۰۰:۰۰ روزانه اجرا می‌شود (نه هنگام استارت/هر ۱۵ دقیقه)",
+      'id="daily_mikrotik_sync"' in _jobs_src3
+      and "CronTrigger(hour=0, minute=0" in _jobs_src3
+      and 'id="sync"' not in _jobs_src3)
 
 print("== محدودیت حجم یوزرهای MikroTik از روی پروفایلشان خوانده شود (نسخه 1.3.25) ==")
 class _LimitApi:
@@ -3019,9 +3022,9 @@ try:
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_imp_id}", 111))
     _pm_pw = _q.edit_message_text.call_args.kwargs["reply_markup"]
     _cbs_pw = _markup_cbs(_pm_pw)
-    check("با بازشدن صفحه اکانت بدون رمز: رمز خودکار از سرور خوانده و پسورد+کانفیگ همان اول حاضرند",
-          f"adm:accfg:{_ac_imp_id}" in _cbs_pw and f"adm:accpwset:{_ac_imp_id}" not in _cbs_pw
-          and "ExistingPw123" in str(_q.edit_message_text.call_args.args[0])
+    check("بازشدن صفحه اکانت بدون رمز هیچ خواندن زنده‌ای ندارد: پسورد از دیتابیس است و دکمه خواندن دستی رمز حاضر است (نسخه 1.3.179)",
+          f"adm:accpwset:{_ac_imp_id}" in _cbs_pw and f"adm:accfg:{_ac_imp_id}" not in _cbs_pw
+          and "ExistingPw123" not in str(_q.edit_message_text.call_args.args[0])
           and _pw_set_calls == [])
     _pw_get_calls.clear()
     _upd2, _q2 = _fake_cb(f"adm:accpwset:{_ac_imp_id}", tg=2001)
@@ -3034,8 +3037,8 @@ try:
     _card_pw = admin_service.get_account_card(_ac_imp_id, _adm_h._support_scope_id(111))
     _txt_pw = str(_q.edit_message_text.call_args.args[0])
     _cbs_pw2 = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-    check("رمز فعلی از MikroTik خوانده و پسورد در صفحه نشان داده می‌شود (رمز جدید ست نشد)",
-          _pw_get_calls == [] and _pw_set_calls == []
+    check("با دکمه دستی: رمز فعلی از MikroTik خوانده و در صفحه نشان داده می‌شود (رمز جدید ست نشد)",
+          _pw_get_calls == [(server_id, "vpnadmimp")] and _pw_set_calls == []
           and _card_pw["password"] == "ExistingPw123" and "ExistingPw123" in _txt_pw)
     check("بعد از خواندن رمز دکمه دریافت کانفیگ فعال می‌شود",
           f"adm:accfg:{_ac_imp_id}" in _cbs_pw2 and f"adm:accpwset:{_ac_imp_id}" not in _cbs_pw2)
@@ -3079,19 +3082,19 @@ try:
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_imp3_id}", 111))
     _txt_auto = str(_q.edit_message_text.call_args.args[0])
     _cbs_auto = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-    check("از همان پیام اول جستجو: یوزر/پسورد خودکار از سرور خوانده و همه اطلاعات + دکمه کانفیگ حاضر است",
-          _auto_get == [(server_id, "vpnadmimp3")] and _auto_set == []
-          and "vpnadmimp3" in _txt_auto and "AutoPw999" in _txt_auto
+    check("از همان پیام اول جستجو: اطلاعات اکانت از دیتابیس حاضر است و رمز خودکار از سرور خوانده نمی‌شود؛ دکمه خواندن دستی رمز هست (نسخه 1.3.179)",
+          _auto_get == [] and _auto_set == []
+          and "vpnadmimp3" in _txt_auto and "AutoPw999" not in _txt_auto
           and "📅 شروع:" in _txt_auto and "انقضا:" in _txt_auto
           and "دانلود:" in _txt_auto and "آپلود:" in _txt_auto and "مصرف:" in _txt_auto
           and "حجم باقی‌مانده:" in _txt_auto
           and "روزهای باقی‌مانده از سرویس" not in _txt_auto and "📊 مصرف:" in _txt_auto
           and "📅 انقضا:" in _txt_auto
-          and f"adm:accfg:{_ac_imp3_id}" in _cbs_auto)
+          and f"adm:accpwset:{_ac_imp3_id}" in _cbs_auto and f"adm:accfg:{_ac_imp3_id}" not in _cbs_auto)
     _auto_get.clear()
     _upd, _q = _fake_cb(f"adm:acc:{_ac_imp4_id}", tg=2001)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_imp4_id}", 2001))
-    check("خواندن خودکار رمز هنگام نمایش فقط برای مدیر اصلی انجام می‌شود",
+    check("هنگام نمایش کارت هیچ رمز خواندنی از سرور انجام نمی‌شود (نه مدیر اصلی نه پشتیبان؛ نسخه 1.3.179)",
           _auto_get == [] and _auto_set == [])
 finally:
     _prov_auto.um.get_user_password = _orig_get_auto
@@ -3202,9 +3205,9 @@ finally:
     _prov_exp.um.get_user_expiry = _orig_getexp
     _prov_exp.um.get_user_start = _orig_getstart_exp
     _prov_exp.um.get_user_password = _orig_getpw_exp
-check("با بازشدن اکانت ایمپورت‌شده: انقضا از سرور خوانده و به شمسی در پیام نشان داده می‌شود",
-      _exp_calls == [(server_id, "vpnadmimp7")]
-      and _common.fmt_dt(_exp_dt) in str(_q.edit_message_text.call_args.args[0]))
+check("با بازشدن اکانت ایمپورت‌شده هیچ خواندن زنده‌ای از سرور نیست: انقضا فقط از سینک روزانه ساعت ۲۴ می‌آید (نسخه 1.3.179)",
+      _exp_calls == []
+      and _common.fmt_dt(_exp_dt) not in str(_q.edit_message_text.call_args.args[0]))
 
 print("== خواندن end-time هر کاربر از user-profile یوزر منیجر (نسخه 1.3.53) ==")
 check("end-time اولویت اول دارد و unlimited/not-yet-running انقضا حساب نمی‌شوند",
@@ -3833,36 +3836,38 @@ try:
           and "فقط برای مدیر اصلی" in _srv66_sup_txt
           and not any(c.startswith("adm:mktlist:") for c in _srv66_sup_cbs))
 
-    _upd, _q = _fake_cb(f"adm:mktlist:{server_id}:1:all", tg=111)
+    _prov_exp.list_mikrotik_users_for_admin(server_id, live=True)  # ایمپورت سینک روزانه شبیه‌سازی شود تا فهرست از دیتابیس بیاید
+    _upd, _q = _fake_cb(f"adm:mktlist:{server_id}:1:q_mkt", tg=111)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
-                                        f"adm:mktlist:{server_id}:1:all", 111))
+                                        f"adm:mktlist:{server_id}:1:q_mkt", 111))
     _list66_txt = str(_q.edit_message_text.call_args.args[0])
     _list66_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-    _upd, _q = _fake_cb(f"adm:mktlist:{server_id}:1:onlymk", tg=111)
+    _upd, _q = _fake_cb(f"adm:mktlist:{server_id}:1:q_mkt", tg=111)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
-                                        f"adm:mktlist:{server_id}:1:onlymk", 111))
+                                        f"adm:mktlist:{server_id}:1:q_mkt", 111))
     _only66_txt = str(_q.edit_message_text.call_args.args[0])
     _only66_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-    check("لیست زنده میکروتیک یکدست است: کاربر سابقاً فقط‌میکروتیک هم خودکار اکانت ربات شده و برچسب تفکیک ندارد (نسخه 1.3.122)",
-          "روی سرور: 3 کاربر" in _list66_txt
+    check("لیست میکروتیک از دیتابیس یکدست است: کاربر سابقاً فقط‌میکروتیک هم اکانت ربات است و برچسب تفکیک ندارد (نسخه 1.3.122/1.3.179)",
+          "در ربات (آخرین سینک روزانه):" in _list66_txt
+          and "(3 کاربر)" in _list66_txt
           and "مالک تلگرام: 889906" in _list66_txt
           and "بدون مالک (ایمپورت‌شده)" not in _list66_txt
           and "فقط میکروتیک" not in _list66_txt
-          and "منبع: User Manager + PPP Secret" in _list66_txt
-          and f"adm:mktdel:{server_id}:1:all:0" in _list66_cbs
-          and f"adm:mktdel:{server_id}:1:all:2" in _list66_cbs
+          and "منبع: User Manager" in _list66_txt
+          and f"adm:mktdel:{server_id}:1:q_mkt:0" in _list66_cbs
+          and f"adm:mktdel:{server_id}:1:q_mkt:2" in _list66_cbs
           and f"adm:acc:{_acc66a}" in _list66_cbs
           and "mktonly66c" in _only66_txt and "mktbot66a" in _only66_txt
           and f"adm:mktlist:{server_id}:1:onlymk" not in _list66_cbs)
 
-    _upd, _q = _fake_cb(f"adm:mktdel:{server_id}:1:all:0", tg=111)
+    _upd, _q = _fake_cb(f"adm:mktdel:{server_id}:1:q_mkt:0", tg=111)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
-                                        f"adm:mktdel:{server_id}:1:all:0", 111))
+                                        f"adm:mktdel:{server_id}:1:q_mkt:0", 111))
     _confirm66_txt = str(_q.edit_message_text.call_args.args[0])
     _confirm66_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-    _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:all:0", tg=111)
+    _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:q_mkt:0", tg=111)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
-                                        f"adm:mktdelok:{server_id}:1:all:0", 111))
+                                        f"adm:mktdelok:{server_id}:1:q_mkt:0", 111))
     _after66_txt = str(_q.edit_message_text.call_args.args[0])
     with SessionLocal() as db:
         _gone66a = db.get(UserAccount, _acc66a) is None
@@ -3870,26 +3875,26 @@ try:
         _ord66_link = _ord66_row.account_id if _ord66_row else "gone"
     check("حذف کامل کاربر ربات از لیست میکروتیک: از میکروتیک و دیتابیس پاک، برگشت مستقیم به همان لیست",
           "mktbot66a" in _confirm66_txt and "حذف کامل" in _confirm66_txt
-          and f"adm:mktdelok:{server_id}:1:all:0" in _confirm66_cbs
+          and f"adm:mktdelok:{server_id}:1:q_mkt:0" in _confirm66_cbs
           and "کاربران میکروتیک" in _after66_txt and "mktbot66a" not in _after66_txt
           and "mktimp66b" in _after66_txt
           and _gone66a and _ord66_link is None
           and _del_calls66 == [(server_id, "mktbot66a")])
 
-    _upd, _q = _fake_cb(f"adm:mktdel:{server_id}:1:all:1", tg=111)
+    _upd, _q = _fake_cb(f"adm:mktdel:{server_id}:1:q_mkt:1", tg=111)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
-                                        f"adm:mktdel:{server_id}:1:all:1", 111))
-    _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:all:1", tg=111)
+                                        f"adm:mktdel:{server_id}:1:q_mkt:1", 111))
+    _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:q_mkt:1", tg=111)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
-                                        f"adm:mktdelok:{server_id}:1:all:1", 111))
+                                        f"adm:mktdelok:{server_id}:1:q_mkt:1", 111))
     _after66b_txt = str(_q.edit_message_text.call_args.args[0])
     check("حذف کاربر سابقاً فقط‌میکروتیک (حالا اکانت ربات) از همان لیست واحد کامل انجام می‌شود",
           "mktonly66c" not in _after66b_txt and "mktimp66b" in _after66b_txt
           and _del_calls66 == [(server_id, "mktbot66a"), (server_id, "mktonly66c")])
 
-    _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:all:0", tg=2001)
+    _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:q_mkt:0", tg=2001)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
-                                        f"adm:mktdelok:{server_id}:1:all:0", 2001))
+                                        f"adm:mktdelok:{server_id}:1:q_mkt:0", 2001))
     _sup66_txt = str(_q.edit_message_text.call_args.args[0])
     check("پشتیبان نمی‌تواند از لیست میکروتیک حذف کند",
           "⛔" in _sup66_txt and len(_del_calls66) == 2)
@@ -3899,9 +3904,9 @@ try:
 
     _prov_exp.um.delete_user = _del66_err
     try:
-        _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:all:0", tg=111)
+        _upd, _q = _fake_cb(f"adm:mktdelok:{server_id}:1:q_mkt:0", tg=111)
         _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()),
-                                            f"adm:mktdelok:{server_id}:1:all:0", 111))
+                                            f"adm:mktdelok:{server_id}:1:q_mkt:0", 111))
         _err66_txt = str(_q.edit_message_text.call_args.args[0])
     finally:
         _prov_exp.um.delete_user = _del66
@@ -6076,7 +6081,7 @@ _mkt115_users = [
 _orig_fetch115 = _prov_exp.um.fetch_existing_users
 _prov_exp.um.fetch_existing_users = lambda _sid: (list(_mkt115_users), [])
 try:
-    _data115 = _prov_exp.list_mikrotik_users_for_admin(server_id)
+    _data115 = _prov_exp.list_mikrotik_users_for_admin(server_id, live=True)
     _by115 = {i["username"]: i for i in _data115["items"]}
     check("سرویس میکروتیک: دسته انقضا برای کاربر ربات از روی اکانت و برای فقط-میکروتیک از روی سرور",
           _by115.get("exp115botacc", {}).get("expiry_category") == "valid"
@@ -6089,9 +6094,9 @@ try:
     _asyncio.run(_adm_h.handle_callback(
         _upd115, _NS(user_data={}, bot=_AMock()), "adm:allusers", 111))
     _cbs115_main = _markup_cbs(_q115.edit_message_text.call_args.kwargs["reply_markup"])
-    _upd115m, _q115m = _fake_cb("adm:allusersmkt", tg=111)
+    _upd115m, _q115m = _fake_cb("adm:allmktflt:q_115", tg=111)
     _asyncio.run(_adm_h.handle_callback(
-        _upd115m, _NS(user_data={}, bot=_AMock()), "adm:allusersmkt", 111))
+        _upd115m, _NS(user_data={}, bot=_AMock()), "adm:allmktflt:q_115", 111))
     _txt115 = str(_q115m.edit_message_text.call_args.args[0])
     _cbs115 = _markup_cbs(_q115m.edit_message_text.call_args.kwargs["reply_markup"])
     check("بخش یکجا: دکمه میکروتیک در فهرست ربات هست و نمای زنده همه سرورها هر دو گروه را نشان می‌دهد",
@@ -6102,10 +6107,19 @@ try:
           and "adm:allmktflt:exp_valid" in _cbs115
           and "adm:allmktflt:exp_expired" in _cbs115
           and "adm:allmktflt:onlymk" not in _cbs115)
-    _upd115e, _q115e = _fake_cb("adm:allmktflt:exp_expired", tg=111)
-    _asyncio.run(_adm_h.handle_callback(
-        _upd115e, _NS(user_data={}, bot=_AMock()), "adm:allmktflt:exp_expired", 111))
-    _txt115e = str(_q115e.edit_message_text.call_args.args[0])
+    _txt115e_parts = []
+    _seen115e = set()
+    for _pg115e in range(1, 31):
+        _cb115e = f"adm:allmktpage:{_pg115e}:exp_expired"
+        _upd115e, _q115e = _fake_cb(_cb115e, tg=111)
+        _asyncio.run(_adm_h.handle_callback(
+            _upd115e, _NS(user_data={}, bot=_AMock()), _cb115e, 111))
+        _t115e = str(_q115e.edit_message_text.call_args.args[0])
+        if _t115e in _seen115e:
+            break
+        _seen115e.add(_t115e)
+        _txt115e_parts.append(_t115e)
+    _txt115e = "\n".join(_txt115e_parts)  # همه صفحه‌های فیلتر منقضیِ دیتابیس (نسخه 1.3.179)
     _upd115s, _q115s = _fake_cb("adm:allusersmkt", tg=2001)
     _asyncio.run(_adm_h.handle_callback(
         _upd115s, _NS(user_data={}, bot=_AMock()), "adm:allusersmkt", 2001))
@@ -6167,27 +6181,42 @@ _prov_exp.um.list_um_profiles = lambda _sid: ["prof116-a", "prof116-b"]
 _prov_exp.um.renew_user = _renew116
 _prov_exp.um.get_user_expiry = lambda _sid, _u: _future116
 try:
-    _upd116, _q116 = _fake_cb(f"adm:mktlist:{server_id}:1:disabled", tg=111)
-    _asyncio.run(_adm_h.handle_callback(
-        _upd116, _NS(user_data={}, bot=_AMock()), f"adm:mktlist:{server_id}:1:disabled", 111))
-    _txt116 = str(_q116.edit_message_text.call_args.args[0])
-    _cbs116 = _markup_cbs(_q116.edit_message_text.call_args.kwargs["reply_markup"])
+    _prov_exp.list_mikrotik_users_for_admin(server_id, live=True)  # ایمپورت سینک روزانه شبیه‌سازی شود تا فهرست از دیتابیس بیاید
+    _txt116_parts = []
+    _cbs116 = []
+    _seen116 = set()
+    for _pg116 in range(1, 21):
+        _cb116 = f"adm:mktlist:{server_id}:{_pg116}:disabled"
+        _upd116, _q116 = _fake_cb(_cb116, tg=111)
+        _asyncio.run(_adm_h.handle_callback(
+            _upd116, _NS(user_data={}, bot=_AMock()), _cb116, 111))
+        _t116 = str(_q116.edit_message_text.call_args.args[0])
+        if _t116 in _seen116:
+            break
+        _seen116.add(_t116)
+        _txt116_parts.append(_t116)
+        _cbs116 += _markup_cbs(_q116.edit_message_text.call_args.kwargs["reply_markup"])
+    _txt116 = "\n".join(_txt116_parts)  # همه صفحه‌های غیرفعال‌های دیتابیس (نسخه 1.3.179)
     check("فیلتر غیرفعال‌های سرور: فقط disableهای روی میکروتیک دیده می‌شوند و دکمه فعال‌سازی دارند",
           "غیرفعال‌های روی سرور" in _txt116 and "tog116botexp" in _txt116
           and "tog116onlyoff" in _txt116 and "tog116onlyon" not in _txt116
           and "tog116botacc" not in _txt116
-          and "state: used" in _txt116
           and any(c.startswith("adm:mktact:") for c in _cbs116))
-    _upd116a, _q116a = _fake_cb(f"adm:mktset:{server_id}:1:disabled:1:0", tg=111)
+    _dis116_names = [i["username"] for i in
+                     _prov_exp.list_mikrotik_users_for_admin(server_id)["items"]
+                     if i.get("disabled")]
+    _fidx116_off = _dis116_names.index("tog116onlyoff")
+    _page116_off = _fidx116_off // 10 + 1
+    _upd116a, _q116a = _fake_cb(f"adm:mktset:{server_id}:{_page116_off}:disabled:{_fidx116_off}:0", tg=111)
     _asyncio.run(_adm_h.handle_callback(
-        _upd116a, _NS(user_data={}, bot=_AMock()), f"adm:mktset:{server_id}:1:disabled:1:0", 111))
+        _upd116a, _NS(user_data={}, bot=_AMock()), f"adm:mktset:{server_id}:{_page116_off}:disabled:{_fidx116_off}:0", 111))
     _txt116a = str(_q116a.edit_message_text.call_args.args[0])
     check("فعال‌کردن کاربر فقط-میکروتیکِ غیرفعال از ربات: روی سرور فعال و از لیست غیرفعال‌ها حذف می‌شود",
           _tog_calls116 == [(server_id, "tog116onlyoff", False)]
           and "tog116onlyoff" not in _txt116a)
-    _upd116b, _q116b = _fake_cb(f"adm:mktset:{server_id}:1:all:0:1", tg=111)
+    _upd116b, _q116b = _fake_cb(f"adm:mktset:{server_id}:1:q_tog116:0:1", tg=111)
     _asyncio.run(_adm_h.handle_callback(
-        _upd116b, _NS(user_data={}, bot=_AMock()), f"adm:mktset:{server_id}:1:all:0:1", 111))
+        _upd116b, _NS(user_data={}, bot=_AMock()), f"adm:mktset:{server_id}:1:q_tog116:0:1", 111))
     with SessionLocal() as _db116b:
         _st116 = _db116b.query(UserAccount.status).filter_by(
             username="tog116botacc").scalar()
@@ -6195,9 +6224,9 @@ try:
             username="tog116botexp").scalar()
     check("غیرفعال‌کردن کاربر ربات از لیست میکروتیک: روی سرور disable و اکانت ربات معلق (suspended) می‌شود",
           _tog_calls116[-1] == (server_id, "tog116botacc", True) and _st116 == "suspended")
-    _upd116c, _q116c = _fake_cb(f"adm:mktset:{server_id}:1:all:1:0", tg=111)
+    _upd116c, _q116c = _fake_cb(f"adm:mktset:{server_id}:1:q_tog116:1:0", tg=111)
     _asyncio.run(_adm_h.handle_callback(
-        _upd116c, _NS(user_data={}, bot=_AMock()), f"adm:mktset:{server_id}:1:all:1:0", 111))
+        _upd116c, _NS(user_data={}, bot=_AMock()), f"adm:mktset:{server_id}:1:q_tog116:1:0", 111))
     _txt116c = str(_q116c.edit_message_text.call_args.args[0])
     _upd116d, _q116d = _fake_cb(f"adm:mktset:{server_id}:1:all:0:0", tg=2001)
     _asyncio.run(_adm_h.handle_callback(
@@ -6206,28 +6235,38 @@ try:
     check("فعال‌کردن اکانت رباتِ منقضی از لیست میکروتیک رد می‌شود (اول تمدید) و تاگل فقط برای مدیر اصلی است",
           "منقضی شده است" in _txt116c and len(_tog_calls116) == 2 and _st116e == "expired"
           and "فقط برای مدیر اصلی" in _txt116d and len(_tog_calls116) == 2)
-    _upd116u, _q116u = _fake_cb("adm:allmktflt:disabled", tg=111)
-    _asyncio.run(_adm_h.handle_callback(
-        _upd116u, _NS(user_data={}, bot=_AMock()), "adm:allmktflt:disabled", 111))
-    _txt116u = str(_q116u.edit_message_text.call_args.args[0])
-    _cbs116u = _markup_cbs(_q116u.edit_message_text.call_args.kwargs["reply_markup"])
+    _txt116u_parts = []
+    _cbs116u = []
+    _seen116u = set()
+    for _pg116u in range(1, 31):
+        _cb116u = f"adm:allmktpage:{_pg116u}:disabled"
+        _upd116u, _q116u = _fake_cb(_cb116u, tg=111)
+        _asyncio.run(_adm_h.handle_callback(
+            _upd116u, _NS(user_data={}, bot=_AMock()), _cb116u, 111))
+        _t116u = str(_q116u.edit_message_text.call_args.args[0])
+        if _t116u in _seen116u:
+            break
+        _seen116u.add(_t116u)
+        _txt116u_parts.append(_t116u)
+        _cbs116u += _markup_cbs(_q116u.edit_message_text.call_args.kwargs["reply_markup"])
+    _txt116u = "\n".join(_txt116u_parts)  # همه صفحه‌های غیرفعالِ همه سرورها از دیتابیس (نسخه 1.3.179)
     check("نمای همه سرورها: فیلتر غیرفعال‌های سرور و دکمه‌های فعال/غیرفعال‌کردن هست",
           "tog116botacc" in _txt116u and "tog116botexp" in _txt116u
           and "tog116onlyon" not in _txt116u
           and any(c.startswith("adm:allmktact:") for c in _cbs116u))
-    _upd116p, _q116p = _fake_cb(f"adm:mktact:{server_id}:1:all:1", tg=111)
+    _upd116p, _q116p = _fake_cb(f"adm:mktact:{server_id}:1:q_tog116:1", tg=111)
     _asyncio.run(_adm_h.handle_callback(
-        _upd116p, _NS(user_data={}, bot=_AMock()), f"adm:mktact:{server_id}:1:all:1", 111))
+        _upd116p, _NS(user_data={}, bot=_AMock()), f"adm:mktact:{server_id}:1:q_tog116:1", 111))
     _txt116p = str(_q116p.edit_message_text.call_args.args[0])
     _cbs116p = _markup_cbs(_q116p.edit_message_text.call_args.kwargs["reply_markup"])
     _labels116p = [b.text for row in _q116p.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
-    _upd116c2, _q116c2 = _fake_cb(f"adm:mktprof:{server_id}:1:all:1:1", tg=111)
+    _upd116c2, _q116c2 = _fake_cb(f"adm:mktprof:{server_id}:1:q_tog116:1:1", tg=111)
     _asyncio.run(_adm_h.handle_callback(
-        _upd116c2, _NS(user_data={}, bot=_AMock()), f"adm:mktprof:{server_id}:1:all:1:1", 111))
+        _upd116c2, _NS(user_data={}, bot=_AMock()), f"adm:mktprof:{server_id}:1:q_tog116:1:1", 111))
     _txt116c2 = str(_q116c2.edit_message_text.call_args.args[0])
-    _upd116o, _q116o = _fake_cb(f"adm:mktprofok:{server_id}:1:all:1:1", tg=111)
+    _upd116o, _q116o = _fake_cb(f"adm:mktprofok:{server_id}:1:q_tog116:1:1", tg=111)
     _asyncio.run(_adm_h.handle_callback(
-        _upd116o, _NS(user_data={}, bot=_AMock()), f"adm:mktprofok:{server_id}:1:all:1:1", 111))
+        _upd116o, _NS(user_data={}, bot=_AMock()), f"adm:mktprofok:{server_id}:1:q_tog116:1:1", 111))
     _txt116o = str(_q116o.edit_message_text.call_args.args[0])
     with SessionLocal() as _db116o:
         _st116o = _db116o.query(UserAccount.status).filter_by(
@@ -6235,11 +6274,10 @@ try:
     check("انتخاب پروفایل: صفحه پروفایل‌ها و تأیید نشان داده می‌شود و تمدید با پروفایل انتخابی مصرف را صفر و اکانت را فعال می‌کند",
           "پروفایل را انتخاب کنید" in _txt116p
           and any("prof116-a" in _l for _l in _labels116p)
-          and "state پروفایل UM: used" in _txt116p
-          and f"adm:mktprof:{server_id}:1:all:1:1" in _cbs116p
-          and f"adm:mktset:{server_id}:1:all:1:0" in _cbs116p
+          and f"adm:mktprof:{server_id}:1:q_tog116:1:1" in _cbs116p
+          and f"adm:mktset:{server_id}:1:q_tog116:1:0" in _cbs116p
           and "prof116-b" in _txt116c2 and "کاربر صفر" in _txt116c2
-          and f"adm:mktprofok:{server_id}:1:all:1:1" in _markup_cbs(
+          and f"adm:mktprofok:{server_id}:1:q_tog116:1:1" in _markup_cbs(
               _q116c2.edit_message_text.call_args.kwargs["reply_markup"])
           and _renew_calls116 == [(server_id, "tog116botexp", "prof116-b", 3)]
           and _st116o == "active" and "tog116botexp" in _txt116o)
@@ -6472,8 +6510,8 @@ _prov_exp.um.get_all_volume_limits = lambda _sid: {}
 _prov_exp.um.get_all_expiries = lambda _sid: {}
 _prov_exp.um.get_all_starts = lambda _sid: {}
 try:
-    _d122a = _prov_exp.list_mikrotik_users_for_admin(server_id)
-    _d122b = _prov_exp.list_mikrotik_users_for_admin(server_id)
+    _d122a = _prov_exp.list_mikrotik_users_for_admin(server_id, live=True)
+    _d122b = _prov_exp.list_mikrotik_users_for_admin(server_id, live=True)
     with SessionLocal() as _db122:
         _q122 = _db122.query(UserAccount).filter(
             UserAccount.username.in_(["auto122on", "auto122off"])).all()
@@ -6668,6 +6706,7 @@ def _set124(_sid, _uname, _dis):
 _prov_exp.um.fetch_existing_users = lambda _sid: (list(_mkt124_users), [])
 _prov_exp.um.set_user_disabled = _set124
 try:
+    _prov_exp.list_mikrotik_users_for_admin(server_id, live=True)  # ایمپورت سینک روزانه شبیه‌سازی شود تا فهرست از دیتابیس بیاید
     _upd124, _q124 = _fake_cb(f"adm:mktlist:{server_id}:1:all", tg=111)
     _asyncio.run(_adm_h.handle_callback(
         _upd124, _NS(user_data={}, bot=_AMock()),
@@ -7542,7 +7581,7 @@ _prov_exp.um.get_all_volume_limits = lambda _sid: {}
 _prov_exp.um.get_all_expiries = lambda _sid: {}
 _prov_exp.um.get_all_starts = lambda _sid: {}
 try:
-    _d129 = _prov_exp.list_mikrotik_users_for_admin(server_id)
+    _d129 = _prov_exp.list_mikrotik_users_for_admin(server_id, live=True)  # ایمپورت سینک روزانه شبیه‌سازی شود (نسخه 1.3.179)
 finally:
     _prov_exp.um.fetch_existing_users = _orig_fetch129
     _prov_exp.um.get_all_volume_limits = _orig_vol129
@@ -8408,9 +8447,9 @@ try:
         "volume_bytes": 1024**3, "um_profile_name": "RateProf146",
         "server_ids": [server_id]})
     _got146 = provisioning._ensure_bound_profile(server_id, _bound146)  # noqa: SLF001
-    check("موقع فروش/تمدید: پروفایل وصل‌شده موجود هم از نظر سرعت اصلاح می‌شود",
+    check("مسیر فروش/تمدید سبک است: پروفایل موجود دست نمی‌خورد (اصلاح سرعت در سینک روزانه)",
           _got146 == "RateProf146"
-          and _lim146["rate-limit-rx"] == "7M" and _lim146["rate-limit-tx"] == "7M")
+          and _lim146["rate-limit-rx"] == "1M" and _lim146["rate-limit-tx"] == "")
 finally:
     um.get_api = _orig_api146  # type: ignore
 _fake_rates146 = [
@@ -8456,8 +8495,8 @@ check("اصلاح سراسری محصولات: پروفایل وصل‌شده و
 with open(os.path.join(os.path.dirname(__file__), "..", "app", "scheduler", "jobs.py"),
           encoding="utf-8") as _f:
     _jobs146_src = _f.read()
-check("اصلاح سرعت هنگام استارت ربات هم اجرا می‌شود (جاب پس‌زمینه)",
-      'id="repair_profile_rates"' in _jobs146_src
+check("اصلاح سرعت محصولات در سینک روزانه ساعت ۲۴ اجرا می‌شود (جاب پس‌زمینه)",
+      'id="daily_mikrotik_sync"' in _jobs146_src
       and "repair_profile_rates_job" in _jobs146_src)
 print("== حجم (transfer-limit) دقیقاً مطابق محصول روی MikroTik (نسخه 1.3.147) ==")
 check("ابزار اعمال حجم روی پروفایل/لیمیت وجود دارد",
@@ -8569,8 +8608,8 @@ try:
         "volume_bytes": 6 * 1024**3, "um_profile_name": "VolBad147",
         "server_ids": [server_id]})
     provisioning._ensure_bound_profile(server_id, _boundprod147)  # noqa: SLF001
-    check("موقع فروش/تمدید: حجم پروفایل وصل‌شده موجود هم مطابق محصول اصلاح می‌شود",
-          int(_vollim147("VolBad147")["transfer-limit"]) == 6 * 1024**3)
+    check("مسیر فروش/تمدید سبک است: حجم پروفایل موجود دست نمی‌خورد (اصلاح حجم در سینک روزانه)",
+          int(_vollim147("VolBad147")["transfer-limit"]) == 1024**3)
     _vollim147("VolBad147")["transfer-limit"] = "1073741824"
     _lv147 = um.ensure_limitation_volume(server_id, "VolBad147", 2 * 1024**3)
     check("ensure_limitation_volume روی یک لیمیت مشخص درست کار می‌کند",
@@ -8772,9 +8811,9 @@ try:
           _r151b["pushed"] is True and ("vpn151b", "یادداشت مدیر ۱۵۱") in _pushed151
           and _151b_cmt == "یادداشت مدیر ۱۵۱")
     _r151c = provisioning.set_account_comment_for_admin(_cmt_a_id, "متن مدیر")
-    check("میکروتیک کامنت دارد: متن مدیر رد و کامنت سرور نگه داشته می‌شود",
-          _r151c["source"] == "mikrotik" and _r151c["comment"] == "کامنت روی میکروتیک ۱۵۱"
-          and all(u != "vpn151a" for u, _c in _pushed151))
+    check("نسخه 1.3.179: متن مدیر در ربات ذخیره و روی MikroTik نوشته می‌شود (بدون خواندن لحظه‌ای)",
+          _r151c["source"] == "bot" and _r151c["comment"] == "متن مدیر"
+          and ("vpn151a", "متن مدیر") in _pushed151)
     _mt_comments151["vpn151b"] = ""
     _pushed151.clear()
     _r151d = provisioning.set_account_comment_for_admin(_cmt_b_id, "-")
@@ -8899,9 +8938,9 @@ _root152 = os.path.join(os.path.dirname(__file__), "..")
 def _read152(rel):
     with open(os.path.join(_root152, rel), encoding="utf-8") as f:
         return f.read()
-check("اعلان رسید: کامنت درصورت خالی‌بودن از MikroTik خوانده می‌شود",
+check("اعلان رسید: کامنت از دیتابیس می‌آید و برایش به MikroTik وصل نمی‌شود (1.3.179)",
       "💬 کامنت اکانت" in _read152("app/bot/main.py")
-      and "refresh_account_comment" in _read152("app/bot/main.py"))
+      and "refresh_account_comment" not in _read152("app/bot/main.py"))
 check("فهرست رسیدهای در انتظار مدیر کامنت اکانت را نشان می‌دهد",
       "💬 کامنت:" in _read152("app/bot/admin_handlers.py")
       and "_cmt_part152" in _read152("app/bot/admin_handlers.py"))
@@ -8942,9 +8981,9 @@ try:
     _pushed153.clear()
     _r153c = provisioning.set_server_user_comment_for_admin(
         server_id, "vpn153acc", "متن مدیر")
-    check("میکروتیک کامنت دارد: از لیست هم متن مدیر رد و کامنت سرور خوانده می‌شود",
-          _r153c["source"] == "mikrotik" and _r153c["comment"] == "کامنت سرور ۱۵۳"
-          and not _pushed153)
+    check("نسخه 1.3.179: از لیست هم متن مدیر در ربات و روی MikroTik ثبت می‌شود",
+          _r153c["source"] == "bot" and _r153c["comment"] == "متن مدیر"
+          and ("vpn153acc", "متن مدیر") in _pushed153)
     _r153d = provisioning.set_server_user_comment_for_admin(server_id, "vpn153acc", "-")
     with SessionLocal() as _db153d:
         _c153d = _db153d.get(UserAccount, _a153_id).comment
@@ -8972,11 +9011,11 @@ _root154 = os.path.join(os.path.dirname(__file__), "..")
 def _read154(rel):
     with open(os.path.join(_root154, rel), encoding="utf-8") as f:
         return f.read()
-check("صفحه اکانت همیشه کامنت را از MikroTik می‌خواند (نه فقط وقتی ربات خالی است)",
-      '(نسخه 1.3.154)' in _read154("app/bot/admin_handlers.py")
+check("صفحه اکانت کامنت را از دیتابیس می‌خواند؛ خواندن لحظه‌ای از MikroTik حذف شده (1.3.179)",
+      "refresh_account_comment, acc_id" not in _read154("app/bot/admin_handlers.py")
       and 'if not c.get("comment")' not in _read154("app/bot/admin_handlers.py"))
-check("اعلان رسید تمدید همیشه کامنت را از MikroTik می‌خواند",
-      '(نسخه 1.3.154)' in _read154("app/bot/main.py")
+check("اعلان رسید تمدید کامنت را از دیتابیس می‌خواند (1.3.179)",
+      "refresh_account_comment" not in _read154("app/bot/main.py")
       and "and not _acc_cmt152" not in _read154("app/bot/main.py"))
 check("فهرست‌های MikroTik کامنت زنده سرور را می‌خوانند و در ربات ذخیره می‌کنند",
       '_cmt_updates151' in _read154("app/services/provisioning.py")
@@ -9391,23 +9430,22 @@ with SessionLocal() as _db164:
     _db164.commit()
     _reuse164_id = _db164.query(User).filter_by(telegram_id=888273).first().id
     _upick164_id = _db164.query(User).filter_by(telegram_id=888274).first().id
+with SessionLocal() as _db164brand:
+    _db164brand.add(UserAccount(user_id=None, username="vpnbrand270", password_encrypted="",
+                                server_id=server_id, status="active", is_imported=True))
+    _db164brand.commit()
+    _acc_brand164_id = _db164brand.query(UserAccount).filter_by(username="vpnbrand270").first().id
 _orig_fetch164 = um.fetch_existing_users
 def _fake_fetch164(sid):
-    if int(sid) != int(server_id):
-        return [], []
-    return ([
-        {"username": "vpnowner270", "source": "user-manager"},
-        {"username": "vpnorphan270", "source": "user-manager"},
-        {"username": "vpnbrand270", "source": "ppp-secret"},
-    ], [])
+    raise AssertionError("search_all_users_for_ref نباید زنده از MikroTik بخواند (1.3.179)")
 um.fetch_existing_users = _fake_fetch164
 try:
     _res164a = referral_svc.search_all_users_for_ref("vpnbrand270", exclude_user_id=_target164_id)
     _res164b = referral_svc.search_all_users_for_ref("vpnorphan270", exclude_user_id=_target164_id)
     _res164c = referral_svc.search_all_users_for_ref("vpnowner270", exclude_user_id=_target164_id)
-    check("جستجوی یکجا: کاربر زنده میکروتیک (بدون اکانت ربات) هم در نتایج می‌آید",
+    check("جستجوی یکجا (دیتابیس): اکانت ایمپورت‌شده میکروتیک هم در نتایج می‌آید",
           [m["username"] for m in _res164a["mikrotik_users"]] == ["vpnbrand270"]
-          and _res164a["mikrotik_users"][0]["account_id"] is None
+          and _res164a["mikrotik_users"][0]["account_id"] == _acc_brand164_id
           and [m["username"] for m in _res164b["mikrotik_users"]] == ["vpnorphan270"]
           and _res164b["mikrotik_users"][0]["account_id"] == _acc_orphan164_id
           and _res164c["mikrotik_users"] == []
@@ -9687,18 +9725,21 @@ check("اکانت بدون مالک هم در جستجو می‌آید و نما
       and _ph170 is not None
       and int(_ph170.telegram_id) == int(_pv170o.get("tg") or 0)
       and _orph_acc170.user_id == _ph170.id)
+with SessionLocal() as _db170live:
+    _db170live.add(UserAccount(user_id=None, username="vpnuser_admin1_live170",
+                               password_encrypted="", server_id=server_id,
+                               status="active", is_imported=True, comment="FatehiLive170"))
+    _db170live.commit()
 _orig_fetch170 = um.fetch_existing_users
 def _fake_fetch170(sid):
-    if int(sid) != int(server_id):
-        return [], []
-    return ([{"username": "vpnuser_admin1_live170", "comment": "FatehiLive170"}], [])
+    raise AssertionError("search_all_users_for_ref نباید زنده از MikroTik بخواند (1.3.179)")
 um.fetch_existing_users = _fake_fetch170
 try:
     _live170a = referral_svc.search_all_users_for_ref("FatehiLive170")["mikrotik_users"]
     _live170b = referral_svc.search_all_users_for_ref("vpnuser_admin1_live170")["mikrotik_users"]
 finally:
     um.fetch_existing_users = _orig_fetch170
-check("جستجوی زنده میکروتیک با نام کاربری و با کامنت کاربر فقط-میکروتیک را پیدا می‌کند",
+check("جستجوی دیتابیس (سینک روزانه) با نام کاربری و با کامنت کاربر ایمپورت‌شده را پیدا می‌کند",
       [m["username"] for m in _live170a] == ["vpnuser_admin1_live170"]
       and [m["username"] for m in _live170b] == ["vpnuser_admin1_live170"]
       and _live170a[0].get("comment") == "FatehiLive170")
@@ -9726,27 +9767,18 @@ with SessionLocal() as _db172:
     _db172.add(_phu172); _db172.flush(); _phu172_id = _phu172.id
     _stale172 = UserAccount(user_id=None, username="vpnuser_admin1_stale172",
                             password_encrypted="", server_id=server_id,
-                            status="active", comment="")
+                            status="active", comment="FatehiStale172")
     _db172.add(_stale172); _db172.flush(); _stale172_id = _stale172.id
     _db172.add(UserAccount(user_id=_phu172.id, username="vpnuser_admin1_ph172",
                            password_encrypted="", server_id=server_id,
-                           status="active", comment=""))
+                           status="active", comment="FatehiPh172"))
     _db172.add(UserAccount(user_id=_own172.id, username="vpnuser_admin1_owner172",
                            password_encrypted="", server_id=server_id,
-                           status="active", comment=""))
+                           status="active", comment="FatehiOwner172"))
     _db172.commit()
 
 def _fake_fetch172(sid):
-    if int(sid) != int(server_id):
-        return [], []
-    return ([
-        {"username": "vpnuser_admin1_stale172", "comment": "FatehiStale172",
-         "source": "user-manager"},
-        {"username": "vpnuser_admin1_ph172", "comment": "FatehiPh172",
-         "source": "user-manager"},
-        {"username": "vpnuser_admin1_owner172", "comment": "FatehiOwner172",
-         "source": "user-manager"},
-    ], [])
+    raise AssertionError("search_all_users_for_ref نباید زنده از MikroTik بخواند (1.3.179)")
 
 _orig_fetch172 = um.fetch_existing_users
 um.fetch_existing_users = _fake_fetch172
@@ -9756,11 +9788,11 @@ try:
     _cbs_owner172 = _pv_search_cbs170("FatehiOwner172")
 finally:
     um.fetch_existing_users = _orig_fetch172
-check("کامنتی که فقط روی MikroTik است و در دیتابیس خالی است، اکانت بدون مالک را در نمای کاربر مشخص می‌آورد",
+check("کامنتِ آمده از سینک روزانه، اکانت بدون مالک را در نمای کاربر مشخص می‌آورد",
       f"adm:pvacc:{_stale172_id}" in _cbs_stale172)
-check("کاربر placeholder میکروتیک با کامنت فقط‌روی‌سرور در نمای کاربر مشخص می‌آید",
+check("کاربر placeholder میکروتیک با کامنت سینک روزانه در نمای کاربر مشخص می‌آید",
       f"adm:pvu:{_phu172_id}" in _cbs_ph172)
-check("کاربر تلگرامی با کامنت فقط‌روی‌سرور از نتیجه زنده به نمای کاربر مشخص می‌رسد",
+check("کاربر تلگرامی با کامنت سینک روزانه در نمای کاربر مشخص می‌آید",
       f"adm:pvu:{_own172_id}" in _cbs_owner172)
 _ctx172p = _NS(user_data={}, bot=_AMock())
 _upd172p, _q172p = _fake_cb(f"adm:pvu:{_phu172_id}", tg=111)
@@ -10072,4 +10104,93 @@ with _mt83.priority_api_mode():
 check("هنگام پروویژنینگ، ارتباط اولویت‌دار (تأیید رسید) از ارتباط خواندنی عادی جلو می‌افتد",
       _gate178_order == ["first", "prio", "normal"] and _prio_inside178
       and not _mt83._api_priority_active())
+print("== سینک روزانه ساعت ۲۴، تبدیل کاربران MikroTik به اکانت ربات و حذف خواندن زنده (نسخه 1.3.179) ==")
+_sched179 = _jobs.start_scheduler(schedule_backup=False)
+try:
+    _job179 = _sched179.get_job("daily_mikrotik_sync")
+    _trig179txt = str(_job179.trigger) if _job179 else ""
+    check("سینک MikroTik ساعت ۰۰:۰۰ روزانه ثبت شده و جاب‌های ۱۵دقیقه‌ای/۱۲ساعته و اجرای استارت حذف شده‌اند",
+          _job179 is not None
+          and _sched179.get_job("sync") is None
+          and _sched179.get_job("repair_concurrent") is None
+          and _sched179.get_job("repair_profile_rates") is None
+          and "hour" in _trig179txt and "'0'" in _trig179txt
+          and str(getattr(_job179.trigger, "timezone", "")) == "Asia/Tehran")
+finally:
+    _sched179.shutdown(wait=False)
+with SessionLocal() as _db179:
+    _db179.add(User(telegram_id=8881791, first_name="Daily179", status="active"))
+    _db179.commit()
+    _u179_id = _db179.query(User).filter_by(telegram_id=8881791).first().id
+    _a179 = UserAccount(user_id=_u179_id, username="daily179acc", password_encrypted="x",
+                        server_id=server_id, status="active", volume_limit_bytes=0,
+                        download_used_bytes=0, upload_used_bytes=0, volume_used_bytes=0)
+    _db179.add(_a179); _db179.commit()
+    _a179_id = _a179.id
+_o_stats179 = _jobs.um.get_all_user_stats
+_o_cmt179 = _jobs.um.get_all_user_comments
+_o_lim179 = _jobs.um.get_all_volume_limits
+_o_exp179 = _jobs.um.get_all_expiries
+_o_sta179 = _jobs.um.get_all_starts
+_o_fet179 = _jobs.um.fetch_existing_users
+_jobs.um.get_all_user_stats = lambda sid: {"daily179acc": {"total-download": "1024", "total-upload": "512"}}  # type: ignore
+_jobs.um.get_all_user_comments = lambda sid: {}  # type: ignore
+_jobs.um.get_all_volume_limits = lambda sid: {}  # type: ignore
+_jobs.um.get_all_expiries = lambda sid: {}  # type: ignore
+_jobs.um.get_all_starts = lambda sid: {}  # type: ignore
+_jobs.um.fetch_existing_users = lambda sid: ([  # type: ignore
+    {"source": "user-manager", "username": "daily179acc", "disabled": False,
+     "shared_users": 3, "comment": "کامنت روزانه ۱۷۹"},
+    {"source": "user-manager", "username": "mtuser179new", "disabled": False,
+     "shared_users": 2, "comment": "کاربر تازه میکروتیک ۱۷۹"}], [])
+try:
+    _jobs.sync_usage_job()
+finally:
+    _jobs.um.get_all_user_stats = _o_stats179  # type: ignore
+    _jobs.um.get_all_user_comments = _o_cmt179  # type: ignore
+    _jobs.um.get_all_volume_limits = _o_lim179  # type: ignore
+    _jobs.um.get_all_expiries = _o_exp179  # type: ignore
+    _jobs.um.get_all_starts = _o_sta179  # type: ignore
+    _jobs.um.fetch_existing_users = _o_fet179  # type: ignore
+with SessionLocal() as _db179b:
+    _r179 = _db179b.get(UserAccount, _a179_id)
+    _new179 = _db179b.query(UserAccount).filter_by(username="mtuser179new").first()
+    check("سینک روزانه: مصرف به‌روز شد و کاربر تازه MikroTik به اکانت ربات ایمپورت‌شده تبدیل شد",
+          _r179.download_used_bytes == 1024 and _r179.upload_used_bytes == 512
+          and _r179.volume_used_bytes == 1536
+          and _new179 is not None and _new179.user_id is None
+          and bool(_new179.is_imported) and _new179.status == "active"
+          and _new179.concurrent_limit == 2
+          and _new179.comment == "کاربر تازه میکروتیک ۱۷۹")
+_o_fet179b = um.fetch_existing_users
+def _boom179(_sid):
+    raise AssertionError("خواندن زنده در جستجو/فهرست ممنوع است (1.3.179)")
+um.fetch_existing_users = _boom179  # type: ignore
+try:
+    _res179 = referral_svc.search_all_users_for_ref("mtuser179new")
+    _lst179 = provisioning.list_mikrotik_users_for_admin(server_id)
+finally:
+    um.fetch_existing_users = _o_fet179b  # type: ignore
+check("جستجو و فهرست کاربران سرور از دیتابیس می‌آیند و زنده از MikroTik نمی‌خوانند",
+      {m["username"] for m in _res179["mikrotik_users"]} == {"mtuser179new"}
+      and _res179["live_errors"] == []
+      and _lst179["live"] is False
+      and any(i["username"] == "mtuser179new" and i["in_bot"] for i in _lst179["items"]))
+_gate179_rel = threading.Event()
+def _hold179():
+    _mt83._gate_acquire(987652, priority=False)
+    _gate179_rel.wait(timeout=10)
+    _mt83._gate_release(987652)
+_t179 = threading.Thread(target=_hold179, daemon=True)
+_t179.start()
+time.sleep(0.3)
+_gate179_err = ""
+try:
+    _mt83._gate_acquire(987652, priority=True, timeout=1)
+except Exception as _e179:
+    _gate179_err = str(_e179)
+_gate179_rel.set()
+_t179.join(timeout=10)
+check("دروازه API سقف انتظار دارد و پس از مهلت با خطای مشخص timeout برمی‌گردد (گیر بی‌نهایت ندارد)",
+      "timeout" in _gate179_err)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

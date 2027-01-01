@@ -274,14 +274,8 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 Admin.is_active.is_(True))).all()]
     if seller_tg:
         admin_ids = [seller_tg, *admin_ids]
-    # کامنت اکانت همیشه از MikroTik خوانده می‌شود تا در اعلان رسید تازه‌ترین مقدار باشد (نسخه 1.3.154)
-    if _acc_id152:
-        try:
-            from app.services import provisioning as _prov152
-            _r152 = await asyncio.to_thread(_prov152.refresh_account_comment, _acc_id152)
-            _acc_cmt152 = str(_r152.get("comment") or "")
-        except Exception:  # noqa: BLE001 — اعلان رسید نباید به‌خاطر خواندن کامنت متوقف شود
-            pass
+    # کامنت اکانت از دیتابیس می‌آید (آخرین سینک روزانه ساعت ۲۴ با MikroTik، نسخه 1.3.179)؛
+    # اعلان رسید دیگر برای کامنت به سرور وصل نمی‌شود.
     await update.message.reply_text(
         PAYMENT_RECEIPT_SENT + f"\nشماره سفارش: {order_id}",
         reply_markup=common.result_keyboard(tg_id, "main"))

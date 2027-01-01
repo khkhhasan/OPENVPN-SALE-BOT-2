@@ -59,19 +59,32 @@ def _server_gate(server_id: int) -> _ServerGate:
         return _g178
 
 
-def _gate_acquire(server_id: int, priority: bool = False) -> None:
+def _gate_acquire(server_id: int, priority: bool = False,
+                  timeout: float | None = None) -> None:
     _g178 = _server_gate(server_id)
     _me178 = threading.get_ident()
     with _g178.cond:
         if _g178.owner == _me178:
             _g178.depth += 1
             return
+        # سقف انتظار (نسخه 1.3.179): هیچ ارتباطی پشت یک خواندن طولانی بی‌نهایت
+        # نمی‌ماند؛ تمام‌شدن مهلت با خطای مشخص برمی‌گردد تا فراخواننده (مثل
+        # تأیید رسید) بتواند آن را گزارش یا یک بار دیگر تلاش کند.
+        _deadline178 = None if timeout is None else time.monotonic() + float(timeout)
         if priority:
             _g178.prio_waiting += 1
         try:
             while _g178.owner is not None or (
                     not priority and (_g178.prio_waiting > 0 or _g178.prio_active > 0)):
-                _g178.cond.wait()
+                if _deadline178 is None:
+                    _g178.cond.wait()
+                else:
+                    _remain178 = _deadline178 - time.monotonic()
+                    if _remain178 <= 0:
+                        raise MikroTikClientError(
+                            f"timeout: gate API server #{int(server_id)} busy; "
+                            "previous MikroTik connection still running.")
+                    _g178.cond.wait(timeout=_remain178)
         finally:
             if priority:
                 _g178.prio_waiting -= 1
@@ -166,7 +179,8 @@ def get_api(server_id: int, priority: bool = False):
     srv = _server_row(server_id)
     # دروازهٔ اولویت‌دار همین سرور: پروویژنینگ (تأیید رسید/خرید) جلو می‌افتد و
     # بقیهٔ ارتباطات خواندنی تا پایان آن پشت دروازه می‌مانند (نسخه 1.3.178)
-    _gate_acquire(int(srv.id), priority=bool(priority) or _api_priority_active())
+    _gate_acquire(int(srv.id), priority=bool(priority) or _api_priority_active(),
+                  timeout=180)
     # پروتکل موفق قبلی هر سرور اول امتحان می‌شود تا روی لینک‌های کند، وقت روی حالت ناموفق تلف نشود (نسخه 1.3.175)
     _cache_key175 = (int(srv.id), str(srv.host or ""), int(srv.api_port or 0),
                      int(srv.api_ssl_port or 0))

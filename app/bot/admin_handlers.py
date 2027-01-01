@@ -24,12 +24,12 @@ from app.services.provisioning import (
     delete_mikrotik_user_for_admin, generate_claim_code, import_server_users,
     set_mikrotik_user_disabled_for_admin, renew_mikrotik_user_for_admin,
     list_mikrotik_users_for_admin,
-    list_pending_identity_requests, provision_order, refresh_account_expiry_from_server,
+    list_pending_identity_requests, provision_order,
     resume_account,
     review_identity_request, set_account_concurrent,
     fetch_account_password_for_admin, suspend_account, attach_reserve_for_admin,
     create_account_for_admin, create_ppp_secret_for_admin,
-    refresh_account_comment, set_account_comment_for_admin,
+    set_account_comment_for_admin,
     set_server_user_comment_for_admin,
 )
 from app.mikrotik import client as mt_client
@@ -1671,35 +1671,12 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int, notice: s
                         "⚠️ اکانت یافت نشد یا متعلق به شما نیست.",
                         reply_markup=back_only("admin"))
         return
-    if not c.get("expires_at") or c.get("is_imported"):
-        # انقضا و شروع اکانت‌های ایمپورت‌شده از user-profile روی MikroTik خوانده می‌شود:
-        # انقضا همان end-time و شروع = end-time منهای validity پروفایل (پیش‌فرض ۳۰ روز)
-        # است، نه تاریخ ایمپورت در ربات (تاریخ میلادی سرور UTC ذخیره و به شمسی نشان داده می‌شود).
-        try:
-            await asyncio.to_thread(refresh_account_expiry_from_server, acc_id)
-            _c2 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
-            if _c2:
-                c = _c2
-        except Exception:  # noqa: BLE001 — نشد؛ صفحه بدون تاریخ انقضا نشان داده می‌شود
-            pass
-    if not c.get("password") and _is_super_admin(tg_id):
-        # از همان اول: رمز فعلی اگر در سیستم نیست از سرور خوانده و ذخیره می‌شود
-        # تا یوزر/پسورد و دکمه کانفیگ بدون کلیک اضافه در همین پیام باشند.
-        try:
-            await asyncio.to_thread(fetch_account_password_for_admin, acc_id, tg_id)
-            _c2 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
-            if _c2:
-                c = _c2
-        except Exception:  # noqa: BLE001 — نشد؛ دکمه خواندن دستی زیر پیام می‌ماند
-            pass
-    # کامنت همیشه اول از MikroTik خوانده می‌شود تا تازه‌ترین مقدار سرور نمایش داده شود (نسخه 1.3.154)
-    try:
-        await asyncio.to_thread(refresh_account_comment, acc_id)
-        _c2 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
-        if _c2:
-            c = _c2
-    except Exception:  # noqa: BLE001 — نشد؛ مقدار ذخیره‌شده ربات نشان داده می‌شود
-        pass
+    # کارت اکانت کاملاً از دیتابیس خوانده می‌شود (نسخه 1.3.179): انقضا/شروع در
+    # سینک روزانه ساعت ۲۴ از MikroTik به‌روز می‌شود و رمزِ ناموجود فقط با دکمه
+    # دستی «خواندن رمز از سرور» (پایین همین صفحه) گرفته می‌شود؛ بازکردن صفحه
+    # دیگر به سرور وصل نمی‌شود.
+    # کامنت از دیتابیس نمایش داده می‌شود (آخرین سینک روزانه ساعت ۲۴ با MikroTik، نسخه 1.3.179)؛
+    # بازکردن صفحه اکانت دیگر به سرور وصل نمی‌شود.
     back = f"adm:user:{c['user_id']}" if c.get("user_id") else "adm:users"
     rows = []
     if c.get("password"):
@@ -1941,10 +1918,10 @@ async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
 
 
 async def _fetch_all_mkt_items():
-    """خواندن کاربران زنده همه سرورها برای نمای یکجا (نسخه 1.3.116).
+    """خواندن کاربران همه سرورها از دیتابیس ربات برای نمای یکجا (نسخه 1.3.116؛ دیتابیس‌محور از 1.3.179).
 
-    بهینه‌سازی 1.3.119: سرورها موازی خوانده می‌شوند (هر سرور در ترد خودش) تا
-    نمای «همه سرورها» معطل جمع زمان همه سرورها نماند؛ ترتیب خروجی همان ترتیب سرورهاست.
+    کاربران MikroTik در سینک روزانه ساعت ۲۴ به اکانت ربات تبدیل می‌شوند، پس این
+    نما دیگر زنده از سرورها نمی‌خواند؛ ترتیب خروجی همان ترتیب سرورهاست.
     """
     servers = admin_service.list_servers()
 
@@ -2048,8 +2025,8 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
     _start, _end = _bounds[page - 1]
     _page_items = items[_start:_end]
     lines = [
-        f"🛰 کاربران میکروتیک — همه سرورها (زنده، {len(servers)} سرور)",
-        f"روی سرورها: {len(all_items)} کاربر | ⛔ غیرفعال روی سرور: {len(_disabled_mk)}",
+        f"🛰 کاربران میکروتیک — همه سرورها (آخرین سینک روزانه، {len(servers)} سرور)",
+        f"در ربات: {len(all_items)} اکانت | ⛔ غیرفعال: {len(_disabled_mk)}",
         f"🟢 غیرمنقضی: {len(_valid_mk)} | ⏰ منقضی: {len(_expired_mk)}",
         "",
         f"نمایش: {_flt_fa} — {len(items)} کاربر"
@@ -3187,7 +3164,7 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
                 "disabled": "⛔ غیرفعال‌های روی سرور"}[flt])
     _n_valid_mk = sum(1 for i in all_items if i.get("expiry_category") == "valid")
     lines = [f"🛰 کاربران میکروتیک — {data.get('server_name') or sid}",
-             f"روی سرور: {len(all_items)} کاربر | ⛔ غیرفعال روی سرور: "
+             f"در ربات (آخرین سینک روزانه): {len(all_items)} اکانت | ⛔ غیرفعال: "
              f"{sum(1 for i in all_items if i.get('disabled'))}",
              f"🟢 غیرمنقضی: {_n_valid_mk} | ⏰ منقضی: {len(all_items) - _n_valid_mk}",
              f"نمایش: {_flt_fa} — صفحه {page} از {pages} ({total} کاربر)", ""]
@@ -3586,16 +3563,11 @@ async def _show_monitor_admin(update: Update, tg_id: int):
         if not s["is_active"]:
             lines.append(f"⏸ {s['name']}: غیرفعال")
             continue
-        ok = await asyncio.to_thread(mt_client.test_connection, s["id"])
-        if ok:
-            try:
-                online = await asyncio.to_thread(mt_client.count_online, s["id"])
-            except MikroTikClientError:
-                online = "؟"
-            lines.append(f"✅ {s['name']}: آنلاین | اتصال فعال OpenVPN: {online} | "
-                         f"پورت مؤثر API: {s['effective_port']}")
-        else:
-            lines.append(f"❌ {s['name']}: آفلاین/خطای اتصال (پورت مؤثر: {s['effective_port']})")
+        # وضعیت سرور از دیتابیس (آخرین سینک روزانه ساعت ۲۴، نسخه 1.3.179)؛
+        # صفحه مانیتورینگ دیگر برای هر سرور به MikroTik وصل نمی‌شود.
+        _ls179 = s.get("last_seen")
+        lines.append(f"📡 {s['name']}: آخرین سینک/مشاهده: {fmt_dt(_ls179) if _ls179 else '—'} | "
+                     f"پورت مؤثر API: {s['effective_port']}")
     await safe_edit(update.callback_query, "\n".join(lines),
                     reply_markup=back_only("admin"))
 
@@ -4798,17 +4770,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             reply_markup=back_only("adm:users"))
             return True
         set_state(context, "adm_acc_comment", acc_id=acc_id)
-        # اول کامنت فعلی از MikroTik خوانده می‌شود تا مقدار درست نمایش داده شود (نسخه 1.3.151)
-        try:
-            await asyncio.to_thread(refresh_account_comment, acc_id)
-        except Exception:  # noqa: BLE001 — نشد؛ مقدار ذخیره‌شده ربات نشان داده می‌شود
-            pass
+        # کامنت فعلی از دیتابیس (آخرین سینک روزانه) نشان داده می‌شود؛ خواندن لحظه‌ای از سرور حذف شده (نسخه 1.3.179)
         _c_cur151 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
         _c_line151 = (_cur_line("کامنت", _c_cur151.get("comment"))
                       if _c_cur151 else "")
         await safe_edit(q, _c_line151 + "💬 کامنت اکانت را ارسال کنید (برای پاک‌کردن: -):\n"
-                        "اگر روی MikroTik کامنت باشد، همان خوانده می‌شود و در ربات ذخیره می‌گردد؛ "
-                        "اگر نباشد، این متن روی MikroTik هم اضافه می‌شود.",
+                        "متن جدید در ربات ذخیره و روی MikroTik هم نوشته می‌شود.",
                         reply_markup=back_only(f"adm:acc:{acc_id}"))
     elif route.startswith("accsusp:"):
         acc_id = int(route.split(":")[1])
@@ -5792,9 +5759,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             # تشخیص علت خالی بودن (نسخه 1.3.171): اگر خواندن سرورها خطا داشته
             # باشد همین‌جا دیده می‌شود تا «یافت نشد» با قطع بودن سرور اشتباه نشود.
             _diag170 = ("🔍 بررسی شد و نتیجه‌ای نبود: در کاربران/اکانت‌های دیتابیس "
-                        "(نام کاربری/کامنت ذخیره‌شده و اکانت بدون مالک) و در کاربران "
-                        "زنده سرورهای MikroTik (نام کاربری/کامنت روی سرور) این عبارت "
-                        "پیدا نشد.")
+                        "(نام کاربری/کامنت ذخیره‌شده از آخرین سینک روزانه ساعت ۲۴ و "
+                        "اکانت‌های بدون مالک) این عبارت پیدا نشد. کاربری که تازه روی "
+                        "MikroTik ساخته شده باشد پس از سینک روزانه در این بخش دیده می‌شود.")
             _lerr170 = _all170.get("live_errors") or []
             if _lerr170:
                 _diag170 += ("\n⚠️ خطای خواندن بعضی سرورها: "

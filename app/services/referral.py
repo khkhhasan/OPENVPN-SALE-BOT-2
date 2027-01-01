@@ -15,7 +15,7 @@ from typing import Optional
 from sqlalchemy import String, func, or_, select
 
 from app.database import SessionLocal
-from app.models import AuditLog, SystemSetting, User, UserAccount
+from app.models import AuditLog, MikroTikServer, SystemSetting, User, UserAccount
 
 REWARD_KEY = "referral_reward_percent"
 DISCOUNT_KEY = "referral_discount_percent"
@@ -256,89 +256,64 @@ def user_set_referrer_to_mikrotik_user(user_id: int, server_id: int,
     return True, "معرف شما ثبت شد"
 
 
+
 def search_all_users_for_ref(query, exclude_user_id: Optional[int] = None,
                              limit: int = 10) -> dict:
-    """جستجو در همه کاربران یکجا (نسخه 1.3.164): ربات + کاربران زنده MikroTik همه سرورها.
+    """جستجو در همه کاربران یکجا (نسخه 1.3.179): فقط دیتابیس ربات، بدون خواندن زنده.
 
+    کاربران MikroTik در سینک روزانه ساعت ۲۴ به اکانت ربات تبدیل می‌شوند، پس
+    این جستجو دیگر برای هر عبارت به همه سرورها وصل نمی‌شود: کاربران تلگرام
+    از دیتابیس، و اکانت‌های بدون مالکِ ایمپورت‌شده هم از دیتابیس با تطابق
+    نرمال‌شده روی نام کاربری/کامنت ذخیره‌شده برمی‌گردند.
     برمی‌گرداند: {"bot_users": [...], "mikrotik_users": [{username, server_id,
-    server_name, account_id, comment}], "live_errors": [...]}. کاربر میکروتیکی که
-    صاحب ربات دارد در bot_users می‌آید؛ خطای هر سرور در live_errors ثبت می‌شود
-    تا در صورت خالی بودن نتایج، علت (مثلاً قطع بودن سرور) قابل تشخیص باشد
-    (نسخه 1.3.171).
+    server_name, account_id, comment}], "live_errors": []}. کلید live_errors
+    برای سازگاری با فراخواننده‌های قبلی نگه داشته شده و همیشه خالی است.
     """
     _bot = search_users_for_ref(query, exclude_user_id=exclude_user_id, limit=limit)
     _bot_ids = {int(c["id"]) for c in _bot}
     _mt: list[dict] = []
-    _live_errors: list[str] = []
     try:
-        from app.services.admin_service import _search_norm as _norm_live164
+        from app.services.admin_service import _search_norm as _norm179
     except Exception:  # noqa: BLE001
-        def _norm_live164(v):  # noqa: ANN001 — fallback سادهٔ بدون وابستگی
+        def _norm179(v):  # noqa: ANN001 — fallback سادهٔ بدون وابستگی
             return str(v or "").strip().lower()
-    _q_norm164 = _norm_live164(query)
-    _q_ns164 = _q_norm164.replace(" ", "")
-    if _q_norm164:
-        try:
-            from app.services.admin_service import list_servers
-            from app.mikrotik import user_manager as _um164
-            _servers = list_servers() or []
-        except Exception:  # noqa: BLE001
-            _servers = []
-        for _srv in _servers:
-            if len(_mt) >= limit:
-                break
-            _sid64 = _srv.get("id") if isinstance(_srv, dict) else getattr(_srv, "id", None)
-            if _sid64 is None:
-                continue
-            _srv_name = (str(_srv.get("name") or "") if isinstance(_srv, dict)
-                         else (getattr(_srv, "name", "") or ""))
-            try:
-                _raw_users, _ferrs = _um164.fetch_existing_users(int(_sid64))
-            except Exception as _e170:  # noqa: BLE001
-                _live_errors.append(f"{_srv_name or _sid64}: {_e170}")
-                continue
-            if _ferrs:
-                _live_errors.append(
-                    f"{_srv_name or _sid64}: {'؛'.join(str(x) for x in _ferrs)[:160]}")
-            for _it in _raw_users or []:
-                _uname = str(_it.get("username") or "")
-                _cmt170 = str(_it.get("comment") or "")
-                # تطابق نرمال‌شده با بخشی از نام کاربری یا کامنت زنده میکروتیک:
-                # فاصله/نیم‌فاصله و حروف فارسی/عربی مثل جستجوی دیتابیس (نسخه 1.3.172)
-                _un_n164 = _norm_live164(_uname)
-                _cm_n164 = _norm_live164(_cmt170)
-                if not ((_q_norm164 in _un_n164 or _q_norm164 in _cm_n164)
-                        or (_q_ns164 and (_q_ns164 in _un_n164.replace(" ", "")
-                                          or _q_ns164 in _cm_n164.replace(" ", "")))):
-                    continue
-                # اکانت ربات متناظر (اگر ایمپورت شده) و مالکش:
-                _acc_id, _owner_id = None, None
-                with SessionLocal() as _db64:
-                    _a64 = (_db64.query(UserAccount)
-                            .filter(UserAccount.server_id == int(_sid64),
-                                    func.lower(UserAccount.username) == _uname.lower())
-                            .order_by(UserAccount.id).first())
-                    if _a64:
-                        _acc_id = int(_a64.id)
-                        _owner_id = int(_a64.user_id) if _a64.user_id else None
-                if _owner_id:
-                    if _owner_id not in _bot_ids and _owner_id != exclude_user_id:
-                        with SessionLocal() as _db64:
-                            _ou = _db64.get(User, _owner_id)
-                            if _ou:
-                                _bot.append({"id": _ou.id,
-                                             "first_name": _ou.first_name or "",
-                                             "last_name": _ou.last_name or "",
-                                             "username": _ou.username or "",
-                                             "telegram_id": _ou.telegram_id})
-                                _bot_ids.add(_owner_id)
-                    continue
-                _mt.append({"username": _uname, "server_id": int(_sid64),
-                            "server_name": _srv_name, "account_id": _acc_id,
-                            "comment": _cmt170})
-                if len(_mt) >= limit:
+    _q_norm179 = _norm179(query)
+    _q_ns179 = _q_norm179.replace(" ", "")
+    if _q_norm179:
+        with SessionLocal() as db:
+            _rows179 = db.execute(
+                select(UserAccount, MikroTikServer.name)
+                .join(MikroTikServer, MikroTikServer.id == UserAccount.server_id)
+                .order_by(UserAccount.id)).all()
+            for _acc179, _srv_name179 in _rows179:
+                if len(_mt) >= int(limit or 10):
                     break
-    return {"bot_users": _bot, "mikrotik_users": _mt, "live_errors": _live_errors}
+                _uname179 = str(_acc179.username or "")
+                _cmt179 = str(getattr(_acc179, "comment", "") or "")
+                _un_n179 = _norm179(_uname179)
+                _cm_n179 = _norm179(_cmt179)
+                if not ((_q_norm179 in _un_n179 or _q_norm179 in _cm_n179)
+                        or (_q_ns179 and (_q_ns179 in _un_n179.replace(" ", "")
+                                          or _q_ns179 in _cm_n179.replace(" ", "")))):
+                    continue
+                if _acc179.user_id:
+                    _owner179 = int(_acc179.user_id)
+                    if _owner179 not in _bot_ids and _owner179 != exclude_user_id:
+                        _ou179 = db.get(User, _owner179)
+                        if _ou179:
+                            _bot.append({"id": _ou179.id,
+                                         "first_name": _ou179.first_name or "",
+                                         "last_name": _ou179.last_name or "",
+                                         "username": _ou179.username or "",
+                                         "telegram_id": _ou179.telegram_id})
+                            _bot_ids.add(_owner179)
+                    continue
+                _mt.append({"username": _uname179,
+                            "server_id": int(_acc179.server_id),
+                            "server_name": _srv_name179 or f"سرور #{_acc179.server_id}",
+                            "account_id": int(_acc179.id),
+                            "comment": _cmt179})
+    return {"bot_users": _bot, "mikrotik_users": _mt, "live_errors": []}
 
 
 def admin_set_referrer(user_id: int, ref_user_id, actor_tg=None) -> tuple[bool, str]:

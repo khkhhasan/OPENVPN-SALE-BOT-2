@@ -158,20 +158,17 @@ def _ensure_bound_profile(server_id: int, product: Product) -> str:
 
     پروفایل + لیمیتیشن هم‌نام (با حجم محصول) + لینک پروفایل‌لیمیت روی همان
     سرور ساخته می‌شوند تا ساخت/تمدید اکانت به‌خاطر نبودن پروفایل گیر نکند.
-    سرعت لیمیتیشن پروفایل موجود هم استاندارد محصول (7M/7M) می‌شود و اگر روی
-    MikroTik اصلاح نشده بود همان‌جا درست می‌گردد (نسخه 1.3.146؛ بهترین تلاش).
+    اگر پروفایل موجود باشد دست نمی‌خورد (نسخه 1.3.179): اصلاح سرعت/حجم
+    پروفایل‌های محصول در سینک روزانه ساعت ۲۴ انجام می‌شود تا مسیر فروش و
+    تأیید رسید با چاپ‌های اضافه روی MikroTik معطل نشود.
     نام پروفایل (دقیقاً نام متصل محصول) برمی‌گردد.
     """
     bound = _bound_profile(product)
     profiles = um.list_um_profiles(server_id)
     if profiles and bound in profiles:
-        try:
-            # سرعت استاندارد + حجم دقیق محصول روی لیمیتیشن‌های پروفایل موجود هم
-            # اصلاح می‌شود تا مقدار transfer-limit در MikroTik با محصول یکی باشد (1.3.147)
-            um.ensure_profile_rates(
-                server_id, bound, volume_bytes=int(product.volume_bytes or 0))
-        except Exception:  # noqa: BLE001 — اصلاح سرعت/حجم نباید فروش/تمدید را بخواباند
-            pass
+        # مسیر پروویژنینگ (خرید/تأیید رسید/تمدید) عمداً سبک است (نسخه 1.3.179):
+        # اصلاح سرعت/حجم پروفایل‌های محصول در سینک روزانه ساعت ۲۴ انجام می‌شود،
+        # نه در هر فروش؛ تا فعال‌سازی سرویس با چند چاپ اضافه از MikroTik معطل نشود.
         return bound
     return um.ensure_profile_exact(
         server_id, bound, int(product.volume_bytes or 0),
@@ -988,20 +985,8 @@ def _auto_import_unmatched(db, server_id: int, merged: dict, names: list,
     return created
 
 
-def list_mikrotik_users_for_admin(server_id: int) -> dict:
-    """فهرست زنده کاربران روی MikroTik (User Manager + PPP Secret) با وضعیتشان در ربات.
-
-    کاربران دو منبع با نام کاربری یکی ادغام می‌شوند (کاربر غیرفعال است اگر در همه
-    منابع غیرفعال باشد). برای هر کاربر مشخص می‌شود در دیتابیس ربات هم هست یا نه
-    (با مالک تلگرام یا بدون مالک/ایمپورت‌شده). کاربران زنده‌ای که هنوز اکانت ربات
-    ندارند همین‌جا خودکار به‌صورت اکانت بدون مالک ثبت می‌شوند (نسخه 1.3.122).
-    برمی‌گرداند: {"server_id", "server_name", "items", "total", "errors"}.
-    """
-    server_id = int(server_id)
-    if hasattr(um, "fetch_existing_users"):
-        raw, fetch_errors = um.fetch_existing_users(server_id)
-    else:  # سازگاری با Mockهای قدیمی
-        raw, fetch_errors = um.import_existing_users(server_id), []
+def _merge_mikrotik_users(raw) -> dict:
+    """ادغام ردیف‌های خام UM+PPP به‌ازای نام کاربری (منطق مشترک فهرست زنده و سینک روزانه)."""
     merged: dict[str, dict] = {}
     for item in raw or []:
         if not isinstance(item, dict):
@@ -1032,6 +1017,67 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
         _cmt151 = str(item.get("comment") or "").strip()
         if _cmt151 and (_src == "user-manager" or not m.get("comment")):
             m["comment"] = _cmt151
+    return merged
+
+
+def _list_bot_accounts_for_admin(server_id: int) -> dict:
+    """فهرست کاربران سرور از دیتابیس ربات (نسخه 1.3.179) — بدون هیچ خواندن زنده‌ای.
+
+    کاربران MikroTik در سینک روزانه ساعت ۲۴ به اکانت ربات تبدیل می‌شوند، پس
+    فهرست‌ها و جستجوها از دیتابیس خوانده می‌شوند و ربات برای نمایش اطلاعات
+    مجبور نیست هر بار به MikroTik وصل شود.
+    """
+    server_id = int(server_id)
+    with SessionLocal() as db:
+        server = db.get(MikroTikServer, server_id)
+        server_name = server.name if server else f"سرور #{server_id}"
+        items = []
+        for a in db.scalars(select(UserAccount).where(
+                UserAccount.server_id == server_id)).all():
+            owner_tg = None
+            if a.user_id:
+                _owner = db.get(User, a.user_id)
+                owner_tg = _owner.telegram_id if _owner else None
+            reserve_name = None
+            if a.reserve_product_id:
+                _rp = db.get(Product, a.reserve_product_id)
+                reserve_name = _rp.name if _rp else None
+            _exp_cat = ("valid" if a.status == "active"
+                        and (a.expires_at is None or _aware(a.expires_at) > _now())
+                        else "expired")
+            items.append({
+                "username": str(a.username), "disabled": a.status != "active",
+                "sources": ["user-manager"],
+                "shared_users": int(a.concurrent_limit or 1),
+                "in_bot": True, "bot_account_id": a.id,
+                "owner_user_id": a.user_id, "owner_telegram_id": owner_tg,
+                "bot_status": a.status,
+                "has_reserve": bool(a.reserve_product_id),
+                "reserve_product_name": reserve_name,
+                "expiry_category": _exp_cat, "um_states": [], "um_profiles": [],
+                "comment": str(getattr(a, "comment", "") or ""),
+            })
+    items.sort(key=lambda i: str(i["username"]).lower())
+    return {"server_id": server_id, "server_name": server_name, "items": items,
+            "total": len(items), "errors": [], "live": False}
+
+
+def list_mikrotik_users_for_admin(server_id: int, live: bool = False) -> dict:
+    """فهرست کاربران سرور؛ پیش‌فرض از دیتابیس ربات (نسخه 1.3.179).
+
+    با live=True همان خواندن زنده قبلی انجام می‌شود — فقط وقتی صریحاً لازم
+    باشد (دکمه دستی مدیر/بازخوانی فوری): کاربران UM و PPP ادغام، کامنت‌ها
+    همگام و کاربران بدون اکانت ربات خودکار ایمپورت می‌شوند (نسخه 1.3.122).
+    برمی‌گرداند: {"server_id", "server_name", "items", "total", "errors", "live"}.
+    """
+    server_id = int(server_id)
+    if not live:
+        return _list_bot_accounts_for_admin(server_id)
+    if hasattr(um, "fetch_existing_users"):
+        raw, fetch_errors = um.fetch_existing_users(server_id)
+    else:  # سازگاری با Mockهای قدیمی
+        raw, fetch_errors = um.import_existing_users(server_id), []
+    merged = _merge_mikrotik_users(raw)
     with SessionLocal() as db:
         server = db.get(MikroTikServer, server_id)
         server_name = server.name if server else f"سرور #{server_id}"
@@ -1101,7 +1147,7 @@ def list_mikrotik_users_for_admin(server_id: int) -> dict:
         })
     return {"server_id": server_id, "server_name": server_name,
             "items": items, "total": len(items),
-            "errors": list(fetch_errors or [])}
+            "errors": list(fetch_errors or []), "live": True}
 
 
 def delete_mikrotik_user_for_admin(server_id: int, username: str,
@@ -1478,11 +1524,11 @@ def refresh_account_comment(account_id: int) -> dict:
 
 
 def set_account_comment_for_admin(account_id: int, comment: str) -> dict:
-    """ثبت کامنت مدیر روی اکانت (نسخه 1.3.151).
+    """ثبت کامنت مدیر روی اکانت (نسخه 1.3.151؛ دیتابیس‌محور از نسخه 1.3.179).
 
-    اول کامنت فعلی از MikroTik خوانده می‌شود: اگر آنجا کامنتی باشد، همان
-    خوانده و در ربات ذخیره می‌گردد (اولویت با MikroTik). اگر MikroTik خالی
-    باشد، متن مدیر هم در ربات ذخیره و هم روی MikroTik اضافه می‌شود.
+    کامنت در ربات ذخیره و (اگر متن خالی نباشد) همان لحظه روی MikroTik هم
+    نوشته می‌شود؛ خواندن لحظه‌ای کامنت از سرور حذف شده چون کامنت‌ها در سینک
+    روزانه ساعت ۲۴ با سرور همگام می‌شوند و نمایش‌ها از دیتابیس‌اند.
     «-» یعنی پاک‌کردن کامنت ربات. برمی‌گرداند: {"comment", "source",
     "pushed", "reachable"}.
     """
@@ -1495,46 +1541,29 @@ def set_account_comment_for_admin(account_id: int, comment: str) -> dict:
         if not acc:
             raise ValueError("اکانت یافت نشد")
         _sid, _uname = int(acc.server_id), str(acc.username)
-    _mt = None
-    _reachable = False
-    try:
-        _mt = um.get_user_comment(_sid, _uname)
-        _reachable = _mt is not None
-    except Exception:  # noqa: BLE001 — خواندن ناموفق؛ فقط در ربات ذخیره می‌شود
-        _mt = None
-        _reachable = False
-    if _reachable and _mt:
-        with SessionLocal() as db:
-            _a = db.get(UserAccount, int(account_id))
-            if _a and str(getattr(_a, "comment", "") or "") != _mt:
-                _a.comment = _mt
-                db.commit()
-        return {"account_id": int(account_id), "comment": _mt, "source": "mikrotik",
-                "pushed": False, "reachable": True}
-    with SessionLocal() as db:
-        _a = db.get(UserAccount, int(account_id))
-        if _a:
-            _a.comment = _text
-            db.commit()
+        acc.comment = _text
+        db.commit()
     _pushed = False
-    if _reachable and _text:
+    _reachable = False
+    if _text:
         try:
             _pushed = bool(um.set_user_comment(_sid, _uname, _text))
-        except Exception:  # noqa: BLE001 — در سینک دوره‌ای دوباره تلاش می‌شود
+            _reachable = _pushed
+        except Exception:  # noqa: BLE001 — در سینک روزانه دوباره تلاش می‌شود
             _pushed = False
     return {"account_id": int(account_id), "comment": _text, "source": "bot",
             "pushed": _pushed, "reachable": _reachable}
 
 
 def set_server_user_comment_for_admin(server_id: int, username: str, comment: str) -> dict:
-    """ثبت کامنت مستقیم روی کاربر MikroTik از فهرست کاربران (نسخه 1.3.153).
+    """ثبت کامنت مستقیم روی کاربر MikroTik از فهرست کاربران (نسخه 1.3.153؛ دیتابیس‌محور از 1.3.179).
 
-    برخلاف set_account_comment_for_admin، اکانت ربات لازم نیست؛ اگر برای این
-    کاربر اکانت ربات بود، کامنت در ربات هم ذخیره می‌شود. قاعدهٔ اولویت مثل
-    مسیر اکانت است: کامنت موجود روی MikroTik خوانده و نگه داشته می‌شود؛ اگر
-    MikroTik خالی بود متن مدیر روی آن اضافه می‌گردد. «-» کامنت MikroTik (و
-    ربات) را پاک می‌کند. برمی‌گرداند: {"server_id", "username", "account_id"
-    (یا None), "comment", "source", "pushed", "reachable"}.
+    اکانت ربات لازم نیست؛ اگر برای این کاربر اکانت ربات بود، کامنت در ربات هم
+    ذخیره می‌شود و در هر حال همان لحظه روی MikroTik نوشته می‌شود (حتی پاک‌کردن
+    با «-»). خواندن لحظه‌ای کامنت از سرور حذف شده؛ همگام‌سازی کامنت‌های موجود
+    در سینک روزانه ساعت ۲۴ انجام می‌شود.
+    برمی‌گرداند: {"server_id", "username", "account_id" (یا None), "comment",
+    "source", "pushed", "reachable"}.
     """
     _raw = str(comment or "").strip()
     _clear = _raw == "-"
@@ -1549,35 +1578,15 @@ def set_server_user_comment_for_admin(server_id: int, username: str, comment: st
                 .first())
         if _acc:
             _acc_id = int(_acc.id)
-    _mt = None
+            _acc.comment = _text
+            db.commit()
+    _pushed = False
     _reachable = False
     try:
-        _mt = um.get_user_comment(_sid, _uname)
-        _reachable = _mt is not None
-    except Exception:  # noqa: BLE001 — خواندن ناموفق؛ فقط در ربات (اگر اکانت هست) ذخیره می‌شود
-        _mt = None
-        _reachable = False
-    if _reachable and _mt and not _clear:
-        if _acc_id is not None:
-            with SessionLocal() as db:
-                _a = db.get(UserAccount, _acc_id)
-                if _a and str(getattr(_a, "comment", "") or "") != _mt:
-                    _a.comment = _mt
-                    db.commit()
-        return {"server_id": _sid, "username": _uname, "account_id": _acc_id,
-                "comment": _mt, "source": "mikrotik", "pushed": False, "reachable": True}
-    if _acc_id is not None:
-        with SessionLocal() as db:
-            _a = db.get(UserAccount, _acc_id)
-            if _a:
-                _a.comment = _text
-                db.commit()
-    _pushed = False
-    if _reachable and (_text or _clear):
-        try:
-            _pushed = bool(um.set_user_comment(_sid, _uname, _text))
-        except Exception:  # noqa: BLE001 — در سینک دوره‌ای دوباره تلاش می‌شود
-            _pushed = False
+        _pushed = bool(um.set_user_comment(_sid, _uname, _text))
+        _reachable = _pushed
+    except Exception:  # noqa: BLE001 — در سینک روزانه دوباره تلاش می‌شود
+        _pushed = False
     return {"server_id": _sid, "username": _uname, "account_id": _acc_id,
             "comment": _text, "source": "bot", "pushed": _pushed,
             "reachable": _reachable}
