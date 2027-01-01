@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.173")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.174")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.173" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.174" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.173" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.174" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9873,4 +9873,40 @@ with SessionLocal() as _db173d2:
                .filter_by(user_id=_u173d_id, ref_type="commission", ref_id=_o173d.id).count())
 check("فراخوانی دوباره mark_paid روی سفارش paid، تسویه جاافتاده را کامل می‌کند",
       _comm173d is not None and _comm173d.status == "paid" and _tx173d == 1)
+
+
+print("== بازخورد فوری و سقف زمانی فعال‌سازی هنگام تأیید رسید خرید جدید (نسخه 1.3.174) ==")
+import time as _time174
+with SessionLocal() as _db174:
+    _db174.add(User(telegram_id=8883741, first_name="SlowProv174", status="active"))
+    _db174.commit()
+    _u174_id = _db174.query(User).filter_by(telegram_id=8883741).first().id
+_o174 = orders.create_order(_u174_id, product_id, "card", idempotency_key="v174-slowprov")
+with SessionLocal() as _db174b:
+    _db174b.add(_PR(order_id=_o174.id, user_id=_u174_id, photo_file_id="PH174", status="pending"))
+    _db174b.commit()
+    _rc174_id = _db174b.query(_PR).filter_by(order_id=_o174.id).first().id
+def _slow_prov174(_oid):
+    _time174.sleep(1.0)
+    return {"username": "vpn174slow", "password": "Pw174", "server_id": server_id,
+            "server_name": "DE-1", "host": "127.0.0.1", "ovpn_port": 1194, "ovpn_proto": "tcp",
+            "expires_at": _dt.now(_tz.utc), "volume_limit_bytes": 0, "concurrent_limit": 3}
+_orig_prov174 = _adm_h.provision_order
+_orig_timeout174 = _adm_h._RECEIPT_PROVISION_TIMEOUT_SEC
+_adm_h.provision_order = _slow_prov174  # type: ignore
+_adm_h._RECEIPT_PROVISION_TIMEOUT_SEC = 0.2
+try:
+    _upd174, _q174 = _fake_cb(f"receipt:{_rc174_id}:a", tg=111)
+    _ctx174 = _NS(user_data={}, bot=_AMock())
+    _asyncio.run(_adm_h._review_receipt(_upd174, _ctx174, _rc174_id, "a", 111))
+finally:
+    _adm_h.provision_order = _orig_prov174  # type: ignore
+    _adm_h._RECEIPT_PROVISION_TIMEOUT_SEC = _orig_timeout174
+_edits174 = [str(_c.args[0]) for _c in _q174.edit_message_text.call_args_list]
+with SessionLocal() as _db174c:
+    _st174 = _db174c.get(_PR, _rc174_id).status
+check("کلیک تأیید خرید جدید بلافاصله پیام «در حال بررسی» نشان می‌دهد و بعد از سقف زمانی علت را می‌گوید",
+      bool(_edits174) and "در حال بررسی رسید" in _edits174[0]
+      and any("طول کشید" in _t for _t in _edits174)
+      and _st174 == "pending")
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

@@ -749,11 +749,21 @@ async def _review_identity(update: Update, context: ContextTypes.DEFAULT_TYPE,
                     reply_markup=back_only("admin"))
 
 
+_RECEIPT_PROVISION_TIMEOUT_SEC = 120
+
+
 async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
                           receipt_id: int, act: str, tg_id: int):
     q = update.callback_query
     if await _deny(update, tg_id, "receipts"):
         return
+    # بازخورد فوری روی همان پیام تا کلیک تأیید «هیچ‌کاری‌نکردن» به نظر نرسد؛
+    # فعال‌سازی MikroTik برای خرید جدید چند ثانیه تا چند ده ثانیه طول می‌کشد (نسخه 1.3.174)
+    try:
+        await safe_edit(q, f"⏳ در حال بررسی رسید #{receipt_id} و فعال‌سازی سرویس روی MikroTik؛ لطفاً صبر کنید...",
+                        reply_markup=back_only("admin"))
+    except Exception:  # noqa: BLE001 — پیام پیشرفت نباید بررسی رسید را متوقف کند
+        pass
     try:
         admin_service.backfill_support_admins()
     except Exception:  # noqa: BLE001 — به‌روزرسانی پشتیبان نباید تأیید رسید را متوقف کند
@@ -850,7 +860,14 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     # سفارش محصول: ابتدا پروویژنینگ (بدون پرداخت پورسانت/شارژ در صورت خطای سرور)
     try:
-        result = await asyncio.to_thread(provision_order, order_id)
+        result = await asyncio.wait_for(
+            asyncio.to_thread(provision_order, order_id),
+            timeout=_RECEIPT_PROVISION_TIMEOUT_SEC)
+    except TimeoutError:
+        await _show_pending_receipts(
+            update, tg_id,
+            notice=f"⏳ فعال‌سازی رسید #{receipt_id} روی MikroTik طول کشید و کامل نشد؛ رسید همچنان در انتظار است. اتصال سرور را بررسی کنید و دوباره تأیید بزنید.")
+        return
     except Exception as e:  # noqa: BLE001 — MikroTikClientError و هر خطای دیگر پروویژنینگ (نسخه 1.3.173)
         await _show_pending_receipts(
             update, tg_id,

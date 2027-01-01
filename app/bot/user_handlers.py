@@ -1068,6 +1068,9 @@ async def _show_seller_receipts(update: Update, tg_id: int, notice: str | None =
                     reply_markup=menu(rows, "seller"))
 
 
+_RECEIPT_PROVISION_TIMEOUT_SEC = 120
+
+
 async def _review_seller_receipt(update: Update, context, receipt_id: int,
                                  act: str, tg_id: int):
     """تأیید/رد رسید مشتری نماینده از پنل نماینده (نسخه 1.3.103)."""
@@ -1076,6 +1079,12 @@ async def _review_seller_receipt(update: Update, context, receipt_id: int,
     if not seller:
         await safe_edit(q, "⛔ شما نماینده فروش نیستید.", reply_markup=back_only("main"))
         return
+    # بازخورد فوری روی همان پیام هنگام فعال‌سازی MikroTik (نسخه 1.3.174)
+    try:
+        await safe_edit(q, f"⏳ در حال بررسی رسید #{receipt_id} و فعال‌سازی سرویس مشتری روی MikroTik؛ لطفاً صبر کنید...",
+                        reply_markup=back_only("seller"))
+    except Exception:  # noqa: BLE001 — پیام پیشرفت نباید بررسی رسید را متوقف کند
+        pass
     with SessionLocal() as db:
         pr = db.get(PaymentReceipt, receipt_id)
         if not pr or pr.status != "pending":
@@ -1155,7 +1164,14 @@ async def _review_seller_receipt(update: Update, context, receipt_id: int,
         return
 
     try:
-        result = await asyncio.to_thread(provision_order, order_id)
+        result = await asyncio.wait_for(
+            asyncio.to_thread(provision_order, order_id),
+            timeout=_RECEIPT_PROVISION_TIMEOUT_SEC)
+    except TimeoutError:
+        await _show_seller_receipts(
+            update, tg_id,
+            notice=f"⏳ فعال‌سازی رسید #{receipt_id} روی MikroTik طول کشید و کامل نشد؛ رسید همچنان در انتظار است. اتصال سرور را بررسی کنید و دوباره تأیید بزنید.")
+        return
     except Exception as e:  # noqa: BLE001 — MikroTikClientError و هر خطای دیگر پروویژنینگ (نسخه 1.3.173)
         await _show_seller_receipts(
             update, tg_id,
