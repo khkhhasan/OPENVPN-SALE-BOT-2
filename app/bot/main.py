@@ -32,8 +32,9 @@ from app.bot.common import build_ovpn_config, get_or_create_user  # re-export (�
 from app.bot.i18n import PAYMENT_RECEIPT_SENT
 from app.services import admin_service
 from app.services import referral as referral_svc
-from app.scheduler.jobs import (schedule_daily_backup, send_expiry_reminders,
-                                  start_scheduler, volume_reserve_job)
+from app.scheduler.jobs import (BACKGROUND_JOBS_ENABLED, schedule_daily_backup,
+                                  send_expiry_reminders, start_scheduler,
+                                  volume_reserve_job)
 
 __all__ = ["build_application", "build_ovpn_config", "get_or_create_user", "main"]
 
@@ -487,13 +488,17 @@ def build_application() -> Application:
         filters.Document.ALL | filters.VIDEO | filters.ANIMATION | filters.VIDEO_NOTE, media_router))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
     app.add_error_handler(_error_handler)
-    if app.job_queue:
+    if app.job_queue and BACKGROUND_JOBS_ENABLED:
         app.job_queue.run_repeating(_reminder_callback, interval=6 * 3600, first=60,
                                     name="expiry_reminders")
         app.job_queue.run_repeating(_volume_reserve_callback, interval=300, first=90,
                                     name="volume_reserve")
         # بکاپ روزانه: ساعت از تنظیمات پنل (به وقت ایران)؛ ارسال فایل فقط به کانال مقصد
         schedule_daily_backup(app.job_queue)
+    # دیباگ ۱.۳.۱۸۱: با BACKGROUND_JOBS_ENABLED=False هیچ جاب پس‌زمینه‌ای (یادآوری
+    # انقضا، رزرو حجمی، بکاپ روزانه و جاب‌های APScheduler) ثبت نمی‌شود و تنها
+    # عملیات فعال ربات، رسیدگی تعاملی به پیام‌ها — به‌ویژه تأیید رسید و ساخت
+    # کاربر روی MikroTik — است.
     return app
 
 

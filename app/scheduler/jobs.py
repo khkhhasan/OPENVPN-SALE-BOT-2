@@ -631,6 +631,11 @@ def daily_mikrotik_sync_job():
         logger.exception("اصلاح روزانه پروفایل محصولات ناموفق بود")
 
 
+# دیباگ ۱.۳.۱۸۱: همه جاب‌های پس‌زمینه (سینک روزانه، انقضا، تمدید خودکار، بکاپ،
+# یادآوری و رزرو حجمی) خاموش‌اند تا تأیید رسید و ساخت کاربر تنها عملیات
+# فعال ربات باشد و علت گیرکردن فعال‌سازی روی سرور شلوغ جدا شود.
+BACKGROUND_JOBS_ENABLED = False
+
 def start_scheduler(schedule_backup: bool = True):
     """زمان‌بند پس‌زمینه (بدون وابستگی به ایونت‌لوپ ربات).
 
@@ -643,17 +648,18 @@ def start_scheduler(schedule_backup: bool = True):
     except Exception:  # noqa: BLE001
         pass
     sched = BackgroundScheduler()
-    sched.add_job(check_expiry_job, IntervalTrigger(minutes=10), id="expiry")
-    # سینک روزانه MikroTik ساعت ۰۰:۰۰ به وقت ایران (نسخه 1.3.179) — تنها خواندن
-    # زمان‌بندی‌شده از سرورها. هنگام استارت ربات هیچ خواندن سنگینی اجرا نمی‌شود
-    # تا راه‌اندازی و تأیید رسیدها پشت سینک‌های پس‌زمینه گیر نکنند.
-    sched.add_job(daily_mikrotik_sync_job,
-                  CronTrigger(hour=0, minute=0, timezone=_BACKUP_TZ),
-                  id="daily_mikrotik_sync")
-    sched.add_job(auto_renew_job, IntervalTrigger(hours=1), id="autorenew")
-    if schedule_backup:
-        _bh, _bm = (int(x) for x in get_backup_time().split(":"))
-        sched.add_job(backup_job, CronTrigger(hour=_bh, minute=_bm,
-                                              timezone=_BACKUP_TZ), id="backup")
+    if BACKGROUND_JOBS_ENABLED:
+        sched.add_job(check_expiry_job, IntervalTrigger(minutes=10), id="expiry")
+        # سینک روزانه MikroTik ساعت ۰۰:۰۰ به وقت ایران (نسخه 1.3.179) — تنها خواندن
+        # زمان‌بندی‌شده از سرورها. هنگام استارت ربات هیچ خواندن سنگینی اجرا نمی‌شود
+        # تا راه‌اندازی و تأیید رسیدها پشت سینک‌های پس‌زمینه گیر نکنند.
+        sched.add_job(daily_mikrotik_sync_job,
+                      CronTrigger(hour=0, minute=0, timezone=_BACKUP_TZ),
+                      id="daily_mikrotik_sync")
+        sched.add_job(auto_renew_job, IntervalTrigger(hours=1), id="autorenew")
+        if schedule_backup:
+            _bh, _bm = (int(x) for x in get_backup_time().split(":"))
+            sched.add_job(backup_job, CronTrigger(hour=_bh, minute=_bm,
+                                                  timezone=_BACKUP_TZ), id="backup")
     sched.start()
     return sched

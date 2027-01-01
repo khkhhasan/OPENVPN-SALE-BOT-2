@@ -757,13 +757,8 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
     q = update.callback_query
     if await _deny(update, tg_id, "receipts"):
         return
-    # بازخورد فوری روی همان پیام تا کلیک تأیید «هیچ‌کاری‌نکردن» به نظر نرسد؛
-    # فعال‌سازی MikroTik برای خرید جدید چند ثانیه تا چند ده ثانیه طول می‌کشد (نسخه 1.3.174)
-    try:
-        await safe_edit(q, f"⏳ در حال بررسی رسید #{receipt_id} و فعال‌سازی سرویس روی MikroTik؛ لطفاً صبر کنید...",
-                        reply_markup=back_only("admin"))
-    except Exception:  # noqa: BLE001 — پیام پیشرفت نباید بررسی رسید را متوقف کند
-        pass
+    # نسخه 1.3.181: بدون مرحله «در حال بررسی» میانی؛ کلیک تأیید مدیر مستقیم
+    # وارد پروویژنینگ و ساخت سرویس روی MikroTik می‌شود.
     try:
         admin_service.backfill_support_admins()
     except Exception:  # noqa: BLE001 — به‌روزرسانی پشتیبان نباید تأیید رسید را متوقف کند

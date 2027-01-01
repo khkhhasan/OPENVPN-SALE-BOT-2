@@ -1079,12 +1079,8 @@ async def _review_seller_receipt(update: Update, context, receipt_id: int,
     if not seller:
         await safe_edit(q, "⛔ شما نماینده فروش نیستید.", reply_markup=back_only("main"))
         return
-    # بازخورد فوری روی همان پیام هنگام فعال‌سازی MikroTik (نسخه 1.3.174)
-    try:
-        await safe_edit(q, f"⏳ در حال بررسی رسید #{receipt_id} و فعال‌سازی سرویس مشتری روی MikroTik؛ لطفاً صبر کنید...",
-                        reply_markup=back_only("seller"))
-    except Exception:  # noqa: BLE001 — پیام پیشرفت نباید بررسی رسید را متوقف کند
-        pass
+    # نسخه 1.3.181: بدون مرحله «در حال بررسی» میانی؛ تأیید نماینده مستقیم
+    # وارد پروویژنینگ و ساخت سرویس مشتری روی MikroTik می‌شود.
     with SessionLocal() as db:
         pr = db.get(PaymentReceipt, receipt_id)
         if not pr or pr.status != "pending":

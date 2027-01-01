@@ -293,7 +293,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.180")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.181")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -424,7 +424,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.180" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.181" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -517,7 +517,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.180" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.181" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9909,7 +9909,7 @@ check("فراخوانی دوباره mark_paid روی سفارش paid، تسوی
       _comm173d is not None and _comm173d.status == "paid" and _tx173d == 1)
 
 
-print("== بازخورد فوری و سقف زمانی فعال‌سازی هنگام تأیید رسید خرید جدید (نسخه 1.3.174) ==")
+print("== سقف زمانی فعال‌سازی هنگام تأیید رسید خرید جدید؛ از 1.3.181 بدون پیام بررسی میانی ==")
 import time as _time174
 with SessionLocal() as _db174:
     _db174.add(User(telegram_id=8883741, first_name="SlowProv174", status="active"))
@@ -9939,8 +9939,8 @@ finally:
 _edits174 = [str(_c.args[0]) for _c in _q174.edit_message_text.call_args_list]
 with SessionLocal() as _db174c:
     _st174 = _db174c.get(_PR, _rc174_id).status
-check("کلیک تأیید خرید جدید بلافاصله پیام «در حال بررسی» نشان می‌دهد و بعد از سقف زمانی علت را می‌گوید",
-      bool(_edits174) and "در حال بررسی رسید" in _edits174[0]
+check("کلیک تأیید خرید جدید بدون پیام «در حال بررسی» مستقیم وارد فعال‌سازی می‌شود و بعد از سقف زمانی علت را می‌گوید (نسخه 1.3.181)",
+      bool(_edits174) and all("در حال بررسی رسید" not in _t for _t in _edits174)
       and any("طول کشید" in _t for _t in _edits174)
       and _st174 == "pending")
 
@@ -10110,13 +10110,15 @@ _sched179 = _jobs.start_scheduler(schedule_backup=False)
 try:
     _job179 = _sched179.get_job("daily_mikrotik_sync")
     _trig179txt = str(_job179.trigger) if _job179 else ""
-    check("سینک MikroTik ساعت ۰۰:۰۰ روزانه ثبت شده و جاب‌های ۱۵دقیقه‌ای/۱۲ساعته و اجرای استارت حذف شده‌اند",
-          _job179 is not None
+    check("دیباگ 1.3.181: همه جاب‌های پس‌زمینه خاموش‌اند؛ هیچ جاب زمان‌بندی‌شده‌ای (سینک روزانه ساعت ۰۰:۰۰/انقضا/تمدید خودکار/بکاپ) ثبت نشده است",
+          _jobs.BACKGROUND_JOBS_ENABLED is False
+          and _job179 is None
+          and _sched179.get_job("expiry") is None
+          and _sched179.get_job("autorenew") is None
+          and _sched179.get_job("backup") is None
           and _sched179.get_job("sync") is None
           and _sched179.get_job("repair_concurrent") is None
-          and _sched179.get_job("repair_profile_rates") is None
-          and "hour" in _trig179txt and "'0'" in _trig179txt
-          and str(getattr(_job179.trigger, "timezone", "")) == "Asia/Tehran")
+          and _sched179.get_job("repair_profile_rates") is None)
 finally:
     _sched179.shutdown(wait=False)
 with SessionLocal() as _db179:
@@ -10303,5 +10305,19 @@ try:
           "timeout" in _err180b and "ساخت کاربر" in _err180b and len(_adds180b) == 1)
 finally:
     um.get_api = _orig_get_api180
+
+
+print("== دیباگ 1.3.181: همه جاب‌های پس‌زمینه خاموش، فقط تأیید رسید و ساخت کاربر ==")
+_sched181 = _jobs.start_scheduler(schedule_backup=True)
+try:
+    _jobs181_ok = (_jobs.BACKGROUND_JOBS_ENABLED is False
+                   and _sched181.get_job("daily_mikrotik_sync") is None
+                   and _sched181.get_job("expiry") is None
+                   and _sched181.get_job("autorenew") is None
+                   and _sched181.get_job("backup") is None)
+finally:
+    _sched181.shutdown(wait=False)
+check("حالت دیباگ: با schedule_backup=True هم هیچ جاب پس‌زمینه‌ای ثبت نمی‌شود (فقط تأیید رسید و ساخت کاربر فعال است)",
+      _jobs181_ok)
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
