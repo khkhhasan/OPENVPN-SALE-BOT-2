@@ -24,13 +24,11 @@ from app.services.provisioning import (
     delete_mikrotik_user_for_admin, generate_claim_code, import_server_users,
     set_mikrotik_user_disabled_for_admin, renew_mikrotik_user_for_admin,
     list_mikrotik_users_for_admin,
-    list_pending_identity_requests, provision_order,
+    list_pending_identity_requests, provision_order, refresh_account_expiry_from_server,
     resume_account,
     review_identity_request, set_account_concurrent,
     fetch_account_password_for_admin, suspend_account, attach_reserve_for_admin,
     create_account_for_admin, create_ppp_secret_for_admin,
-    set_account_comment_for_admin,
-    set_server_user_comment_for_admin,
 )
 from app.mikrotik import client as mt_client
 from app.mikrotik import user_manager as um
@@ -129,12 +127,8 @@ _SETTINGS_SEARCH_INDEX = [
     ("🎁 سیستم معرفی دوستان", "معرفی referral زیرمجموعه", "adm:settoggle:referral_enabled", "settings"),
     ("💰 پاداش معرف (٪)", "پاداش معرف معرفی درصد کمیسیون referral_reward_percent",
      "adm:setcard:referral_reward_percent", "settings"),
-    ("🏷 بازگشت کیف پول خریدار با معرف (٪)", "بازگشت خریدار با معرف معرفی کیف پول بعد از خرید درصد referral_discount_percent",
+    ("🏷 تخفیف خریدار با معرف (٪)", "تخفیف خریدار معرف معرفی درصد referral_discount_percent",
      "adm:setcard:referral_discount_percent", "settings"),
-    ("🎁 بازگشت تمدید بدون معرف (٪)", "بازگشت کیف پول کش بک تمدید بدون معرف درصد renewal_cashback_percent",
-     "adm:setcard:renewal_cashback_percent", "settings"),
-    ("🎁 هدیه تمدید دعوت (عدد)", "هدیه دعوت جایزه رایگان رزرو مجموع تمدید referral_renewal_gift_every",
-     "adm:setcard:referral_renewal_gift_every", "settings"),
     ("💳 شماره کارت", "شماره کارت کارت به کارت card_number", "adm:setcard:card_number", "settings"),
     ("👤 صاحب حساب", "صاحب حساب کارت card_holder", "adm:setcard:card_holder", "settings"),
     ("💳 کارت پرداخت من", "کارت من کارت پرداخت اختصاصی مدیر میانی شماره کارت من واریز احراز mycard",
@@ -211,20 +205,6 @@ def _support_scope_id(tg_id: int):
     return a.id if a else -1
 
 
-def _pv_tg(context, tg_id: int) -> int:
-    """هویت مؤثر در «نمای مدیر میانی» (نسخه 1.3.166): اگر مدیر اصلی در حالت
-    نما باشد شناسه مدیر میانیِ تحت نما برمی‌گردد؛ وگرنه همان tg_id واقعی.
-    فقط برای kind=mid اعمال می‌شود تا فلوهای ورود به نما (جستجوی کاربر و…)
-    با هویت واقعی مدیر اصلی کار کنند."""
-    try:
-        _pv = ((context.user_data or {}).get("pv") or {}) if context is not None else {}
-    except Exception:  # noqa: BLE001
-        _pv = {}
-    if _pv.get("kind") == "mid" and _pv.get("tg"):
-        return int(_pv["tg"])
-    return tg_id
-
-
 def _can_manage_user(tg_id: int, user_id: int) -> bool:
     return admin_service.can_admin_see_user(user_id, _support_scope_id(tg_id))
 
@@ -251,10 +231,6 @@ def _admin_home_content(tg_id: int):
     if has_perm(tg_id, "users"):
         items.append(("📦 بسته‌های رزرو", "adm_reserves"))
     items.append(("💳 کارت پرداخت من", "adm:mycard"))
-    # «نمای دمو» (نسخه 1.3.166؛ یکجا از 1.3.167): فقط مدیر اصلی می‌بیند و وارد
-    # می‌شود؛ هر چهار نما داخل همین یک صفحه‌اند تا پنل اصلی شلوغ نشود.
-    if _is_super_admin(tg_id):
-        items.append(("👁 نمای دمو", "adm:pvdemo"))
     if has_perm(tg_id, "users"):
         try:
             _scope_home = _support_scope_id(tg_id)
@@ -272,18 +248,10 @@ def _admin_home_content(tg_id: int):
     return text, list_keyboard(items, "usermain", cols=2)
 
 
-async def _show_admin_home(update: Update, tg_id: int, context=None):
+async def _show_admin_home(update: Update, tg_id: int):
     if await _deny(update, tg_id):
         return
     text, kb = _admin_home_content(tg_id)
-    _pv = ((context.user_data or {}).get("pv") or {}) if context is not None else {}
-    if _pv.get("kind") == "mid":
-        # «نمای مدیر میانی» (نسخه 1.3.166): بنر حالت نما + دکمه خروج روی خانه پنل
-        text = (_pv.get("banner") or "👁 حالت نما فعال است.") + "\n\n" + text
-        _rows = [list(r) for r in kb.inline_keyboard]
-        _rows.append([InlineKeyboardButton(
-            "⏹ خروج از حالت نما و بازگشت به پنل مدیریت", callback_data="pv:exit")])
-        kb = InlineKeyboardMarkup(_rows)
     await safe_edit(update.callback_query, text, reply_markup=kb)
 
 
@@ -295,233 +263,6 @@ async def show_admin_home_message(bot, tg_id: int):
     msg = await bot.send_message(chat_id=tg_id, text=text, reply_markup=kb)
     common.track_sent_message(tg_id, msg)
     return msg
-
-
-# ---------------------------------------------------------------------------
-# حالت نما / Preview (نسخه 1.3.166): مدیر اصلی به‌جای کاربر یا مدیر میانی
-# وارد محیط واقعی او می‌شود (تعاملی؛ اقدامات واقعی‌اند). ورود/خروج فقط برای
-# مدیر اصلی (Super Admin) است و در روتر main.py با هویت مؤثر اجرا می‌گردد.
-# ---------------------------------------------------------------------------
-def _pv_enter(context, kind: str, target_tg: int, label: str,
-              generic: bool = False, real_tg=None) -> None:
-    context.user_data["pv"] = {
-        "kind": kind, "tg": int(target_tg), "label": label,
-        "generic": bool(generic),
-        "real_tg": int(real_tg) if real_tg else None,
-        "banner": (f"👁 حالت نما فعال است: {label}\n"
-                   "همه اقدامات در این نما واقعی‌اند؛ برای بازگشت به پنل مدیریت "
-                   "«⏹ خروج از حالت نما» را بزنید."),
-    }
-    clear_state(context)
-    for _k in ("buy_pid", "buy_sid", "mode", "renew_acc_id", "reserve_acc_id",
-               "coupon_code", "use_wallet_balance"):
-        context.user_data.pop(_k, None)
-
-
-async def _show_pv_demo_menu(update: Update, tg_id: int):
-    """صفحه «نمای دمو» (نسخه 1.3.167): هر چهار نما داخل یک صفحه، تا خانه پنل
-    مدیریت شلوغ نشود. ورود به هر نما فقط برای مدیر اصلی است."""
-    if not _is_super_admin(tg_id):
-        await safe_edit(update.callback_query,
-                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
-                        reply_markup=back_only("admin"))
-        return
-    _rows = [
-        [("👤 نمای کاربر (خودم)", "adm:pvselfuser")],
-        [("👤 نمای یک کاربر مشخص…", "adm:pvusers")],
-        [("🧑‍💼 نمای مدیر میانی (خودکار)", "adm:pvmidauto")],
-        [("🎛 نمای یک مدیر میانی مشخص…", "adm:pvmids")],
-    ]
-    await safe_edit(update.callback_query,
-                    "👁 نمای دمو\n\n"
-                    "همان چیزی را می‌بینید که کاربر یا مدیر میانی می‌بیند؛ "
-                    "اقدامات در این نماها واقعی‌اند و با «⏹ خروج از حالت نما» "
-                    "به پنل مدیریت برمی‌گردید.",
-                    reply_markup=menu(_rows, "admin"))
-
-
-def _pv_user_record_by_id(user_id):
-    """(شناسه تلگرام، نام نمایشی) کاربر با شناسه داخلی برای ورود به نمای کاربر مشخص.
-
-    کاربران placeholder میکروتیک (telegram_id منفی) هم برگردانده می‌شوند تا
-    نمایشان از همین انتخاب‌گر باز شود (نسخه 1.3.172).
-    """
-    try:
-        _uid = int(user_id)
-    except (TypeError, ValueError):
-        return None
-    with SessionLocal() as db:
-        u = db.get(User, _uid)
-        if not u:
-            return None
-        _nm = (u.first_name or u.username or "کاربر")
-        return int(u.telegram_id), _nm
-
-
-def _pv_support_admin_rows():
-    """مدیران میانی فعال (غیر Super) برای انتخاب در نما."""
-    with SessionLocal() as db:
-        rows = db.query(Admin).filter(Admin.is_active.is_(True)).order_by(Admin.id).all()
-        return [(a.id, a.telegram_id, a.full_name or "") for a in rows
-                if not _is_super_admin(int(a.telegram_id))]
-
-
-async def _pv_enter_user(update: Update, context, tg_id: int,
-                         target_tg: int, generic: bool):
-    if not _is_super_admin(tg_id):
-        await safe_edit(update.callback_query,
-                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
-                        reply_markup=back_only("admin"))
-        return
-    with SessionLocal() as db:
-        u = db.scalar(select(User).where(User.telegram_id == int(target_tg)))
-        if not u or int(u.telegram_id) <= 0:
-            await safe_edit(update.callback_query,
-                            "⚠️ کاربر واقعی با این شناسه یافت نشد "
-                            "(کاربران ایمپورت‌شده میکروتیک تلگرام ندارند و قابل نما نیستند).",
-                            reply_markup=back_only("admin"))
-            return
-        _nm = u.first_name or u.username or "کاربر"
-        _un = f" (@{u.username})" if u.username else ""
-        _label = ("نمای کاربر (با حساب خودتان)" if generic
-                  else f"نمای کاربر: {_nm}{_un} [{u.telegram_id}]")
-    _pv_enter(context, "user", int(target_tg), _label, generic=generic, real_tg=tg_id)
-    from app.bot import user_handlers as _uh_pv166
-    await _uh_pv166._show_pv_user_home(update, context, int(target_tg))
-
-
-async def _pv_enter_mid(update: Update, context, tg_id: int, admin_id: int,
-                        auto: bool = False):
-    if not _is_super_admin(tg_id):
-        await safe_edit(update.callback_query,
-                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
-                        reply_markup=back_only("admin"))
-        return
-    with SessionLocal() as db:
-        a = db.get(Admin, int(admin_id))
-        if (not a or not a.is_active or _is_super_admin(int(a.telegram_id))):
-            await safe_edit(update.callback_query,
-                            "⚠️ مدیر میانی فعالی با این شناسه یافت نشد.",
-                            reply_markup=back_only("admin"))
-            return
-        _prefix = "نمای خودکار مدیر میانی" if auto else "نمای مدیر میانی"
-        _label = f"{_prefix}: {a.full_name or a.telegram_id} [{a.telegram_id}]"
-        _target_tg = int(a.telegram_id)
-    _pv_enter(context, "mid", _target_tg, _label, real_tg=tg_id)
-    await _show_admin_home(update, _target_tg, context)
-
-
-async def _pv_enter_resolved(update: Update, context, tg_id: int,
-                             target_tg: int, label: str):
-    """ورود به نمای کاربر با رکورد ربات مشخص (تلگرامی یا placeholder میکروتیک)."""
-    if int(target_tg) > 0:
-        await _pv_enter_user(update, context, tg_id, int(target_tg), generic=False)
-        return
-    _pv_enter(context, "user", int(target_tg), label, generic=False, real_tg=tg_id)
-    from app.bot import user_handlers as _uh_pv170
-    await _uh_pv170._show_pv_user_home(update, context, int(target_tg))
-
-
-async def _pv_enter_account(update: Update, context, tg_id: int, account_id: int):
-    """نمای اکانت ایمپورت‌شده بدون مالک (نسخه 1.3.170): رکورد placeholder ربات
-    برای کاربر میکروتیک ساخته/یافت و اکانت به آن وصل می‌شود تا نما باز شود."""
-    if not _is_super_admin(tg_id):
-        await safe_edit(update.callback_query,
-                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
-                        reply_markup=back_only("admin"))
-        return
-    with SessionLocal() as db:
-        _acc = db.get(UserAccount, int(account_id))
-        if not _acc:
-            await safe_edit(update.callback_query, "⚠️ اکانت یافت نشد.",
-                            reply_markup=back_only("adm:pvusers"))
-            return
-        _acc_uname, _acc_srv, _acc_owner = _acc.username, _acc.server_id, _acc.user_id
-    if _acc_owner:
-        with SessionLocal() as db:
-            _own = db.get(User, _acc_owner)
-            _own_tg = int(_own.telegram_id) if _own else 0
-        if _own_tg > 0:
-            await _pv_enter_user(update, context, tg_id, _own_tg, generic=False)
-            return
-    from app.services import referral as _ref_pv170
-    _ph_id = _ref_pv170.resolve_mikrotik_referrer_user(_acc_srv, _acc_uname)
-    if _ph_id is None:
-        await safe_edit(update.callback_query, "⚠️ کاربر میکروتیک یافت نشد.",
-                        reply_markup=back_only("adm:pvusers"))
-        return
-    with SessionLocal() as db:
-        _ph = db.get(User, _ph_id)
-        _ph_tg = int(_ph.telegram_id) if _ph else 0
-    await _pv_enter_resolved(
-        update, context, tg_id, _ph_tg,
-        f"نمای کاربر میکروتیک: {_acc_uname} (بدون تلگرام)")
-
-
-async def _pv_enter_mikrotik(update: Update, context, tg_id: int,
-                             server_id: int, username: str):
-    """نمای کاربر فقط-میکروتیک (نسخه 1.3.170): ساخت/یافتن رکورد ربات او و ورود به نما."""
-    if not _is_super_admin(tg_id):
-        await safe_edit(update.callback_query,
-                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
-                        reply_markup=back_only("admin"))
-        return
-    from app.services import referral as _ref_pv170
-    _ph_id = _ref_pv170.resolve_mikrotik_referrer_user(server_id, username)
-    if _ph_id is None:
-        await safe_edit(update.callback_query, "⚠️ کاربر میکروتیک یافت نشد.",
-                        reply_markup=back_only("adm:pvusers"))
-        return
-    with SessionLocal() as db:
-        _ph = db.get(User, _ph_id)
-        _ph_tg = int(_ph.telegram_id) if _ph else 0
-    await _pv_enter_resolved(
-        update, context, tg_id, _ph_tg,
-        f"نمای کاربر میکروتیک: {username} (بدون تلگرام)")
-
-
-async def _show_pv_user_picker(update: Update, tg_id: int):
-    if not _is_super_admin(tg_id):
-        await safe_edit(update.callback_query,
-                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
-                        reply_markup=back_only("admin"))
-        return
-    with SessionLocal() as db:
-        recent = (db.query(User).filter(User.telegram_id > 0)
-                  .order_by(User.id.desc()).limit(12).all())
-        items = [(f"👤 {(u.first_name or u.username or 'کاربر')} "
-                  f"(@{u.username} | {u.telegram_id})" if u.username
-                  else f"👤 {(u.first_name or 'کاربر')} ({u.telegram_id})",
-                  f"adm:pvu:{u.id}") for u in recent]
-    rows = [[("🔍 جستجوی کاربر", "adm:pvusersearch")]]
-    rows += [[(lbl, cb)] for lbl, cb in items]
-    await safe_edit(update.callback_query,
-                    "👁 نمای یک کاربر مشخص\n\n"
-                    "کاربر را از فهرست زیر انتخاب کنید یا با «🔍 جستجوی کاربر» "
-                    "بر اساس نام، نام کاربری، آیدی یا شماره موبایل پیدا کنید.\n"
-                    "در این نما اقدامات واقعی‌اند؛ با «⏹ خروج از حالت نما» برمی‌گردید.",
-                    reply_markup=menu(rows, "admin"))
-
-
-async def _show_pv_mid_picker(update: Update, tg_id: int):
-    if not _is_super_admin(tg_id):
-        await safe_edit(update.callback_query,
-                        "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
-                        reply_markup=back_only("admin"))
-        return
-    _mids = _pv_support_admin_rows()
-    if not _mids:
-        await safe_edit(update.callback_query,
-                        "⚠️ مدیر میانی فعالی ثبت نشده است.",
-                        reply_markup=back_only("admin"))
-        return
-    items = [(f"🧑‍💼 {nm or tgid} ({tgid})", f"adm:pvm:{aid}")
-             for aid, tgid, nm in _mids]
-    await safe_edit(update.callback_query,
-                    "🧑‍💼 نمای یک مدیر میانی مشخص\n\n"
-                    "پنل مدیریتِ محدودشده همان مدیر (فقط کاربران و رسیدهای خودش) "
-                    "را می‌بینید و اقدامات واقعی‌اند؛ با «⏹ خروج از حالت نما» برمی‌گردید.",
-                    reply_markup=list_keyboard(items, "admin"))
 
 
 async def _clear_admin_chat(update: Update, context: ContextTypes.DEFAULT_TYPE, tg_id: int):
@@ -570,26 +311,10 @@ async def _show_pending_receipts(update: Update, tg_id: int, notice: str | None 
             if o and o.product_id:
                 _pr = db.get(Product, o.product_id)
                 _prod_name = _pr.name if _pr else "محصول"
-            # جزئیات مالی همیشه کنار رسید در فهرست مدیر هست (نسخه 1.3.165):
-            # کسر از کیف پول یا عدم استفاده از آن + مبلغ کارت + مانده کیف پول.
-            if _wu:
-                _wbal156 = wallet_svc.get_balance(r.user_id) if r.user_id else 0
-                _card_part = (f" — 💳 کسر از کیف پول: {rial(_wu)}"
-                              f" — قابل پرداخت با کارت: {rial(_amt - _wu)}"
-                              f" — مانده کیف پول: {rial(_wbal156)}")
-            else:
-                _card_part = (f" — 💳 از کیف پول استفاده نشده"
-                              f" — قابل پرداخت با کارت: {rial(_amt)}")
-            # کامنت اکانت تمدیدی کنار رسید نشان داده می‌شود (نسخه 1.3.152)
-            _cmt_part152 = ""
-            if o and o.account_id:
-                _racc152 = db.get(UserAccount, o.account_id)
-                _rcmt152 = str(getattr(_racc152, "comment", "") or "").strip() if _racc152 else ""
-                if _rcmt152:
-                    _cmt_part152 = f"\n   💬 کامنت: {_rcmt152}"
+            _card_part = f" — 💳 قابل پرداخت با کارت: {rial(_amt - _wu)}" if _wu else ""
             lines.append(f"رسید #{r.id} — سفارش #{r.order_id} — 📦 {_prod_name} — "
                          f"💰 {rial(_amt)}{_card_part} — "
-                         f"{(u.username if u else '') or (u.first_name if u else '') or ''}{_sup}{_cmt_part152}")
+                         f"{(u.username if u else '') or (u.first_name if u else '') or ''}{_sup}")
             rows.append([(f"✅ تأیید #{r.id}", f"receipt:{r.id}:a"),
                          (f"❌ رد #{r.id}", f"receipt:{r.id}:r")])
             if len(rows) >= 20:
@@ -749,27 +474,12 @@ async def _review_identity(update: Update, context: ContextTypes.DEFAULT_TYPE,
                     reply_markup=back_only("admin"))
 
 
-_RECEIPT_PROVISION_TIMEOUT_SEC = 240
-
-
 async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
                           receipt_id: int, act: str, tg_id: int):
     q = update.callback_query
     if await _deny(update, tg_id, "receipts"):
         return
-    # نسخه 1.3.182: کلیک تأیید مدیر مستقیم وارد ساخت سرویس می‌شود؛ همان لحظه
-    # فقط وضعیت «در حال ساخت» نشان داده می‌شود تا کلیک بی‌واکنش به نظر نرسد
-    # (بدون مرحله بررسی میانی نسخه 1.3.181 که بی‌صدا می‌ماند).
-    if act == "a":
-        try:
-            await safe_edit(q, f"🔨 در حال ساخت سرویس رسید #{receipt_id} روی MikroTik؛ لطفاً صبر کنید...",
-                            reply_markup=back_only("admin"))
-        except Exception:  # noqa: BLE001 — پیام وضعیت نباید ساخت سرویس را متوقف کند
-            pass
-    try:
-        admin_service.backfill_support_admins()
-    except Exception:  # noqa: BLE001 — به‌روزرسانی پشتیبان نباید تأیید رسید را متوقف کند
-        pass
+    admin_service.backfill_support_admins()
     with SessionLocal() as db:
         pr = db.get(PaymentReceipt, receipt_id)
         if not pr or pr.status != "pending":
@@ -777,11 +487,6 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return
         order = db.get(Order, pr.order_id)
         user = db.get(User, pr.user_id)
-        if not order or not user:
-            await _show_pending_receipts(
-                update, tg_id,
-                notice="⛔ سفارش یا کاربر این رسید در دیتابیس یافت نشد.")
-            return
         admin_row = db.scalar(common.stmt_admin(tg_id))
         reviewer_id = admin_row.id if admin_row else None
         # مدیر عادی فقط رسیدِ واریز به کارت خودش (پشتیبان فروش کاربر با کارت
@@ -832,58 +537,6 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return
 
     if is_charge:
-        try:
-            if not already_credited:
-                wallet_svc.credit(user_id, amount, "receipt", receipt_id)
-            mark_paid(order_id, paid_by=tg_id)
-            with SessionLocal() as db:
-                pr = db.get(PaymentReceipt, receipt_id)
-                if pr:
-                    pr.status = "approved"
-                    pr.reviewed_by = reviewer_id
-                    db.commit()
-        except Exception as e:  # noqa: BLE001 — علت دقیق خطا به مدیر نمایش داده شود (نسخه 1.3.173)
-            await _show_pending_receipts(
-                update, tg_id,
-                notice=f"⚠️ ثبت نهایی رسید #{receipt_id} خطا داد؛ رسید همچنان در انتظار است و می‌توانید دوباره تأیید کنید:\n{e}")
-            return
-        try:
-            await context.bot.send_message(
-                chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.",
-                reply_markup=common.result_keyboard(user_tg, "wallet"))
-        except Exception:  # noqa: BLE001
-            pass
-        _ok_notice173 = f"✅ رسید #{receipt_id} تأیید شد و کیف پول شارژ شد."
-        try:
-            await _show_pending_receipts(update, tg_id, notice=_ok_notice173)
-        except Exception:  # noqa: BLE001 — خطای نمایش فهرست نباید تأیید انجام‌شده را خطادار نشان دهد
-            await safe_edit(q, _ok_notice173, reply_markup=back_only("admin"))
-        return
-
-    # سفارش محصول: ابتدا پروویژنینگ (بدون پرداخت پورسانت/شارژ در صورت خطای سرور)
-    result = None
-    for _prov_attempt176 in range(2):
-        try:
-            result = await asyncio.wait_for(
-                asyncio.to_thread(provision_order, order_id),
-                timeout=_RECEIPT_PROVISION_TIMEOUT_SEC)
-            break
-        except TimeoutError:
-            await _show_pending_receipts(
-                update, tg_id,
-                notice=f"⏳ فعال‌سازی رسید #{receipt_id} روی MikroTik طول کشید و کامل نشد؛ رسید همچنان در انتظار است. اتصال سرور را بررسی کنید و دوباره تأیید بزنید.")
-            return
-        except Exception as e:  # noqa: BLE001 — MikroTikClientError و هر خطای دیگر پروویژنینگ (نسخه 1.3.173)
-            # تایم‌اوت اتصال روی لینک پرتردد گذرا است؛ کل پروویژنینگ یک بار دیگر تلاش شود (نسخه 1.3.176)
-            _is_timeout176 = ("timed out" in str(e).lower() or "timeout" in str(e).lower())
-            if _prov_attempt176 == 0 and _is_timeout176:
-                await asyncio.sleep(5)
-                continue
-            await _show_pending_receipts(
-                update, tg_id,
-                notice=f"⚠️ فعال‌سازی سرویس ناموفق بود، رسید همچنان در انتظار است:\n{e}")
-            return
-    try:
         if not already_credited:
             wallet_svc.credit(user_id, amount, "receipt", receipt_id)
         mark_paid(order_id, paid_by=tg_id)
@@ -893,31 +546,46 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 pr.status = "approved"
                 pr.reviewed_by = reviewer_id
                 db.commit()
-    except Exception as e:  # noqa: BLE001 — سرویس فعال شده؛ ثبت نهایی با تأیید دوباره کامل می‌شود
+        try:
+            await context.bot.send_message(
+                chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.",
+                reply_markup=common.result_keyboard(user_tg, "wallet"))
+        except Exception:  # noqa: BLE001
+            pass
+        await _show_pending_receipts(
+            update, tg_id, notice=f"✅ رسید #{receipt_id} تأیید شد و کیف پول شارژ شد.")
+        return
+
+    # سفارش محصول: ابتدا پروویژنینگ (بدون پرداخت پورسانت/شارژ در صورت خطای سرور)
+    try:
+        result = await asyncio.to_thread(provision_order, order_id)
+    except MikroTikClientError as e:
         await _show_pending_receipts(
             update, tg_id,
-            notice=f"⚠️ سرویس فعال شد ولی ثبت نهایی رسید #{receipt_id} خطا داد؛ رسید در انتظار ماند و با تأیید دوباره کامل می‌شود:\n{e}")
+            notice=f"⚠️ پروویژنینگ روی MikroTik ناموفق بود، رسید همچنان در انتظار است:\n{e}")
         return
-    expiry = fmt_dt(result.get("expires_at"))
-    _uname173 = str(result.get("username") or "")
-    _pass173 = str(result.get("password") or "")
+    if not already_credited:
+        wallet_svc.credit(user_id, amount, "receipt", receipt_id)
+    mark_paid(order_id, paid_by=tg_id)
+    with SessionLocal() as db:
+        pr = db.get(PaymentReceipt, receipt_id)
+        if pr:
+            pr.status = "approved"
+            pr.reviewed_by = reviewer_id
+            db.commit()
+    expiry = fmt_dt(result["expires_at"])
     # به‌محض تأیید مدیر: پیام «پرداخت تأیید شد» + یوزر/پسورد جدا (قابل کپی) + فایل کانفیگ
     # برای کاربر فرستاده می‌شود؛ خطای ارسال هرکدام مانع بقیه نمی‌شود.
-    try:
-        await common.deliver_account(
-            context.bot, user_tg, result,
-            intro_text=PAYMENT_APPROVED.format(username=_uname173, expiry=expiry),
-            with_credentials=not common.credentials_locked(result))
-    except Exception:  # noqa: BLE001 — تحویل کاربر نباید تأیید ثبت‌شده را خراب کند
-        pass
+    await common.deliver_account(
+        context.bot, user_tg, result,
+        intro_text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry),
+        with_credentials=not common.credentials_locked(result))
     # مدیر در همان صفحه رسیدها می‌ماند تا رسیدهای بعدی را پشت سر هم بررسی کند؛
     # نتیجه این رسید بالای لیست به‌روز شده نمایش داده می‌شود.
-    _ok_notice173 = (f"✅ رسید #{receipt_id} تأیید و سرویس فعال شد.\n"
-                     f"نام کاربری: {_uname173}\n🔑 رمز عبور: {_pass173}\nانقضا: {expiry}")
-    try:
-        await _show_pending_receipts(update, tg_id, notice=_ok_notice173)
-    except Exception:  # noqa: BLE001 — خطای نمایش فهرست نباید تأیید انجام‌شده را خطادار نشان دهد
-        await safe_edit(q, _ok_notice173, reply_markup=back_only("admin"))
+    await _show_pending_receipts(
+        update, tg_id,
+        notice=(f"✅ رسید #{receipt_id} تأیید و سرویس فعال شد.\n"
+                f"نام کاربری: {result['username']}\n🔑 رمز عبور: {result['password']}\nانقضا: {expiry}"))
 
 
 # ---------------------------------------------------------------------------
@@ -925,18 +593,17 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
 # ---------------------------------------------------------------------------
 PROD_FIELD_FA = {
     "name": "نام محصول", "price": "قیمت (تومان)", "duration_days": "مدت (ماه)",
-    "volume_gb": "حجم (گیگابایت)",
+    "volume_gb": "حجم (گیگابایت، 0=نامحدود)",
     "um_profile_name": "پروفایل MikroTik (نام دقیق در UM)",
     "description": "توضیحات", "sort": "ترتیب نمایش",
 }
 PROD_NEW_STEPS = [
     ("duration_months",
-     "⏱ تعداد ماه اعتبار را ارسال کنید (هر ماه = ۳۰ روز؛ فقط عدد صحیح مثبت، "
-     "مثلاً 4 یعنی 120 روز):\n\n"
+     "⏱ تعداد ماه اعتبار را ارسال کنید (هر ماه = ۳۰ روز؛ مثلاً 4 یعنی 120 روز):\n\n"
      "نام و قیمت محصول خودکار از روی مدت/حجم و فرمول قیمت (هر گیگ + هزینه "
      "ماهانه سرور) ساخته می‌شود و از شما پرسیده نمی‌شود."),
     ("volume_gb",
-     "📶 حجم را به گیگابایت ارسال کنید (فقط عدد صحیح مثبت):\n"
+     "📶 حجم به گیگابایت را ارسال کنید (0 = نامحدود):\n"
      "پروفایل MikroTik مناسبِ همین مدت و حجم هم خودکار پیدا یا ساخته می‌شود؛ "
      "از شما پرسیده نمی‌شود."),
 ]
@@ -979,8 +646,7 @@ def _create_product_from_new_buf(buf: dict, profile_name):
     _prof = (profile_name or "").strip()
     _duration = admin_service.duration_months_to_days(
         buf.get("duration_months", buf.get("duration_days")), "مدت (ماه)")
-    # ماه و حجم فقط عدد صحیح مثبت‌اند (نسخه 1.3.148)
-    _vol_bytes = admin_service.parse_positive_int(buf["volume_gb"], "حجم (گیگابایت)") * 1024**3
+    _vol_bytes = int(_float(buf["volume_gb"], "حجم") * 1024**3)
     if _prof in ("-", ""):
         # ساخت خودکار ربات: نام توکنی از روی مدت/حجم (مثل 120d-30g)؛ پروفایل و
         # لیمیتیشنش بعد از ساخت محصول روی سرور ساخته می‌شوند (نسخه 1.3.143).
@@ -999,9 +665,8 @@ async def _ensure_created_product_profile(p, buf: dict) -> bool:
     """ساخت خودکار پروفایل/لیمیتیشن محصول تازه‌ساخته روی MikroTik (نسخه 1.3.143).
 
     اگر پروفایل روی سرور هدف (سرور انتخاب‌شده در فلو یا اولین سرور فعال)
-    نبود، با حجم/مدت محصول ساخته می‌شود؛ اگر بود، سرعت لیمیتیشنش هم
-    استاندارد محصول (7M/7M) می‌شود (نسخه 1.3.146). بهترین تلاش: خطای اتصال
-    ساخت محصول را خراب نمی‌کند (موقع اولین فروش هم خودکار ساخته می‌شود).
+    نبود، با حجم/مدت محصول ساخته می‌شود. بهترین تلاش: خطای اتصال ساخت
+    محصول را خراب نمی‌کند (موقع اولین فروش هم خودکار ساخته می‌شود).
     True یعنی پروفایل روی سرور هست/ساخته شد.
     """
     _prof = (getattr(p, "um_profile_name", None) or "").strip()
@@ -1016,14 +681,6 @@ async def _ensure_created_product_profile(p, buf: dict) -> bool:
     try:
         _names = await asyncio.to_thread(um.list_um_profiles, _sid)
         if _prof in _names:
-            try:
-                # پروفایل موجود: هم سرعت 7M/7M و هم حجم دقیق محصول روی لیمیتیشنش
-                # اصلاح می‌شود تا transfer-limit میکروتیک با محصول یکی باشد (1.3.147)
-                await asyncio.to_thread(
-                    um.ensure_profile_rates, _sid, _prof,
-                    volume_bytes=int(p.volume_bytes or 0))
-            except Exception:  # noqa: BLE001 — اصلاح سرعت/حجم در فروش/سینک بعدی هم انجام می‌شود
-                pass
             return True
         await asyncio.to_thread(
             um.ensure_profile_exact, _sid, _prof,
@@ -1045,7 +702,7 @@ async def _resolve_product_profile_for_new(buf: dict) -> str:
     try:
         _duration = admin_service.duration_months_to_days(
             buf.get("duration_months", buf.get("duration_days")), "مدت (ماه)")
-        _vol = admin_service.parse_positive_int(buf.get("volume_gb"), "حجم (گیگابایت)") * 1024**3
+        _vol = int(_float(buf.get("volume_gb"), "حجم") * 1024**3)
     except Exception:  # noqa: BLE001 — اعتبارسنجی عددی در ساخت محصول انجام می‌شود
         return ""
     _token = admin_service.um_profile_token_name(_duration, _vol)
@@ -1245,8 +902,6 @@ async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
     _fix_count = 0
     _dup_count = 0
     _rename_count = 0
-    _rate_fix_count = 0
-    _vol_fix_count147 = 0
     for _it in _items:
         _st = "✅ موجود" if _it["exists"] else "🆕 جدید"
         if not _it["exists"]:
@@ -1254,14 +909,6 @@ async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
         _disp = _it.get("display_name") or _it["name"]
         _prof = f" (پروفایل MikroTik: {_it['name']})" if _it["name"] != _disp else ""
         _rate = f" — سرعت {_it['rate']}" if _it.get("rate") else ""
-        if _it.get("rate_fix_needed"):
-            _rate_fix_count += 1
-            _rate = f" — ⚠️ سرعت فعلی {_it.get('rate') or '—'} ← صحیح: 7M/7M"
-        _vol_note147 = ""
-        if _it.get("volume_fix_needed"):
-            _vol_fix_count147 += 1
-            _vol_note147 = (f" — ⚠️ حجم لیمیتیشن ← صحیح: "
-                            f"{fmt_bytes(int(_it.get('volume_target_bytes') or 0))}")
         _fix = ""
         if _it.get("fix_needed"):
             _fix_count += 1
@@ -1282,21 +929,17 @@ async def _prodsync_preview_admin(update: Update, tg_id: int, sid: int):
         _hidden_note = ""
         if not _it.get("user_visible", True):
             _hidden_note = " — 👁‍🗨 به کاربر نمایش داده نمی‌شود (زیر ۱ ماه یا نامحدود)"
-        _lines.append(f"{_st} {_disp}{_prof} — {int(_it['price_toman']):,} تومان{_rate}{_vol_note147}{_fix}{_merged}{_dupprod}{_hidden_note}")
+        _lines.append(f"{_st} {_disp}{_prof} — {int(_it['price_toman']):,} تومان{_rate}{_fix}{_merged}{_dupprod}{_hidden_note}")
     _txt = "\n".join(_lines)
     if len(_txt) > 3400:
         _txt = _txt[:3400] + "\n… (ادامه در دکمه‌های زیر نیست؛ همه موارد در ایجاد لحاظ می‌شوند)"
     _rows = []
-    if _new_count or _fix_count or _dup_count or _rename_count or _rate_fix_count or _vol_fix_count147:
+    if _new_count or _fix_count or _dup_count or _rename_count:
         _parts = []
         if _new_count:
             _parts.append("ساخت جدیدها")
         if _fix_count:
             _parts.append("اصلاح قیمت‌ها")
-        if _rate_fix_count:
-            _parts.append("اصلاح سرعت‌ها")
-        if _vol_fix_count147:
-            _parts.append("اصلاح حجم‌ها")
         if _rename_count:
             _parts.append("تبدیل نام‌ها")
         if _dup_count:
@@ -1333,22 +976,6 @@ async def _prodsync_all_admin(update: Update, tg_id: int, sid: int):
         for _f in _res["fixed"]:
             _lines.append(f"• {_f['name']}: {toman(_f.get('from_rial') or 0)}"
                           f" ← {int(_f['to_toman']):,} تومان")
-    if _res.get("rate_fixed"):
-        _lines.append(f"\n🚦 سرعت‌های اصلاح‌شده روی MikroTik ({len(_res['rate_fixed'])}):")
-        for _rf in _res["rate_fixed"]:
-            _lines.append(f"• {_rf['name']} — پروفایل {_rf.get('profile')} — لیمیت {_rf.get('limitation')} ← 7M/7M")
-    if _res.get("rate_errors"):
-        _lines.append(f"\n⚠️ اصلاح سرعت ناموفق بود ({len(_res['rate_errors'])}):")
-        for _re146 in _res["rate_errors"]:
-            _lines.append(f"• {_re146.get('name')} ({_re146.get('profile')}): {_re146.get('error')}")
-    if _res.get("volume_fixed"):
-        _lines.append(f"\n📦 حجم‌های اصلاح‌شده روی MikroTik ({len(_res['volume_fixed'])}):")
-        for _vf147 in _res["volume_fixed"]:
-            _lines.append(f"• {_vf147['name']} — پروفایل {_vf147.get('profile')} — لیمیت {_vf147.get('limitation')} ← {fmt_bytes(int(_vf147.get('volume_bytes') or 0))}")
-    if _res.get("volume_errors"):
-        _lines.append(f"\n⚠️ اصلاح حجم ناموفق بود ({len(_res['volume_errors'])}):")
-        for _ve147 in _res["volume_errors"]:
-            _lines.append(f"• {_ve147.get('name')} ({_ve147.get('profile')}): {_ve147.get('error')}")
     if _res.get("renamed"):
         _lines.append(f"\n✏️ نام‌های تبدیل‌شده به فارسی ({len(_res['renamed'])}):")
         for _r in _res["renamed"]:
@@ -1567,8 +1194,6 @@ def _acc_admin_text(c: dict) -> str:
         _pw_line = "در سیستم ذخیره نشده است (با دکمه زیر رمز فعلی از سرور خوانده می‌شود)"
     _status_icon = {"active": "🟢", "expired": "⏰", "disabled": "🔴",
                     "suspended": "🟡", "blocked": "⛔"}.get(str(c.get("status") or ""), "⚙️")
-    _cmt_line = (f"💬 کامنت: {_html.escape(str(c.get('comment') or ''))}\n"
-                 if str(c.get("comment") or "").strip() else "")
     return (f"👤 اکانت OpenVPN:\n<code>{_html.escape(str(c['username']))}</code>\n"
             f"🔑 رمز عبور (برای کپی روی آن ضربه بزنید):\n{_pw_line}\n"
             f"👤 مالک تلگرام: {owner}\n{_sup_line}"
@@ -1579,7 +1204,7 @@ def _acc_admin_text(c: dict) -> str:
             f"⬇️ دانلود: {fmt_bytes(c.get('download_used_bytes', 0), '0 B')} — "
             f"⬆️ آپلود: {fmt_bytes(c.get('upload_used_bytes', 0), '0 B')}\n"
             f"📦 حجم باقی‌مانده: {fmt_bytes(max(int(c['volume_limit_bytes'] or 0) - int(c['volume_used_bytes'] or 0), 0), '0 B') if c['volume_limit_bytes'] else 'نامحدود'}\n"
-            f"🔗 اتصال همزمان مجاز: {c['concurrent_limit']}\n{_cmt_line}"
+            f"🔗 اتصال همزمان مجاز: {c['concurrent_limit']}\n"
             f"🏷️ نوع: {'اضافی' if c['is_extra'] else ('تست' if c['is_test'] else 'اصلی')}\n"
             f"⏳ مدت باقی‌مانده: {common._remaining_time_label(c['expires_at'])}"
             + (f"\n📦 بسته رزرو: {_html.escape(str(c.get('reserve_product_name') or 'ثبت شده'))} "
@@ -1587,19 +1212,6 @@ def _acc_admin_text(c: dict) -> str:
                + (f"، حجم {fmt_bytes(c.get('reserve_volume_bytes') or 0)}" if c.get("reserve_volume_bytes") else "")
                + ") — با تمام‌شدن بسته فعلی خودکار فعال می‌شود"
                if c.get("reserve_product_id") else ""))
-
-
-def _ref_pick_rows164(uid: int, res: dict) -> list:
-    """ردیف‌های دکمه انتخاب معرف: کاربران ربات + کاربران میکروتیک (نسخه 1.3.164)."""
-    _rows = []
-    for c in (res or {}).get("bot_users") or []:
-        _rows.append([(f"👤 {c['first_name']} {c['last_name']} "
-                       f"(@{c['username'] or '—'} — #{c['telegram_id']})",
-                       f"adm:refpick:{uid}:{c['id']}")])
-    for m in (res or {}).get("mikrotik_users") or []:
-        _rows.append([(f"🛰 {m['username']} — {m['server_name']}",
-                       f"adm:refpickmt:{uid}:{m['server_id']}:{m['username']}")])
-    return _rows
 
 
 async def _show_user_card(update: Update, tg_id: int, user_id: int, notice: str = ""):
@@ -1613,14 +1225,9 @@ async def _show_user_card(update: Update, tg_id: int, user_id: int, notice: str 
         return
     _sup = card.get("support_admin") or {}
     _sup_text = (_sup.get("display_name") or "—") if _sup else "ثبت نشده"
-    _refc159 = card.get("referrer") or {}
-    _ref_text159 = (f"{_refc159.get('first_name') or ''} "
-                    f"(@{_refc159.get('username') or '—'} — #{_refc159.get('telegram_id')})"
-                    if _refc159 else "ثبت نشده")
     lines = [f"👤 کاربر: {card['first_name'] or ''} {card['last_name'] or ''}",
              f"تلگرام: @{card['username'] or '—'} (#{card['telegram_id']})",
              f"پشتیبان فروش: {_sup_text}",
-             f"🎁 معرف: {_ref_text159}",
              f"وضعیت: {status_fa(card['status'])}",
              f"💰 موجودی: {rial(card['balance'])}",
              f"📈 مجموع خرید: {rial(card['total_purchases'])}",
@@ -1657,7 +1264,6 @@ async def _show_user_card(update: Update, tg_id: int, user_id: int, notice: str 
     rows = [
         [("⛔ مسدود/رفع مسدود", f"adm:userblock:{user_id}")],
         [("💰 اصلاح موجودی کیف پول", f"adm:userwallet:{user_id}")],
-        [("🎁 تعیین معرف", f"adm:userref:{user_id}")],
         [("✉️ ارسال پیام اختصاصی", f"adm:usersend:{user_id}")],
     ] + _acc_rows
     await safe_edit(update.callback_query, "\n".join(lines) + notice,
@@ -1673,12 +1279,27 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int, notice: s
                         "⚠️ اکانت یافت نشد یا متعلق به شما نیست.",
                         reply_markup=back_only("admin"))
         return
-    # کارت اکانت کاملاً از دیتابیس خوانده می‌شود (نسخه 1.3.179): انقضا/شروع در
-    # سینک روزانه ساعت ۲۴ از MikroTik به‌روز می‌شود و رمزِ ناموجود فقط با دکمه
-    # دستی «خواندن رمز از سرور» (پایین همین صفحه) گرفته می‌شود؛ بازکردن صفحه
-    # دیگر به سرور وصل نمی‌شود.
-    # کامنت از دیتابیس نمایش داده می‌شود (آخرین سینک روزانه ساعت ۲۴ با MikroTik، نسخه 1.3.179)؛
-    # بازکردن صفحه اکانت دیگر به سرور وصل نمی‌شود.
+    if not c.get("expires_at") or c.get("is_imported"):
+        # انقضا و شروع اکانت‌های ایمپورت‌شده از user-profile روی MikroTik خوانده می‌شود:
+        # انقضا همان end-time و شروع = end-time منهای validity پروفایل (پیش‌فرض ۳۰ روز)
+        # است، نه تاریخ ایمپورت در ربات (تاریخ میلادی سرور UTC ذخیره و به شمسی نشان داده می‌شود).
+        try:
+            await asyncio.to_thread(refresh_account_expiry_from_server, acc_id)
+            _c2 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+            if _c2:
+                c = _c2
+        except Exception:  # noqa: BLE001 — نشد؛ صفحه بدون تاریخ انقضا نشان داده می‌شود
+            pass
+    if not c.get("password") and _is_super_admin(tg_id):
+        # از همان اول: رمز فعلی اگر در سیستم نیست از سرور خوانده و ذخیره می‌شود
+        # تا یوزر/پسورد و دکمه کانفیگ بدون کلیک اضافه در همین پیام باشند.
+        try:
+            await asyncio.to_thread(fetch_account_password_for_admin, acc_id, tg_id)
+            _c2 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
+            if _c2:
+                c = _c2
+        except Exception:  # noqa: BLE001 — نشد؛ دکمه خواندن دستی زیر پیام می‌ماند
+            pass
     back = f"adm:user:{c['user_id']}" if c.get("user_id") else "adm:users"
     rows = []
     if c.get("password"):
@@ -1687,7 +1308,6 @@ async def _show_account_admin(update: Update, tg_id: int, acc_id: int, notice: s
         rows.append([("🔑 خواندن رمز از سرور و نمایش پسورد", f"adm:accpwset:{acc_id}")])
     rows += [
         [("🔗 تعداد اتصال همزمان", f"adm:accconc:{acc_id}")],
-        [("💬 کامنت", f"adm:acccomment:{acc_id}")],
         [("⏸ تعلیق", f"adm:accsusp:{acc_id}"), ("▶️ فعال‌سازی", f"adm:accres:{acc_id}")],
     ]
     if _is_super_admin(tg_id):
@@ -1920,10 +1540,10 @@ async def _show_all_users_admin(update: Update, tg_id: int, page: int = 1,
 
 
 async def _fetch_all_mkt_items():
-    """خواندن کاربران همه سرورها از دیتابیس ربات برای نمای یکجا (نسخه 1.3.116؛ دیتابیس‌محور از 1.3.179).
+    """خواندن کاربران زنده همه سرورها برای نمای یکجا (نسخه 1.3.116).
 
-    کاربران MikroTik در سینک روزانه ساعت ۲۴ به اکانت ربات تبدیل می‌شوند، پس این
-    نما دیگر زنده از سرورها نمی‌خواند؛ ترتیب خروجی همان ترتیب سرورهاست.
+    بهینه‌سازی 1.3.119: سرورها موازی خوانده می‌شوند (هر سرور در ترد خودش) تا
+    نمای «همه سرورها» معطل جمع زمان همه سرورها نماند؛ ترتیب خروجی همان ترتیب سرورهاست.
     """
     servers = admin_service.list_servers()
 
@@ -1946,12 +1566,11 @@ async def _fetch_all_mkt_items():
 
 
 def _allmkt_filtered(items: list, flt: str) -> list:
-    """فیلتر نمای همه سرورها: all | exp_valid | exp_expired | disabled | q_<بخشی از یوزر/کامنت>."""
+    """فیلتر نمای همه سرورها: all | exp_valid | exp_expired | disabled | q_<بخشی از یوزر>."""
     if flt.startswith("q_"):
         _sq = flt[2:].lower()
         return ([i for i in items
-                 if _sq in str(i.get("username") or "").lower()
-                 or _sq in str(i.get("comment") or "").lower().replace(" ", "")]
+                 if _sq in str(i.get("username") or "").lower()]
                 if _sq else list(items))
     if flt == "exp_valid":
         return [i for i in items if i.get("expiry_category") == "valid"]
@@ -2013,7 +1632,7 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
         _bb = 0
         _bj = _bi
         while _bj < len(items):
-            _nb = 3 if items[_bj].get("bot_account_id") else 2  # تاگل + 💬 کامنت (+ 👤 اکانت)
+            _nb = 2 if items[_bj].get("bot_account_id") else 1
             if _bb + _nb > _BTN_BUDGET and _bj > _bi:
                 break
             _bb += _nb
@@ -2027,8 +1646,8 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
     _start, _end = _bounds[page - 1]
     _page_items = items[_start:_end]
     lines = [
-        f"🛰 کاربران میکروتیک — همه سرورها (آخرین سینک روزانه، {len(servers)} سرور)",
-        f"در ربات: {len(all_items)} اکانت | ⛔ غیرفعال: {len(_disabled_mk)}",
+        f"🛰 کاربران میکروتیک — همه سرورها (زنده، {len(servers)} سرور)",
+        f"روی سرورها: {len(all_items)} کاربر | ⛔ غیرفعال روی سرور: {len(_disabled_mk)}",
         f"🟢 غیرمنقضی: {len(_valid_mk)} | ⏰ منقضی: {len(_expired_mk)}",
         "",
         f"نمایش: {_flt_fa} — {len(items)} کاربر"
@@ -2055,8 +1674,7 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
         _umst = f" | state: {','.join(_umst_vals)}" if _umst_vals else ""
         _line = (f"{'🟢' if _valid else '⏰'} {it['username']} — {it['server_name']}"
                  f" — {_cat_word}{_sh}{_umst}" + (" | 📦رزرو" if it.get("has_reserve") else "")
-                 + (f" | {_badge}" if _badge else "")
-                 + (f"\n   💬 {it['comment']}" if str(it.get("comment") or "").strip() else ""))
+                 + (f" | {_badge}" if _badge else ""))
         if _text_len + len(_line) + 1 <= 3600:
             lines.append(_line)
             _text_len += len(_line) + 1
@@ -2067,8 +1685,7 @@ async def _show_all_mikrotik_users_admin(update: Update, tg_id: int,
         else:
             _tg_label = "⏸ غیرفعال‌سازی"
             _tg_cb = f"adm:allmktset:{_flt}:{page}:1:{_start + _pos}"
-        _row = [(_tg_label, _tg_cb),
-                ("💬 کامنت", f"adm:allmktcmt:{_flt}:{page}:{_start + _pos}")]
+        _row = [(_tg_label, _tg_cb)]
         if it.get("bot_account_id"):
             _row.append((f"👤 {it['username']}" + (" 📦" if it.get("has_reserve") else ""),
                          f"adm:acc:{it['bot_account_id']}"))
@@ -2387,13 +2004,12 @@ def _sanitize_search_q(text: str) -> str:
 
 
 def _mkt_filtered_items(data: dict, flt: str) -> list[dict]:
-    """فیلتر فهرست یک سرور: all | disabled | q_<بخشی از نام کاربری/کامنت> (جستجوی قسمتی)."""
+    """فیلتر فهرست یک سرور: all | disabled | q_<بخشی از نام کاربری> (جستجوی قسمتی)."""
     items = data.get("items") or []
     if flt.startswith("q_"):
         _sq = flt[2:].lower()
         return ([i for i in items
-                 if _sq in str(i.get("username") or "").lower()
-                 or _sq in str(i.get("comment") or "").lower().replace(" ", "")]
+                 if _sq in str(i.get("username") or "").lower()]
                 if _sq else list(items))
     if flt == "onlymk":
         return [i for i in items if not i.get("in_bot")]
@@ -2820,69 +2436,6 @@ async def _render_mkt_profile_confirm(q, item, pname, exec_cb, back_cb):
                         [[("✅ بله، تمدید کن (مصرف صفر می‌شود)", exec_cb)]], back_cb))
 
 
-async def _mkt_comment_prompt_admin(update: Update, context, tg_id: int, sid: int,
-                                    page: int, flt: str, fidx: int):
-    """پرسیدن کامنت کاربر MikroTik از لیست تفصیلی یک سرور (نسخه 1.3.153).
-
-    برای هر کاربر زندهٔ سرور — چه اکانت ربات داشته باشد چه فقط روی MikroTik
-    باشد. متن در فلو adm_mkt_comment ثبت می‌شود.
-    """
-    q = update.callback_query
-    if await _deny(update, tg_id, "users"):
-        return
-    _back = f"adm:mktlist:{sid}:{page}:{flt}"
-    if not _is_super_admin(tg_id):
-        await safe_edit(q, "⛔ ثبت کامنت کاربر میکروتیک فقط برای مدیر اصلی است.",
-                        reply_markup=back_only(_back))
-        return
-    try:
-        _data, _item = await asyncio.to_thread(_mkt_pick_item, sid, flt, fidx)
-    except MikroTikClientError as e:
-        await safe_edit(q, f"⚠️ خطا در خواندن کاربران از MikroTik:\n{e}",
-                        reply_markup=back_only(_back))
-        return
-    if not _item:
-        await _show_mikrotik_users_admin(update, tg_id, sid, page, flt)
-        return
-    set_state(context, "adm_mkt_comment", server_id=sid,
-              username=str(_item.get("username") or ""), back=_back)
-    _cur153 = str(_item.get("comment") or "").strip()
-    await safe_edit(q, f"💬 کامنت کاربر «{_item.get('username')}» روی {_data.get('server_name') or sid}\n"
-                    f"کامنت فعلی: {_cur153 or '—'}\n\n"
-                    "متن کامنت را ارسال کنید (برای پاک‌کردن کامنت روی MikroTik: -):\n"
-                    "اگر روی MikroTik کامنت باشد، همان می‌ماند؛ اگر نباشد، این متن روی MikroTik اضافه می‌شود.",
-                    reply_markup=back_only(_back))
-
-
-async def _allmkt_comment_prompt_admin(update: Update, context, tg_id: int, flt: str,
-                                       page: int, fidx: int):
-    """پرسیدن کامنت کاربر MikroTik از نمای «همه کاربران یکجا» (نسخه 1.3.153)."""
-    q = update.callback_query
-    if await _deny(update, tg_id, "users"):
-        return
-    _back = f"adm:allmktpage:{page}:{flt}"
-    if not _is_super_admin(tg_id):
-        await safe_edit(q, "⛔ ثبت کامنت کاربر میکروتیک فقط برای مدیر اصلی است.",
-                        reply_markup=back_only("adm:allusersmkt"))
-        return
-    await safe_edit(q, "🛰 در حال خواندن کاربران سرورها… لطفاً صبر کنید.",
-                    reply_markup=back_only("adm:allusersmkt"))
-    _servers, _items_all, _errs = await _fetch_all_mkt_items()
-    _items = _allmkt_filtered(_items_all, flt)
-    if not (0 <= fidx < len(_items)):
-        await _show_all_mikrotik_users_admin(update, tg_id, flt, page)
-        return
-    _item = _items[fidx]
-    set_state(context, "adm_mkt_comment", server_id=int(_item["server_id"]),
-              username=str(_item.get("username") or ""), back=_back)
-    _cur153 = str(_item.get("comment") or "").strip()
-    await safe_edit(q, f"💬 کامنت کاربر «{_item.get('username')}» روی {_item.get('server_name')}\n"
-                    f"کامنت فعلی: {_cur153 or '—'}\n\n"
-                    "متن کامنت را ارسال کنید (برای پاک‌کردن کامنت روی MikroTik: -):\n"
-                    "اگر روی MikroTik کامنت باشد، همان می‌ماند؛ اگر نباشد، این متن روی MikroTik اضافه می‌شود.",
-                    reply_markup=back_only(_back))
-
-
 async def _mkt_activate_picker_admin(update: Update, tg_id: int, sid: int,
                                      page: int, flt: str, fidx: int):
     """بازکردن انتخاب پروفایل از لیست تفصیلی یک سرور (نسخه 1.3.116)."""
@@ -3166,7 +2719,7 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
                 "disabled": "⛔ غیرفعال‌های روی سرور"}[flt])
     _n_valid_mk = sum(1 for i in all_items if i.get("expiry_category") == "valid")
     lines = [f"🛰 کاربران میکروتیک — {data.get('server_name') or sid}",
-             f"در ربات (آخرین سینک روزانه): {len(all_items)} اکانت | ⛔ غیرفعال: "
+             f"روی سرور: {len(all_items)} کاربر | ⛔ غیرفعال روی سرور: "
              f"{sum(1 for i in all_items if i.get('disabled'))}",
              f"🟢 غیرمنقضی: {_n_valid_mk} | ⏰ منقضی: {len(all_items) - _n_valid_mk}",
              f"نمایش: {_flt_fa} — صفحه {page} از {pages} ({total} کاربر)", ""]
@@ -3190,8 +2743,7 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
         _umst = f" | state: {','.join(_umst_vals)}" if _umst_vals else ""
         lines.append(f"• {it['username']} — {_st}{_expw}{_umst} — منبع: {src_fa}{_sh}"
                      + (" | 📦رزرو" if it.get("has_reserve") else "")
-                     + (f"\n   {_badge}" if _badge else "")
-                     + (f"\n   💬 {it['comment']}" if str(it.get("comment") or "").strip() else ""))
+                     + (f"\n   {_badge}" if _badge else ""))
         _row = []
         if it.get("bot_account_id"):
             _row.append((f"👤 {it['username']}" + (" 📦" if it.get("has_reserve") else ""),
@@ -3201,7 +2753,6 @@ async def _show_mikrotik_users_admin(update: Update, tg_id: int, sid: int,
         else:
             _tg_label, _tg_cb = "⏸ غیرفعال‌سازی", f"adm:mktset:{sid}:{page}:{flt}:{fidx}:1"
         _row.append((_tg_label, _tg_cb))
-        _row.append(("💬 کامنت", f"adm:mktcmt:{sid}:{page}:{flt}:{fidx}"))
         _row.append(("🗑 حذف", f"adm:mktdel:{sid}:{page}:{flt}:{fidx}"))
         rows.append(_row)
     if data.get("errors"):
@@ -3565,11 +3116,16 @@ async def _show_monitor_admin(update: Update, tg_id: int):
         if not s["is_active"]:
             lines.append(f"⏸ {s['name']}: غیرفعال")
             continue
-        # وضعیت سرور از دیتابیس (آخرین سینک روزانه ساعت ۲۴، نسخه 1.3.179)؛
-        # صفحه مانیتورینگ دیگر برای هر سرور به MikroTik وصل نمی‌شود.
-        _ls179 = s.get("last_seen")
-        lines.append(f"📡 {s['name']}: آخرین سینک/مشاهده: {fmt_dt(_ls179) if _ls179 else '—'} | "
-                     f"پورت مؤثر API: {s['effective_port']}")
+        ok = await asyncio.to_thread(mt_client.test_connection, s["id"])
+        if ok:
+            try:
+                online = await asyncio.to_thread(mt_client.count_online, s["id"])
+            except MikroTikClientError:
+                online = "؟"
+            lines.append(f"✅ {s['name']}: آنلاین | اتصال فعال OpenVPN: {online} | "
+                         f"پورت مؤثر API: {s['effective_port']}")
+        else:
+            lines.append(f"❌ {s['name']}: آفلاین/خطای اتصال (پورت مؤثر: {s['effective_port']})")
     await safe_edit(update.callback_query, "\n".join(lines),
                     reply_markup=back_only("admin"))
 
@@ -3588,16 +3144,12 @@ async def _show_settings_admin(update: Update, tg_id: int):
     _chan = admin_service.get_setting("channel_url", "") or "—"
     _rw = admin_service.get_setting("referral_reward_percent", "5")
     _dc = admin_service.get_setting("referral_discount_percent", "0")
-    _cb156 = admin_service.get_setting("renewal_cashback_percent", "0")
-    _thr157 = admin_service.get_setting("referral_renewal_gift_every", "15")
     text = ("⚙️ تنظیمات سیستم\n\n"
             f"🔧 حالت تعمیرات: {await _fa_bool(maint)}\n"
             f"🔄 تمدید خودکار سراسری: {await _fa_bool(auto)}\n"
             f"🎁 سیستم معرفی: {await _fa_bool(ref)}\n"
             f"💰 پاداش معرف (از مبلغ پرداختی خریدار): {_rw}٪\n"
-            f"🏷 بازگشت به کیف پول خریدارِ دارای معرف (پس از خرید موفق — تخفیف مستقیم از مبلغ کم نمی‌شود): {_dc}٪\n"
-            f"🎁 بازگشت تمدیدِ بدون معرف به کیف پول: {_cb156}٪\n"
-            f"🎁 هدیه دعوت: هر ۵ خریدکننده + هر {_thr157} مجموع تمدید دعوت‌شده‌ها ← یک ماه پلن ۳۰ گیگ رایگان در رزرو معرف\n"
+            f"🏷 تخفیف خریدارِ دارای معرف: {_dc}٪\n"
             f"💰 پاداش مدیر میانی: در خرید اول نصف درصد معرف با معرف تقسیم می‌شود؛ در تمدیدها کل درصد برای مدیر میانی است (معرف پاداشی نمی‌گیرد)\n\n"
             f"📎 فایل خام کانفیگ پیش‌فرض: {_defovpn['file_name'] if _defovpn else '—'}\n"
             f"📣 کانال اطلاع‌رسانی: {_chan}\n\n"
@@ -3607,9 +3159,7 @@ async def _show_settings_admin(update: Update, tg_id: int):
         [("🔄 تمدید خودکار", "adm:settoggle:auto_renew")],
         [("🎁 معرفی دوستان", "adm:settoggle:referral_enabled")],
         [("💰 پاداش معرف (٪)", "adm:setcard:referral_reward_percent")],
-        [("🏷 بازگشت کیف پول خریدار با معرف (٪)", "adm:setcard:referral_discount_percent")],
-        [("🎁 بازگشت تمدید بدون معرف (٪)", "adm:setcard:renewal_cashback_percent")],
-        [("🎁 هدیه تمدید دعوت (عدد)", "adm:setcard:referral_renewal_gift_every")],
+        [("🏷 تخفیف خریدار با معرف (٪)", "adm:setcard:referral_discount_percent")],
         [("💳 شماره کارت", "adm:setcard:card_number")],
         [("👤 صاحب حساب", "adm:setcard:card_holder")],
         [("📝 یادداشت پرداخت", "adm:setcard:card_note")],
@@ -3860,7 +3410,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
     q = update.callback_query
     if data == "admin":
         await _clear_admin_chat(update, context, tg_id)
-        await _show_admin_home(update, tg_id, context)
+        await _show_admin_home(update, tg_id)
         return True
     if data == "adm_receipts" or data == "adm:receipts":
         await _show_pending_receipts(update, tg_id)
@@ -3876,65 +3426,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return False
     route = data[4:]
 
-    # حالت نما (نسخه 1.3.166): ورود به نمای کاربر/مدیر میانی — فقط مدیر اصلی
-    if route == "pvdemo":
-        await _show_pv_demo_menu(update, tg_id)
-        return True
-    if route == "pvselfuser":
-        await _pv_enter_user(update, context, tg_id, tg_id, generic=True)
-        return True
-    if route == "pvusers":
-        await _show_pv_user_picker(update, tg_id)
-        return True
-    if route == "pvusersearch":
-        if not _is_super_admin(tg_id):
-            await safe_edit(q, "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
-                            reply_markup=back_only("admin"))
-            return True
-        set_state(context, "adm_pv_user_search")
-        await safe_edit(q, "🔍 نام، نام کاربری، آیدی تلگرام، شماره موبایل، یا بخشی از نام کاربری/کامنت اکانت میکروتیک را ارسال کنید:",
-                        reply_markup=back_only("adm:pvusers"))
-        return True
-    if route.startswith("pvu:"):
-        _pvu_rec = _pv_user_record_by_id(route.split(":")[1])
-        if _pvu_rec is None:
-            await safe_edit(q, "⚠️ کاربر یافت نشد.", reply_markup=back_only("adm:pvusers"))
-            return True
-        _pvu_tg, _pvu_name = _pvu_rec
-        if int(_pvu_tg) > 0:
-            await _pv_enter_user(update, context, tg_id, int(_pvu_tg), generic=False)
-        else:
-            # کاربر placeholder میکروتیک: تلگرام ندارد ولی نمای رباتش باز می‌شود (نسخه 1.3.172)
-            await _pv_enter_resolved(
-                update, context, tg_id, int(_pvu_tg),
-                f"نمای کاربر میکروتیک: {_pvu_name} (بدون تلگرام)")
-        return True
-    if route.startswith("pvacc:"):
-        await _pv_enter_account(update, context, tg_id, int(route.split(":")[1]))
-        return True
-    if route.startswith("pvmt:"):
-        _pvmt_parts = route.split(":", 2)
-        await _pv_enter_mikrotik(update, context, tg_id, int(_pvmt_parts[1]),
-                                 _pvmt_parts[2] if len(_pvmt_parts) > 2 else "")
-        return True
-    if route == "pvmidauto":
-        _mids_auto = _pv_support_admin_rows()
-        if not _mids_auto:
-            await safe_edit(q, "⚠️ مدیر میانی فعالی ثبت نشده است.",
-                            reply_markup=back_only("admin"))
-            return True
-        await _pv_enter_mid(update, context, tg_id, _mids_auto[0][0], auto=True)
-        return True
-    if route == "pvmids":
-        await _show_pv_mid_picker(update, tg_id)
-        return True
-    if route.startswith("pvm:"):
-        await _pv_enter_mid(update, context, tg_id, int(route.split(":")[1]))
-        return True
-
     if route == "home":
         await _clear_admin_chat(update, context, tg_id)
-        await _show_admin_home(update, tg_id, context)
+        await _show_admin_home(update, tg_id)
     elif route == "idvs":
         await _show_identity_requests(update, tg_id)
     elif route.startswith("idvok:"):
@@ -4022,9 +3516,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 "description": _p_cur125.description, "sort": _p_cur125.sort,
             }.get(field)
         _p_line125 = _cur_line(_p_label125, _p_val125) if _p_cur125 else ""
-        _p_hint148 = ("\n(فقط عدد صحیح مثبت بنویسید؛ اعشار، صفر و منفی پذیرفته نمی‌شود.)"
-                      if field in ("duration_days", "volume_gb") else "")
-        await safe_edit(q, _p_line125 + f"✏️ مقدار جدید «{_p_label125}» را ارسال کنید:{_p_hint148}",
+        await safe_edit(q, _p_line125 + f"✏️ مقدار جدید «{_p_label125}» را ارسال کنید:",
                         reply_markup=back_only(f"adm:prod:{pid}"))
     elif route.startswith("prodtoggle:"):
         pid = int(route.split(":")[1])
@@ -4513,16 +4005,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _allmkt_activate_picker_admin(
             update, tg_id, _mp[1], int(_mp[2]), int(_mp[3]))
         return True
-    elif route.startswith("mktcmt:"):
-        _mp = route.split(":")
-        await _mkt_comment_prompt_admin(
-            update, context, tg_id, int(_mp[1]), int(_mp[2]), _mp[3], int(_mp[4]))
-        return True
-    elif route.startswith("allmktcmt:"):
-        _mp = route.split(":")
-        await _allmkt_comment_prompt_admin(
-            update, context, tg_id, _mp[1], int(_mp[2]), int(_mp[3]))
-        return True
     elif route.startswith("allmktprofok:"):
         _mp = route.split(":")
         await _allmkt_profile_ok_admin(
@@ -4683,70 +4165,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         set_state(context, "adm_send_user", user_id=_uid)
         await safe_edit(q, "✉️ پیام اختصاصی برای کاربر را ارسال کنید:",
                         reply_markup=back_only("admin"))
-    elif route.startswith("refsearch:"):
-        # دکمه جستجوی کاربر در صفحه تعیین معرف پنل مدیریت (نسخه 1.3.161)
-        if await _deny(update, tg_id, "users"):
-            return True
-        _uid161 = int(route.split(":")[1])
-        if not _can_manage_user(tg_id, _uid161):
-            await safe_edit(q, "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
-                            reply_markup=back_only("adm:users"))
-            return True
-        set_state(context, "adm_user_ref_search", user_id=_uid161)
-        await safe_edit(q, "🔍 بخشی از نام، نام‌کاربری، آیدی تلگرام یا شماره موبایل کاربر را ارسال کنید:",
-                        reply_markup=back_only(f"adm:user:{_uid161}"))
-    elif route.startswith("refpickmt:"):
-        # انتخاب معرف از کاربران زنده میکروتیک؛ کاربر میکروتیک جزو کاربران ربات می‌شود (نسخه 1.3.164)
-        if await _deny(update, tg_id, "users"):
-            return True
-        _pp164 = route.split(":", 3)
-        _tuid164, _sid164 = int(_pp164[1]), int(_pp164[2])
-        _uname164 = _pp164[3] if len(_pp164) > 3 else ""
-        if not _can_manage_user(tg_id, _tuid164):
-            await safe_edit(q, "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
-                            reply_markup=back_only("adm:users"))
-            return True
-        from app.services import referral as _refsvc164
-        _ok164, _msg164 = _refsvc164.admin_set_referrer_to_mikrotik_user(
-            _tuid164, _sid164, _uname164, tg_id)
-        await safe_edit(q, ("✅ " if _ok164 else "⚠️ ") + _msg164,
-                        reply_markup=back_only(f"adm:user:{_tuid164}"))
-    elif route.startswith("refpick:"):
-        # انتخاب معرف از نتایج جستجوی کاربران (نسخه 1.3.160)
-        if await _deny(update, tg_id, "users"):
-            return True
-        _pp160 = route.split(":")
-        _tuid160, _cuid160 = int(_pp160[1]), int(_pp160[2])
-        if not _can_manage_user(tg_id, _tuid160):
-            await safe_edit(q, "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
-                            reply_markup=back_only("adm:users"))
-            return True
-        from app.services import referral as _refsvc160
-        _ok160, _msg160 = _refsvc160.admin_set_referrer(_tuid160, _cuid160, tg_id)
-        await safe_edit(q, ("✅ " if _ok160 else "⚠️ ") + _msg160,
-                        reply_markup=back_only(f"adm:user:{_tuid160}"))
-    elif route.startswith("userref:"):
-        # تعیین/تغییر/پاک‌کردن معرف کاربر از پنل مدیریت (نسخه 1.3.159)
-        if await _deny(update, tg_id, "users"):
-            return True
-        _uid = int(route.split(":")[1])
-        if not _can_manage_user(tg_id, _uid):
-            await safe_edit(q, "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
-                            reply_markup=back_only("adm:users"))
-            return True
-        set_state(context, "adm_user_referrer", user_id=_uid)
-        _card159 = admin_service.get_user_card(_uid, _support_scope_id(tg_id))
-        _ref159 = (_card159 or {}).get("referrer") or {}
-        _cur159 = (f"{_ref159.get('first_name') or ''} (@{_ref159.get('username') or '—'})"
-                   if _ref159 else "ثبت نشده")
-        _nm159 = ((_card159 or {}).get("first_name") or "")
-        await safe_edit(q, f"🎁 معرف فعلی {_nm159}: {_cur159}\n\n"
-                        "معرف جدید را ارسال کنید: آیدی عددی تلگرام، @نام‌کاربری یا شماره موبایل.\n"
-                        "با دکمه زیر هم می‌توانید کاربر را جستجو و از لیست انتخاب کنید.\n"
-                        "برای پاک‌کردن معرف کاربر: -",
-                        reply_markup=menu(
-                            [[("🔍 جستجوی کاربر", f"adm:refsearch:{_uid}")]],
-                            f"adm:user:{_uid}"))
     elif route.startswith("user:"):
         await _show_user_card(update, tg_id, int(route.split(":")[1]))
     elif route.startswith("accconc:"):
@@ -4762,22 +4180,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _c_line125 = (_cur_line("تعداد اتصال همزمان", _c_cur125.get("concurrent_limit"))
                       if _c_cur125 else "")
         await safe_edit(q, _c_line125 + "🔗 تعداد اتصال همزمان مجاز این اکانت را ارسال کنید (۱ تا ۲۰):",
-                        reply_markup=back_only(f"adm:acc:{acc_id}"))
-    elif route.startswith("acccomment:"):
-        acc_id = int(route.split(":")[1])
-        if await _deny(update, tg_id, "users"):
-            return True
-        if not _can_manage_account(tg_id, acc_id):
-            await safe_edit(q, "⛔ اکانت یافت نشد یا متعلق به شما نیست.",
-                            reply_markup=back_only("adm:users"))
-            return True
-        set_state(context, "adm_acc_comment", acc_id=acc_id)
-        # کامنت فعلی از دیتابیس (آخرین سینک روزانه) نشان داده می‌شود؛ خواندن لحظه‌ای از سرور حذف شده (نسخه 1.3.179)
-        _c_cur151 = admin_service.get_account_card(acc_id, _support_scope_id(tg_id))
-        _c_line151 = (_cur_line("کامنت", _c_cur151.get("comment"))
-                      if _c_cur151 else "")
-        await safe_edit(q, _c_line151 + "💬 کامنت اکانت را ارسال کنید (برای پاک‌کردن: -):\n"
-                        "متن جدید در ربات ذخیره و روی MikroTik هم نوشته می‌شود.",
                         reply_markup=back_only(f"adm:acc:{acc_id}"))
     elif route.startswith("accsusp:"):
         acc_id = int(route.split(":")[1])
@@ -5260,18 +4662,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if await _deny(update, tg_id, "settings"):
             return True
         set_state(context, "adm_set_card", field=field)
-        _hint = " (درصد بین ۰ تا ۱۰۰)" if (field.startswith("referral_") and field.endswith("_percent")) or field == "renewal_cashback_percent" else ""
-        if field == "referral_renewal_gift_every":
-            _hint = " (عدد صحیح مثبت؛ مجموع تمدید دعوت‌شده‌ها برای هدیه دوباره معرف)"
+        _hint = " (درصد بین ۰ تا ۱۰۰)" if field.startswith("referral_") and field.endswith("_percent") else ""
         if field == "channel_url":
             _hint = "\n(لینک کامل مثل https://t.me/... یا @نام_کانال؛ برای حذف نمایش دکمه «-» بفرستید)"
         _set_labels125 = {"card_number": "شماره کارت", "card_holder": "صاحب حساب",
                           "card_note": "یادداشت پرداخت",
                           "channel_url": "لینک کانال اطلاع‌رسانی",
                           "referral_reward_percent": "پاداش معرف (٪)",
-                          "referral_discount_percent": "بازگشت کیف پول خریدار با معرف (٪)",
-                          "renewal_cashback_percent": "بازگشت تمدید بدون معرف (٪)",
-                          "referral_renewal_gift_every": "هدیه تمدید دعوت (عدد)"}
+                          "referral_discount_percent": "تخفیف خریدار با معرف (٪)"}
         _set_label125 = _set_labels125.get(field, field)
         _set_cur125 = admin_service.get_setting(field)
         if _set_cur125 is None and field in ("card_number", "card_holder", "card_note"):
@@ -5554,14 +4952,14 @@ async def _finish_step(update, context, steps, state, text, next_prompt_reply):
 
 def _num(raw: str, fa: str) -> int:
     try:
-        return int(common.en_digits(str(raw)).replace(",", "").replace("٬", "").strip())
+        return int(str(raw).replace(",", "").replace("٬", "").strip())
     except ValueError:
         raise ValueError(f"«{fa}» باید عدد باشد")
 
 
 def _float(raw: str, fa: str) -> float:
     try:
-        return float(common.en_digits(str(raw)).replace(",", "").strip())
+        return float(str(raw).replace(",", "").strip())
     except ValueError:
         raise ValueError(f"«{fa}» باید عدد باشد")
 
@@ -5572,7 +4970,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if not state or state.get("kind") not in ("adm_srv_ovpn", "adm_default_ovpn"):
         return False
     _is_default = state.get("kind") == "adm_default_ovpn"
-    tg_id = _pv_tg(context, update.effective_user.id)
+    tg_id = update.effective_user.id
     doc = update.message.document if update.message else None
     if not doc:
         return False
@@ -5622,7 +5020,7 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE,
     """دریافت ویدئوی آموزش در مرحله ساخت آموزش (state: adm_tut_new, step=1)."""
     if not state or state.get("kind") != "adm_tut_new":
         return False
-    tg_id = _pv_tg(context, update.effective_user.id)
+    tg_id = update.effective_user.id
     if not is_admin(tg_id) or not has_perm(tg_id, "tutorials"):
         clear_state(context)
         await update.message.reply_text(NOT_AUTHORIZED,
@@ -5666,112 +5064,10 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE,
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                       state: dict, text: str) -> bool:
     kind = state.get("kind")
-    tg_id = _pv_tg(context, update.effective_user.id)
+    tg_id = update.effective_user.id
     if not kind or not kind.startswith("adm_"):
         return False
     clear = True  # اکثر فلوها یک‌مرحله‌ای‌اند؛ چندمرحله‌ای‌ها خودشان clear می‌کنند
-
-    if kind == "adm_pv_user_search":
-        # جستجوی کاربر برای «حالت نما» (نسخه 1.3.166) — فقط مدیر اصلی.
-        # سه منبع (نسخه 1.3.170): کاربران ربات (همان جستجوی اصلی نرمال‌شده)،
-        # اکانت‌های ایمپورت‌شده بدون مالک، و کاربران زنده فقط-میکروتیک — با
-        # تطابق بخشی از نام کاربری اکانت یا کامنت در هر سه.
-        clear_state(context)
-        if not _is_super_admin(tg_id):
-            await update.message.reply_text(
-                "⛔ حالت نما فقط برای مدیر اصلی مجاز است.",
-                reply_markup=back_only("admin"))
-            return True
-        _res_pv = admin_service.search_users(text, limit=50)
-        _rows_pv = []
-        _seen_pv_users172 = set()
-        _added_pv_acc172 = set()
-
-        def _pv_user_row172(_c172):
-            _tg172 = int(_c172.get("telegram_id") or 0)
-            _nm172 = (_c172.get("first_name") or _c172.get("username") or "کاربر")
-            if _tg172 > 0 and _c172.get("username"):
-                _lb172 = f"👤 {_nm172} (@{_c172.get('username')} | {_tg172})"
-            elif _tg172 > 0:
-                _lb172 = f"👤 {_nm172} ({_tg172})"
-            else:
-                _lb172 = f"👤 {_nm172} — کاربر MikroTik (بدون تلگرام)"
-            return [(_lb172, f"adm:pvu:{_c172['id']}")]
-
-        for _c172 in _res_pv:
-            _cid172 = int(_c172.get("id") or 0)
-            if not _cid172 or _cid172 in _seen_pv_users172:
-                continue
-            _seen_pv_users172.add(_cid172)
-            _rows_pv.append(_pv_user_row172(_c172))
-        for _a172 in admin_service.search_unclaimed_accounts(text, limit=50):
-            _aid172 = int(_a172.get("id") or 0)
-            if not _aid172 or _aid172 in _added_pv_acc172:
-                continue
-            _added_pv_acc172.add(_aid172)
-            _lb172 = (f"🔑 {_a172['username']} — ایمپورت MikroTik "
-                      f"(بدون مالک) — {_a172.get('server_name') or '—'}")
-            _cmt172 = str(_a172.get("comment") or "").strip()
-            if _cmt172:
-                _lb172 += f" — کامنت: {_cmt172[:60]}"
-            _rows_pv.append([(_lb172, f"adm:pvacc:{_aid172}")])
-        _all170 = {"bot_users": [], "mikrotik_users": [], "live_errors": []}
-        try:
-            from app.services import referral as _ref_pv170
-            _all170 = _ref_pv170.search_all_users_for_ref(text, limit=50)
-        except Exception:  # noqa: BLE001 — نبود نتیجه زنده نباید جستجو را بشکند
-            pass
-        # ادغام کاربران رباتِ جستجوی یکجا که در جستجوی اصلی نیامده‌اند (نسخه 1.3.171).
-        # کاربران placeholder میکروتیک (تلگرام منفی) هم با adm:pvu نمایش داده می‌شوند
-        # و نمایشان باز می‌شود؛ حذفشان در نسخه قبل نتیجه جستجو را خالی می‌کرد (نسخه 1.3.172).
-        for _c172 in _all170.get("bot_users") or []:
-            _cid172 = int(_c172.get("id") or 0)
-            if not _cid172 or _cid172 in _seen_pv_users172:
-                continue
-            _seen_pv_users172.add(_cid172)
-            _rows_pv.append(_pv_user_row172(_c172))
-        _live170 = _all170.get("mikrotik_users") or []
-        for _m172 in _live170:
-            _uname172 = str(_m172.get("username") or "")
-            _srv172 = _m172.get("server_name") or "—"
-            _cmt172 = str(_m172.get("comment") or "").strip()
-            _acc172 = _m172.get("account_id")
-            if _acc172 is not None:
-                # اکانت در دیتابیس هست ولی ممکن است چون کامنتش در دیتابیس خالی/قدیمی
-                # است در بخش بدون مالک بالا نیامده باشد؛ نتیجه زنده را دور نریز (نسخه 1.3.172).
-                _aid172 = int(_acc172)
-                if _aid172 in _added_pv_acc172:
-                    continue
-                _added_pv_acc172.add(_aid172)
-                _lb172 = f"🔑 {_uname172} — اکانت MikroTik در ربات — {_srv172}"
-                if _cmt172:
-                    _lb172 += f" — کامنت: {_cmt172[:60]}"
-                _rows_pv.append([(_lb172, f"adm:pvacc:{_aid172}")])
-            else:
-                _lb172 = f"📡 {_uname172} — {_srv172} (فقط میکروتیک)"
-                if _cmt172:
-                    _lb172 += f" — کامنت: {_cmt172[:60]}"
-                _rows_pv.append([(_lb172, f"adm:pvmt:{_m172['server_id']}:{_uname172}")])
-        _rows_pv = _rows_pv[:50]
-        if _rows_pv:
-            await update.message.reply_text(
-                "👁 کاربر موردنظر را انتخاب کنید:",
-                reply_markup=menu(_rows_pv, "adm:pvusers"))
-        else:
-            # تشخیص علت خالی بودن (نسخه 1.3.171): اگر خواندن سرورها خطا داشته
-            # باشد همین‌جا دیده می‌شود تا «یافت نشد» با قطع بودن سرور اشتباه نشود.
-            _diag170 = ("🔍 بررسی شد و نتیجه‌ای نبود: در کاربران/اکانت‌های دیتابیس "
-                        "(نام کاربری/کامنت ذخیره‌شده از آخرین سینک روزانه ساعت ۲۴ و "
-                        "اکانت‌های بدون مالک) این عبارت پیدا نشد. کاربری که تازه روی "
-                        "MikroTik ساخته شده باشد پس از سینک روزانه در این بخش دیده می‌شود.")
-            _lerr170 = _all170.get("live_errors") or []
-            if _lerr170:
-                _diag170 += ("\n⚠️ خطای خواندن بعضی سرورها: "
-                             + " | ".join(str(x)[:120] for x in _lerr170[:3]))
-            await update.message.reply_text(
-                "⚠️ کاربری با این مشخصات یافت نشد.\n" + _diag170,
-                reply_markup=back_only("adm:pvusers"))
-        return True
 
     if kind == "adm_mkt_search":
         clear_state(context)
@@ -5779,11 +5075,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _sid124 = int(state.get("sid") or 0)
         if not _sq124:
             await update.message.reply_text(
-                "⚠️ عبارت جستجو خالی است؛ بخشی از نام کاربری یا کامنت را بفرستید.",
+                "⚠️ عبارت جستجو خالی است؛ بخشی از نام کاربری را بفرستید.",
                 reply_markup=back_only(f"adm:mktlist:{_sid124}:1:all"))
             return True
         await update.message.reply_text(
-            f"🔍 جستجو: «{_sq124}»\nروی دکمه بزنید تا کاربران این سرور که نام کاربری یا کامنت‌شان این بخش را دارد نشان داده شوند:",
+            f"🔍 جستجو: «{_sq124}»\nروی دکمه بزنید تا کاربران این سرور که نام کاربری‌شان این بخش را دارد نشان داده شوند:",
             reply_markup=menu(
                 [[(f"🔍 مشاهده نتایج «{_sq124}»", f"adm:mktlist:{_sid124}:1:q_{_sq124}")]],
                 f"adm:mktlist:{_sid124}:1:all"))
@@ -5794,11 +5090,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _sq124 = _sanitize_search_q(text)
         if not _sq124:
             await update.message.reply_text(
-                "⚠️ عبارت جستجو خالی است؛ بخشی از نام کاربری یا کامنت را بفرستید.",
+                "⚠️ عبارت جستجو خالی است؛ بخشی از نام کاربری را بفرستید.",
                 reply_markup=back_only("adm:allusersmkt"))
             return True
         await update.message.reply_text(
-            f"🔍 جستجو: «{_sq124}»\nروی دکمه بزنید تا کاربران همه سرورها که نام کاربری یا کامنت‌شان این بخش را دارد نشان داده شوند:",
+            f"🔍 جستجو: «{_sq124}»\nروی دکمه بزنید تا کاربران همه سرورها که نام کاربری‌شان این بخش را دارد نشان داده شوند:",
             reply_markup=menu(
                 [[(f"🔍 مشاهده نتایج «{_sq124}»", f"adm:allmktflt:q_{_sq124}")]],
                 "adm:allusersmkt"))
@@ -5968,7 +5264,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 return (f"👤 {_nm} ({_un}) — #{u['telegram_id']}", f"adm:user:{u['id']}")
 
             await update.message.reply_text(
-                "⚠️ با این عبارت نتیجه‌ای پیدا نشد. بخشی از نام/نام کاربری/شماره/کامنت را بزنید "
+                "⚠️ با این عبارت نتیجه‌ای پیدا نشد. بخشی از نام/نام کاربری/شماره را بزنید "
                 "یا از لیست زیر کاربر را انتخاب کنید:",
                 reply_markup=list_keyboard([_lbl(u) for u in recent], "adm:users"))
             return True
@@ -5997,62 +5293,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 "آپدیت، سرور، گواهی، پیام همگانی.",
                 reply_markup=list_keyboard([("🔍 جستجوی دوباره", "adm:setsearch")],
                                            "admin", cols=2))
-        return True
-
-    if kind == "adm_user_ref_search":
-        _uid161 = int(state.get("user_id") or 0)
-        if not _can_manage_user(tg_id, _uid161):
-            await update.message.reply_text(
-                "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
-                reply_markup=back_only("adm:users"))
-            return True
-        clear_state(context)
-        from app.services import referral as _refsvc161
-        _res161 = _refsvc161.search_all_users_for_ref(text, exclude_user_id=_uid161)
-        _rows161 = _ref_pick_rows164(_uid161, _res161)
-        if not _rows161:
-            await update.message.reply_text(
-                "⚠️ کاربری با این مشخصات یافت نشد.",
-                reply_markup=back_only(f"adm:user:{_uid161}"))
-            return True
-        await update.message.reply_text(
-            "🔍 معرف را از لیست زیر انتخاب کنید:",
-            reply_markup=menu(_rows161, f"adm:user:{_uid161}"))
-        return True
-
-    if kind == "adm_user_referrer":
-        _uid159 = int(state.get("user_id") or 0)
-        if not _can_manage_user(tg_id, _uid159):
-            await update.message.reply_text(
-                "⛔ کاربر یافت نشد یا متعلق به شما نیست.",
-                reply_markup=back_only("adm:users"))
-            return True
-        clear_state(context)
-        from app.services import referral as _refsvc159
-        _txt159 = text.strip()
-        if _txt159 == "-":
-            _ok159, _msg159 = _refsvc159.admin_set_referrer(_uid159, None, tg_id)
-        else:
-            _refu159 = _refsvc159.find_user_for_admin_ref(
-                _txt159, exclude_user_id=_uid159)
-            if not _refu159:
-                # جستجو بین همه کاربران یکجا: ربات + میکروتیک (نسخه 1.3.164)
-                _res160 = _refsvc159.search_all_users_for_ref(
-                    _txt159, exclude_user_id=_uid159)
-                _rows160 = _ref_pick_rows164(_uid159, _res160)
-                if _rows160:
-                    await update.message.reply_text(
-                        "🔍 معرف را از لیست زیر انتخاب کنید:",
-                        reply_markup=menu(_rows160, f"adm:user:{_uid159}"))
-                    return True
-                await update.message.reply_text(
-                    "⚠️ کاربری با این آیدی/نام‌کاربری/شماره موبایل یافت نشد.",
-                    reply_markup=back_only(f"adm:user:{_uid159}"))
-                return True
-            _ok159, _msg159 = _refsvc159.admin_set_referrer(_uid159, _refu159.id, tg_id)
-        await update.message.reply_text(
-            ("✅ " if _ok159 else "⚠️ ") + _msg159,
-            reply_markup=back_only(f"adm:user:{_uid159}"))
         return True
 
     if kind == "adm_user_wallet1":
@@ -6102,69 +5342,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                                                 reply_markup=back_only("admin"))
         return True
 
-    if kind == "adm_mkt_comment":
-        clear_state(context)
-        _back153 = str(state.get("back") or "adm:userssplit")
-        if not _is_super_admin(tg_id):
-            await update.message.reply_text(
-                "⛔ ثبت کامنت کاربر میکروتیک فقط برای مدیر اصلی است.",
-                reply_markup=back_only("admin"))
-            return True
-        _sid153 = int(state.get("server_id") or 0)
-        _uname153 = str(state.get("username") or "")
-        try:
-            _r153 = await asyncio.to_thread(
-                set_server_user_comment_for_admin, _sid153, _uname153, text)
-        except (ValueError, MikroTikClientError) as e:
-            await update.message.reply_text(f"⚠️ {e}", reply_markup=back_only(_back153))
-            return True
-        if _r153.get("source") == "mikrotik":
-            _msg153 = (f"💬 روی MikroTik برای این کاربر کامنت بود و همان خوانده شد:\n"
-                       f"{_r153.get('comment')}")
-        elif _r153.get("pushed"):
-            _where153 = ("در ربات هم ذخیره شد و روی MikroTik اضافه گردید"
-                         if _r153.get("account_id") else "روی MikroTik اضافه گردید")
-            _msg153 = f"✅ کامنت ثبت شد ({_where153}):\n{_r153.get('comment') or '— (پاک شد)'}"
-        elif _r153.get("reachable"):
-            _msg153 = (f"✅ کامنت ثبت شد:\n{_r153.get('comment') or '— (پاک شد)'}\n"
-                       "⚠️ روی MikroTik نوشته نشد؛ در همگام‌سازی بعدی تلاش می‌شود.")
-        else:
-            _msg153 = (f"✅ کامنت در ربات ذخیره شد:\n{_r153.get('comment') or '— (پاک شد)'}\n"
-                       "⚠️ سرور در دسترس نبود؛ اگر MikroTik کامنت نداشته باشد، در "
-                       "همگام‌سازی بعدی روی آن اضافه می‌شود.")
-        await update.message.reply_text(_msg153, reply_markup=back_only(_back153))
-        return True
-
-    if kind == "adm_acc_comment":
-        clear_state(context)
-        acc_id = int(state["acc_id"])
-        if not _can_manage_account(tg_id, acc_id):
-            await update.message.reply_text(
-                "⛔ اکانت یافت نشد یا متعلق به شما نیست.",
-                reply_markup=back_only("adm:users"))
-            return True
-        try:
-            _r151 = await asyncio.to_thread(set_account_comment_for_admin, acc_id, text)
-        except (ValueError, MikroTikClientError) as e:
-            await update.message.reply_text(f"⚠️ {e}",
-                                            reply_markup=back_only(f"adm:acc:{acc_id}"))
-            return True
-        if _r151.get("source") == "mikrotik":
-            _msg151 = (f"💬 روی MikroTik برای این کاربر کامنت بود و همان خوانده شد:\n"
-                       f"{_r151.get('comment')}\nدر ربات هم ذخیره گردید.")
-        elif _r151.get("pushed"):
-            _msg151 = (f"✅ کامنت در ربات ذخیره و روی MikroTik هم اضافه شد:\n"
-                       f"{_r151.get('comment')}")
-        elif _r151.get("reachable"):
-            _msg151 = (f"✅ کامنت در ربات ذخیره شد:\n{_r151.get('comment') or '— (پاک شد)'}\n"
-                       "⚠️ روی MikroTik نوشته نشد؛ در همگام‌سازی بعدی تلاش می‌شود.")
-        else:
-            _msg151 = (f"✅ کامنت در ربات ذخیره شد:\n{_r151.get('comment') or '— (پاک شد)'}\n"
-                       "⚠️ سرور در دسترس نبود؛ اگر MikroTik کامنت نداشته باشد، در "
-                       "همگام‌سازی بعدی روی آن اضافه می‌شود.")
-        await update.message.reply_text(_msg151, reply_markup=back_only(f"adm:acc:{acc_id}"))
-        return True
-
     if kind == "adm_acc_concurrent":
         clear_state(context)
         acc_id = int(state["acc_id"])
@@ -6187,30 +5364,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if kind == "adm_prod_edit":
         clear_state(context)
-        _pid147 = int(state["pid"])
         ok, msg = admin_service.update_product_field(
-            _pid147, state["field"], text)
-        if ok and state.get("field") == "volume_gb":
-            # حجم محصول منبع حقیقت است: همان لحظه روی MikroTik هم اعمال می‌شود (نسخه 1.3.147)
-            try:
-                _p147 = admin_service.get_product(_pid147)
-                _bound147 = (str(getattr(_p147, "um_profile_name", None) or "").strip()
-                             if _p147 else "")
-                if _p147 and _bound147:
-                    _sids147 = [int(x) for x in (_p147.server_ids or [])] or [
-                        int(s.id) for s in admin_service.list_servers() if s.is_active]
-                    _done147 = False
-                    for _sid147 in _sids147:
-                        await asyncio.to_thread(
-                            um.ensure_profile_volume, _sid147, _bound147,
-                            int(_p147.volume_bytes or 0))
-                        _done147 = True
-                    if _done147:
-                        msg += "\n📦 حجم جدید روی MikroTik هم اعمال شد."
-            except Exception:  # noqa: BLE001 — ویرایش محصول ذخیره شده؛ اصلاح MikroTik در job دوره‌ای هم می‌آید
-                pass
+            int(state["pid"]), state["field"], text)
         await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg,
-                                        reply_markup=back_only(f"adm:prod:{_pid147}"))
+                                        reply_markup=back_only(f"adm:prod:{int(state['pid'])}"))
         return True
 
     if kind == "adm_prod_bulk_price":
@@ -6254,21 +5411,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return True
 
     if kind == "adm_prod_new":
-        # ماه و حجم فقط عدد صحیح مثبت قبول می‌شوند (نسخه 1.3.148)؛ مقدار
-        # نامعتبر همان‌جا رد می‌شود و مرحله عوض نمی‌شود تا مدیر دوباره بفرستد.
-        _step148 = int(state.get("step") or 0)
-        if 0 <= _step148 < len(PROD_NEW_STEPS):
-            _field148, _prompt148 = PROD_NEW_STEPS[_step148]
-            try:
-                if _field148 == "duration_months":
-                    admin_service.duration_months_to_days(text, "مدت (ماه)")
-                elif _field148 == "volume_gb":
-                    admin_service.parse_positive_int(text, "حجم (گیگابایت)")
-            except ValueError as _e148:
-                await update.message.reply_text(
-                    f"⚠️ {_e148}\n\n{_prompt148}",
-                    reply_markup=back_only("adm:products"))
-                return True
         buf = await _finish_step(update, context, PROD_NEW_STEPS, state, text, None)
         if buf is None:
             return True
@@ -6349,7 +5491,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
         _seller_link = ""
         try:
             _me = await context.bot.get_me()
-            _seller_link = f"https://t.me/{_me.username}?start=ref_{s.telegram_id}"
+            _seller_link = f"https://t.me/{_me.username}?start=ref={s.telegram_id}"
         except Exception:  # noqa: BLE001
             _seller_link = ""
         if _seller_link:
@@ -6646,9 +5788,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if kind == "adm_set_card":
         clear_state(context)
         field = state["field"]
-        if field in ("referral_reward_percent", "referral_discount_percent",
-                     "renewal_cashback_percent"):
-            _raw = common.en_digits(text).strip().replace(",", "").replace("٬", "").replace("٪", "").replace("%", "")
+        if field in ("referral_reward_percent", "referral_discount_percent"):
+            _raw = text.strip().replace(",", "").replace("٬", "").replace("٪", "").replace("%", "")
             try:
                 _v = float(_raw)
                 if not (0 <= _v <= 100):
@@ -6660,17 +5801,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
             admin_service.set_setting(field, f"{_v:g}")
             await update.message.reply_text("✅ تنظیم معرف ذخیره شد و از خریدهای بعدی اعمال می‌شود.",
                                             reply_markup=back_only("adm:settings"))
-        elif field == "referral_renewal_gift_every":
-            try:
-                _thr_v157 = admin_service.parse_positive_int(text, "عدد مجموع تمدید")
-            except ValueError as e:
-                await update.message.reply_text(f"⚠️ {e}",
-                                                reply_markup=back_only("adm:settings"))
-                return True
-            admin_service.set_setting(field, str(_thr_v157))
-            await update.message.reply_text(
-                f"✅ ذخیره شد: به‌ازای هر {_thr_v157} مجموع تمدیدِ دعوت‌شده‌ها، هدیه یک ماه پلن ۳۰ گیگ رایگان در رزرو معرف فعال می‌شود.",
-                reply_markup=back_only("adm:settings"))
         elif field == "channel_url":
             _v = text.strip()
             if _v == "-":

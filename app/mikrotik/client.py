@@ -10,7 +10,6 @@ SSLContext callable نیست و TypeError می‌دهد؛ پارامتر ssl/ssl
 from __future__ import annotations
 import ipaddress
 import ssl
-import threading
 import time
 from contextlib import contextmanager
 
@@ -25,105 +24,6 @@ from app.security.crypto import decrypt
 
 class MikroTikClientError(Exception):
     pass
-
-
-class _ServerGate:
-    """دروازهٔ هم‌زمانی ارتباط API هر سرور با صف اولویت (نسخه 1.3.178).
-
-    ارتباطات پروویژنینگ (مثل تأیید رسید) با اولویت وارد می‌شوند: خواندن‌های
-    عادی و کارهای پس‌زمینهٔ همان سرور تا پایان آن‌ها پشت دروازه می‌مانند تا
-    MikroTik زیر فشار هم‌زمانی تایم‌اوت ندهد و تأیید رسید معطل نشود.
-    """
-
-    def __init__(self):
-        self.cond = threading.Condition()
-        self.owner = None
-        self.depth = 0
-        self.owner_priority = False
-        self.prio_waiting = 0
-        self.prio_active = 0
-
-
-_SERVER_GATES: dict[int, _ServerGate] = {}
-_SERVER_GATES_LOCK = threading.Lock()
-_priority_local = threading.local()
-
-
-def _server_gate(server_id: int) -> _ServerGate:
-    _sid178 = int(server_id)
-    with _SERVER_GATES_LOCK:
-        _g178 = _SERVER_GATES.get(_sid178)
-        if _g178 is None:
-            _g178 = _ServerGate()
-            _SERVER_GATES[_sid178] = _g178
-        return _g178
-
-
-def _gate_acquire(server_id: int, priority: bool = False,
-                  timeout: float | None = None) -> None:
-    _g178 = _server_gate(server_id)
-    _me178 = threading.get_ident()
-    with _g178.cond:
-        if _g178.owner == _me178:
-            _g178.depth += 1
-            return
-        # سقف انتظار (نسخه 1.3.179): هیچ ارتباطی پشت یک خواندن طولانی بی‌نهایت
-        # نمی‌ماند؛ تمام‌شدن مهلت با خطای مشخص برمی‌گردد تا فراخواننده (مثل
-        # تأیید رسید) بتواند آن را گزارش یا یک بار دیگر تلاش کند.
-        _deadline178 = None if timeout is None else time.monotonic() + float(timeout)
-        if priority:
-            _g178.prio_waiting += 1
-        try:
-            while _g178.owner is not None or (
-                    not priority and (_g178.prio_waiting > 0 or _g178.prio_active > 0)):
-                if _deadline178 is None:
-                    _g178.cond.wait()
-                else:
-                    _remain178 = _deadline178 - time.monotonic()
-                    if _remain178 <= 0:
-                        raise MikroTikClientError(
-                            f"timeout: gate API server #{int(server_id)} busy; "
-                            "previous MikroTik connection still running.")
-                    _g178.cond.wait(timeout=_remain178)
-        finally:
-            if priority:
-                _g178.prio_waiting -= 1
-        _g178.owner = _me178
-        _g178.depth = 1
-        _g178.owner_priority = bool(priority)
-        if priority:
-            _g178.prio_active += 1
-
-
-def _gate_release(server_id: int) -> None:
-    _g178 = _server_gate(server_id)
-    _me178 = threading.get_ident()
-    with _g178.cond:
-        if _g178.owner != _me178:
-            return
-        _g178.depth -= 1
-        if _g178.depth <= 0:
-            _g178.depth = 0
-            _g178.owner = None
-            if _g178.owner_priority:
-                _g178.prio_active -= 1
-                _g178.owner_priority = False
-            _g178.cond.notify_all()
-
-
-@contextmanager
-def priority_api_mode():
-    """همهٔ ارتباطات API در این نخ را «اولویت‌دار» می‌کند (پروویژنینگ؛ نسخه 1.3.178)."""
-    _prev178 = bool(getattr(_priority_local, "active", False))
-    _priority_local.active = True
-    try:
-        yield
-    finally:
-        _priority_local.active = _prev178
-
-
-def _api_priority_active() -> bool:
-    return bool(getattr(_priority_local, "active", False))
 
 
 def _server_row(server_id: int) -> MikroTikServer:
@@ -146,78 +46,38 @@ def _ssl_wrapper(use_ssl: bool):
     return ctx.wrap_socket
 
 
-_WORKING_API_MODE: dict[tuple, bool] = {}
-
-
 def _open_connection(srv: MikroTikServer, use_ssl: bool):
     """یک کانکشن با حالت مشخص (API-SSL یا API معمولی) باز می‌کند؛ خطا را بالا می‌دهد."""
-    api = connect(
+    return connect(
         host=srv.host,
         port=srv.api_ssl_port if use_ssl else srv.api_port,
         username=srv.username,
         password=decrypt(srv.password_encrypted),
         login_method=plain,  # روی کانال SSL امن است؛ بدون SSL فقط در شبکه خصوصی
         ssl_wrapper=_ssl_wrapper(use_ssl),
-        timeout=15,  # مهلت اتصال/لاگین؛ مهلت خواندن عملیات بعد از اتصال جدا ست می‌شود (نسخه 1.3.177)
     )
-    # بعد از اتصال و لاگین، مهلت بیکاری خواندن سوکت را بیشتر کن تا چاپ‌های سنگین
-    # UM روی سرور شلوغ (مثل ایران) وسط کار تایم‌اوت نگیرند (نسخه 1.3.177)
-    try:
-        api.protocol.transport.sock.settimeout(120)
-    except Exception:  # noqa: BLE001 — نبود مسیر سوکت (Mockها) نباید اتصال را خراب کند
-        pass
-    return api
 
 
 @contextmanager
-def get_api(server_id: int, priority: bool = False):
+def get_api(server_id: int):
     """کانکشن به MikroTik؛ اول حالت انتخاب‌شده سرور (use_ssl) و اگر در دسترس نبود حالت دیگر.
 
     یعنی با هر کدام از api/api-ssl که روی MikroTik روشن باشد کار می‌کند (با آی‌پی یا
     دامنه) و use_ssl فقط ترتیب تلاش است، نه الزام.
     """
     srv = _server_row(server_id)
-    # دروازهٔ اولویت‌دار همین سرور: پروویژنینگ (تأیید رسید/خرید) جلو می‌افتد و
-    # بقیهٔ ارتباطات خواندنی تا پایان آن پشت دروازه می‌مانند (نسخه 1.3.178)
-    _gate_acquire(int(srv.id), priority=bool(priority) or _api_priority_active(),
-                  timeout=180)
-    # پروتکل موفق قبلی هر سرور اول امتحان می‌شود تا روی لینک‌های کند، وقت روی حالت ناموفق تلف نشود (نسخه 1.3.175)
-    _cache_key175 = (int(srv.id), str(srv.host or ""), int(srv.api_port or 0),
-                     int(srv.api_ssl_port or 0))
-    _pref175 = _WORKING_API_MODE.get(_cache_key175)
-    if _pref175 is None:
-        _pref175 = bool(srv.use_ssl)
-    modes = (_pref175, not _pref175)
+    modes = (True, False) if srv.use_ssl else (False, True)
     api = None
     last_err = None
-    _mode_errs176: dict[bool, str] = {}
     for mode in modes:
-        for _attempt175 in range(3):
-            try:
-                api = _open_connection(srv, mode)
-                _WORKING_API_MODE[_cache_key175] = bool(mode)
-                break
-            except Exception as e:  # noqa: BLE001 — هر خطای اتصال یعنی تلاش با پروتکل دیگر
-                last_err = e
-                api = None
-                _mode_errs176[bool(mode)] = str(e)
-                # تایم‌اوت اتصال/خواندن روی لینک پرتردد گذرا است؛ روی پروتکل اصلی تا دو بار دیگر تلاش شود (نسخه 1.3.176)
-                _is_timeout175 = (isinstance(e, TimeoutError)
-                                  or "timed out" in str(e).lower()
-                                  or "timeout" in str(e).lower())
-                if _is_timeout175 and _attempt175 < 2 and bool(mode) == bool(_pref175):
-                    continue
-                break
-        if api is not None:
+        try:
+            api = _open_connection(srv, mode)
             break
+        except Exception as e:  # noqa: BLE001 — هر خطای اتصال یعنی تلاش با پروتکل دیگر
+            last_err = e
+            api = None
     if api is None:
-        _gate_release(int(srv.id))
-        _ssl_err176 = _mode_errs176.get(True, str(last_err))
-        _plain_err176 = _mode_errs176.get(False, str(last_err))
-        raise MikroTikClientError(
-            f"خطا در اتصال به {srv.name} ({srv.host}): "
-            f"API-SSL پورت {srv.api_ssl_port}: {_ssl_err176} | "
-            f"API پورت {srv.api_port}: {_plain_err176}")
+        raise MikroTikClientError(f"خطا در اتصال به {srv.name}: {last_err}")
     try:
         yield api
     except (LibRouterosError, OSError) as e:
@@ -227,7 +87,6 @@ def get_api(server_id: int, priority: bool = False):
             api.close()
         except Exception:  # noqa: BLE001
             pass
-        _gate_release(int(srv.id))
 
 
 def test_protocols(server_id: int) -> dict:

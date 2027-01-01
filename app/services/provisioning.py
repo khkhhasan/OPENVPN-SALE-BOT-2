@@ -158,17 +158,11 @@ def _ensure_bound_profile(server_id: int, product: Product) -> str:
 
     پروفایل + لیمیتیشن هم‌نام (با حجم محصول) + لینک پروفایل‌لیمیت روی همان
     سرور ساخته می‌شوند تا ساخت/تمدید اکانت به‌خاطر نبودن پروفایل گیر نکند.
-    اگر پروفایل موجود باشد دست نمی‌خورد (نسخه 1.3.179): اصلاح سرعت/حجم
-    پروفایل‌های محصول در سینک روزانه ساعت ۲۴ انجام می‌شود تا مسیر فروش و
-    تأیید رسید با چاپ‌های اضافه روی MikroTik معطل نشود.
     نام پروفایل (دقیقاً نام متصل محصول) برمی‌گردد.
     """
     bound = _bound_profile(product)
     profiles = um.list_um_profiles(server_id)
     if profiles and bound in profiles:
-        # مسیر پروویژنینگ (خرید/تأیید رسید/تمدید) عمداً سبک است (نسخه 1.3.179):
-        # اصلاح سرعت/حجم پروفایل‌های محصول در سینک روزانه ساعت ۲۴ انجام می‌شود،
-        # نه در هر فروش؛ تا فعال‌سازی سرویس با چند چاپ اضافه از MikroTik معطل نشود.
         return bound
     return um.ensure_profile_exact(
         server_id, bound, int(product.volume_bytes or 0),
@@ -197,7 +191,7 @@ def _result(acc: UserAccount, server: MikroTikServer, password: str,
     }
 
 
-def _provision_order_impl(order_id: int) -> dict:
+def provision_order(order_id: int) -> dict:
     """سفارش پرداخت‌شده را روی میکروتیک فعال می‌کند.
 
     اگر سفارش تمدید باشد (account_id دارد) همان اکانت تمدید می‌شود؛
@@ -303,22 +297,6 @@ def _provision_order_impl(order_id: int) -> dict:
         db.commit()
         db.refresh(acc)
         return _result(acc, server, password)
-
-
-def provision_order(order_id: int) -> dict:
-    """پروویژنینگ سفارش با اولویت دروازهٔ API سرور (نسخه 1.3.178).
-
-    هنگام تأیید رسید/خرید، ارتباطات خواندنی و کارهای پس‌زمینهٔ همان سرور
-    موقتاً پشت دروازه می‌مانند تا MikroTik زیر فشار هم‌زمانی تایم‌اوت ندهد
-    و فعال‌سازی سرویس بلافاصله جلو بیفتد.
-    """
-    try:
-        from app.mikrotik import client as _mt_client178
-        _ctx178 = _mt_client178.priority_api_mode()
-    except Exception:  # noqa: BLE001 — نبود کلاینت نباید پروویژنینگ را متوقف کند
-        return _provision_order_impl(order_id)
-    with _ctx178:
-        return _provision_order_impl(order_id)
 
 
 def _server_password(server_id: int, username: str) -> Optional[str]:
@@ -478,53 +456,6 @@ def attach_reserve_for_admin(account_id: int, product_id: int,
                 "product": product.name,
                 "duration_days": acc.reserve_duration_days,
                 "volume_bytes": acc.reserve_volume_bytes}
-
-
-def grant_invite_gift_reserve(referrer_user_id: int, kind: str, milestone: int) -> Optional[dict]:
-    """فعال‌کردن هدیهٔ دعوت در رزرو معرف (نسخه 1.3.157): یک ماه پلن ۳۰ گیگ رایگان.
-
-    محصول هدیه = محصول فعال ۳۰ روزه با حجم ۳۰ گیگابایت. روی قدیمی‌ترین اکانت
-    فعال معرف که رزرو خالی دارد ثبت می‌شود؛ اگر محصول یا اکانت مناسبی نبود
-    None برمی‌گردد (و رویداد ثبت نمی‌شود تا در فرصت بعدی دوباره تلاش شود).
-    برمی‌گرداند: {account_id, username, product, telegram_id}.
-    """
-    with SessionLocal() as db:
-        product = (db.query(Product)
-                   .filter(Product.is_active.is_(True),
-                           Product.duration_days == 30,
-                           Product.volume_bytes == 30 * 1024 ** 3)
-                   .order_by(Product.id)
-                   .first())
-        if not product:
-            return None
-        accounts = (db.query(UserAccount)
-                    .filter(UserAccount.user_id == int(referrer_user_id),
-                            UserAccount.status == "active",
-                            UserAccount.is_extra.is_(False),
-                            UserAccount.is_test.is_(False))
-                    .order_by(UserAccount.id)
-                    .all())
-        acc = next((a for a in accounts if not a.reserve_product_id), None)
-        if not acc:
-            return None
-        ref_user = db.get(User, int(referrer_user_id))
-        acc.reserve_product_id = product.id
-        acc.reserve_duration_days = int(product.duration_days or 0)
-        acc.reserve_volume_bytes = int(product.volume_bytes or 0)
-        acc.reserve_order_id = None
-        db.add(AuditLog(
-            actor_type="system", action="invite_gift_granted",
-            entity="user_account", entity_id=acc.id,
-            detail={"referrer_user_id": int(referrer_user_id), "kind": kind,
-                    "milestone": int(milestone), "username": acc.username,
-                    "product": product.name,
-                    "duration_days": acc.reserve_duration_days,
-                    "volume_bytes": acc.reserve_volume_bytes,
-                    "source": "invite_gift"}))
-        db.commit()
-        return {"account_id": acc.id, "username": acc.username,
-                "product": product.name,
-                "telegram_id": ref_user.telegram_id if ref_user else None}
 
 
 def activate_reserve_package(account_id: int, actor_type: str = "system",
@@ -962,8 +893,7 @@ def _auto_import_unmatched(db, server_id: int, merged: dict, names: list,
             concurrent_limit=max(1, shared),
             volume_limit_bytes=int(volume_limits.get(name) or 0),
             expires_at=expiries.get(name),
-            volume_used_bytes=0, is_extra=False, is_imported=True,
-            comment=str(m.get("comment") or "")[:1000])
+            volume_used_bytes=0, is_extra=False, is_imported=True)
         _start = starts.get(name)
         if _start is not None:
             _kw["created_at"] = _start
@@ -985,8 +915,20 @@ def _auto_import_unmatched(db, server_id: int, merged: dict, names: list,
     return created
 
 
-def _merge_mikrotik_users(raw) -> dict:
-    """ادغام ردیف‌های خام UM+PPP به‌ازای نام کاربری (منطق مشترک فهرست زنده و سینک روزانه)."""
+def list_mikrotik_users_for_admin(server_id: int) -> dict:
+    """فهرست زنده کاربران روی MikroTik (User Manager + PPP Secret) با وضعیتشان در ربات.
+
+    کاربران دو منبع با نام کاربری یکی ادغام می‌شوند (کاربر غیرفعال است اگر در همه
+    منابع غیرفعال باشد). برای هر کاربر مشخص می‌شود در دیتابیس ربات هم هست یا نه
+    (با مالک تلگرام یا بدون مالک/ایمپورت‌شده). کاربران زنده‌ای که هنوز اکانت ربات
+    ندارند همین‌جا خودکار به‌صورت اکانت بدون مالک ثبت می‌شوند (نسخه 1.3.122).
+    برمی‌گرداند: {"server_id", "server_name", "items", "total", "errors"}.
+    """
+    server_id = int(server_id)
+    if hasattr(um, "fetch_existing_users"):
+        raw, fetch_errors = um.fetch_existing_users(server_id)
+    else:  # سازگاری با Mockهای قدیمی
+        raw, fetch_errors = um.import_existing_users(server_id), []
     merged: dict[str, dict] = {}
     for item in raw or []:
         if not isinstance(item, dict):
@@ -997,7 +939,7 @@ def _merge_mikrotik_users(raw) -> dict:
             continue
         m = merged.setdefault(name, {"username": name, "disabled": True,
                                      "sources": [], "shared_users": None,
-                                     "um_states": [], "um_profiles": [], "comment": ""})
+                                     "um_states": [], "um_profiles": []})
         _src = str(item.get("source") or "").strip()
         if _src and _src not in m["sources"]:
             m["sources"].append(_src)
@@ -1013,71 +955,6 @@ def _merge_mikrotik_users(raw) -> dict:
             for _v116 in item.get(_k116) or []:
                 if _v116 not in m[_k116]:
                     m[_k116].append(_v116)
-        # کامنت: میکروتیک (UM) اولویت دارد؛ PPP فقط اگر UM کامنتی نداشت (نسخه 1.3.151)
-        _cmt151 = str(item.get("comment") or "").strip()
-        if _cmt151 and (_src == "user-manager" or not m.get("comment")):
-            m["comment"] = _cmt151
-    return merged
-
-
-def _list_bot_accounts_for_admin(server_id: int) -> dict:
-    """فهرست کاربران سرور از دیتابیس ربات (نسخه 1.3.179) — بدون هیچ خواندن زنده‌ای.
-
-    کاربران MikroTik در سینک روزانه ساعت ۲۴ به اکانت ربات تبدیل می‌شوند، پس
-    فهرست‌ها و جستجوها از دیتابیس خوانده می‌شوند و ربات برای نمایش اطلاعات
-    مجبور نیست هر بار به MikroTik وصل شود.
-    """
-    server_id = int(server_id)
-    with SessionLocal() as db:
-        server = db.get(MikroTikServer, server_id)
-        server_name = server.name if server else f"سرور #{server_id}"
-        items = []
-        for a in db.scalars(select(UserAccount).where(
-                UserAccount.server_id == server_id)).all():
-            owner_tg = None
-            if a.user_id:
-                _owner = db.get(User, a.user_id)
-                owner_tg = _owner.telegram_id if _owner else None
-            reserve_name = None
-            if a.reserve_product_id:
-                _rp = db.get(Product, a.reserve_product_id)
-                reserve_name = _rp.name if _rp else None
-            _exp_cat = ("valid" if a.status == "active"
-                        and (a.expires_at is None or _aware(a.expires_at) > _now())
-                        else "expired")
-            items.append({
-                "username": str(a.username), "disabled": a.status != "active",
-                "sources": ["user-manager"],
-                "shared_users": int(a.concurrent_limit or 1),
-                "in_bot": True, "bot_account_id": a.id,
-                "owner_user_id": a.user_id, "owner_telegram_id": owner_tg,
-                "bot_status": a.status,
-                "has_reserve": bool(a.reserve_product_id),
-                "reserve_product_name": reserve_name,
-                "expiry_category": _exp_cat, "um_states": [], "um_profiles": [],
-                "comment": str(getattr(a, "comment", "") or ""),
-            })
-    items.sort(key=lambda i: str(i["username"]).lower())
-    return {"server_id": server_id, "server_name": server_name, "items": items,
-            "total": len(items), "errors": [], "live": False}
-
-
-def list_mikrotik_users_for_admin(server_id: int, live: bool = False) -> dict:
-    """فهرست کاربران سرور؛ پیش‌فرض از دیتابیس ربات (نسخه 1.3.179).
-
-    با live=True همان خواندن زنده قبلی انجام می‌شود — فقط وقتی صریحاً لازم
-    باشد (دکمه دستی مدیر/بازخوانی فوری): کاربران UM و PPP ادغام، کامنت‌ها
-    همگام و کاربران بدون اکانت ربات خودکار ایمپورت می‌شوند (نسخه 1.3.122).
-    برمی‌گرداند: {"server_id", "server_name", "items", "total", "errors", "live"}.
-    """
-    server_id = int(server_id)
-    if not live:
-        return _list_bot_accounts_for_admin(server_id)
-    if hasattr(um, "fetch_existing_users"):
-        raw, fetch_errors = um.fetch_existing_users(server_id)
-    else:  # سازگاری با Mockهای قدیمی
-        raw, fetch_errors = um.import_existing_users(server_id), []
-    merged = _merge_mikrotik_users(raw)
     with SessionLocal() as db:
         server = db.get(MikroTikServer, server_id)
         server_name = server.name if server else f"سرور #{server_id}"
@@ -1089,8 +966,7 @@ def list_mikrotik_users_for_admin(server_id: int, live: bool = False) -> dict:
                      "owner_telegram_id": None,
                      "bot_status": a.status, "bot_expires_at": a.expires_at,
                      "has_reserve": bool(a.reserve_product_id),
-                     "reserve_product_name": None,
-                     "comment": str(getattr(a, "comment", "") or "")}
+                     "reserve_product_name": None}
             if a.reserve_product_id:
                 _rp129 = db.get(Product, a.reserve_product_id)
                 _info["reserve_product_name"] = _rp129.name if _rp129 else None
@@ -1105,19 +981,6 @@ def list_mikrotik_users_for_admin(server_id: int, live: bool = False) -> dict:
         if _unmatched122:
             _auto_import_unmatched(db, server_id, merged, _unmatched122,
                                    by_name, by_lower)
-        # کامنت میکروتیک در ربات هم ذخیره می‌شود تا در صفحه اکانت دیده شود (نسخه 1.3.151)
-        _cmt_updates151 = []
-        for _n151, _m151 in merged.items():
-            _mtc151 = str(_m151.get("comment") or "")
-            _b151 = by_name.get(_n151) or by_lower.get(_n151.lower())
-            if _mtc151 and _b151 and _b151.get("comment") != _mtc151:
-                _cmt_updates151.append((int(_b151["account_id"]), _mtc151))
-        for _aid151, _mtc151 in _cmt_updates151:
-            _a151 = db.get(UserAccount, _aid151)
-            if _a151:
-                _a151.comment = _mtc151
-        if _cmt_updates151:
-            db.commit()
     items = []
     for name in sorted(merged, key=lambda n: n.lower()):
         m = merged[name]
@@ -1143,11 +1006,10 @@ def list_mikrotik_users_for_admin(server_id: int, live: bool = False) -> dict:
             "reserve_product_name": _bot.get("reserve_product_name") if _bot else None,
             "expiry_category": _exp_cat,
             "um_states": m["um_states"], "um_profiles": m["um_profiles"],
-            "comment": str(m.get("comment") or (_bot.get("comment") if _bot else "") or ""),
         })
     return {"server_id": server_id, "server_name": server_name,
             "items": items, "total": len(items),
-            "errors": list(fetch_errors or []), "live": True}
+            "errors": list(fetch_errors or [])}
 
 
 def delete_mikrotik_user_for_admin(server_id: int, username: str,
@@ -1399,8 +1261,7 @@ def transfer_account(account_id: int, new_server_id: int,
         _pure_test = (getattr(acc, "is_test", False)
                       and getattr(acc, "product_id", None) is None)
         _target_shared = _TEST_SHARED_USERS if _pure_test else _BOT_CREATED_SHARED_USERS
-        um.create_user(new_server.id, acc.username, password, profile, _target_shared,
-                       comment=str(getattr(acc, "comment", "") or ""))
+        um.create_user(new_server.id, acc.username, password, profile, _target_shared)
         try:
             um.delete_user(old_server_id, acc.username)
         except MikroTikClientError:
@@ -1468,8 +1329,7 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
                 volume_limit_bytes=int(volume_limits.get(name) or 0),
                 expires_at=expiries.get(name),
                 volume_used_bytes=0, is_extra=False,
-                is_imported=True,
-                comment=str(item.get("comment") or "")[:1000])
+                is_imported=True)
             # شروع سرویس روی MikroTik = end-time پروفایل منهای validity آن (پیش‌فرض ۳۰ روز)؛
             # نه تاریخ ایمپورت در ربات. اگر از سرور نیامد، پیش‌فرض دیتابیس (اکنون) می‌ماند.
             _start = starts.get(name)
@@ -1485,111 +1345,6 @@ def import_server_users(server_id: int, actor_id: Optional[int] = None) -> dict:
         db.commit()
         return {"imported": imported, "skipped": skipped, "total": len(raw),
                 "errors": fetch_errors}
-
-
-def refresh_account_comment(account_id: int) -> dict:
-    """همگام‌سازی کامنت یک اکانت با MikroTik (نسخه 1.3.151).
-
-    کامنت MikroTik اولویت دارد و در ربات ذخیره می‌شود؛ اگر MikroTik کامنتی
-    نداشت و در ربات کامنت ذخیره‌شده بود، همان روی MikroTik اضافه می‌شود.
-    برمی‌گرداند: {"account_id", "comment", "source": mikrotik|bot|unreachable}
-    """
-    with SessionLocal() as db:
-        acc = db.get(UserAccount, int(account_id))
-        if not acc:
-            raise ValueError("اکانت یافت نشد")
-        _sid, _uname = int(acc.server_id), str(acc.username)
-        _db_comment = str(getattr(acc, "comment", "") or "")
-    try:
-        _mt = um.get_user_comment(_sid, _uname)
-    except Exception:  # noqa: BLE001 — سرور در دسترس نبود؛ مقدار ربات می‌ماند
-        return {"account_id": int(account_id), "comment": _db_comment,
-                "source": "bot" if _db_comment else "unreachable"}
-    if _mt:
-        if _mt != _db_comment:
-            with SessionLocal() as db:
-                _a = db.get(UserAccount, int(account_id))
-                if _a:
-                    _a.comment = _mt
-                    db.commit()
-        return {"account_id": int(account_id), "comment": _mt, "source": "mikrotik"}
-    if _db_comment and _mt is not None:
-        try:
-            um.set_user_comment(_sid, _uname, _db_comment)
-        except Exception:  # noqa: BLE001 — در سینک دوره‌ای دوباره تلاش می‌شود
-            pass
-        return {"account_id": int(account_id), "comment": _db_comment, "source": "bot"}
-    return {"account_id": int(account_id), "comment": _db_comment,
-            "source": "bot" if _db_comment else "none"}
-
-
-def set_account_comment_for_admin(account_id: int, comment: str) -> dict:
-    """ثبت کامنت مدیر روی اکانت (نسخه 1.3.151؛ دیتابیس‌محور از نسخه 1.3.179).
-
-    کامنت در ربات ذخیره و (اگر متن خالی نباشد) همان لحظه روی MikroTik هم
-    نوشته می‌شود؛ خواندن لحظه‌ای کامنت از سرور حذف شده چون کامنت‌ها در سینک
-    روزانه ساعت ۲۴ با سرور همگام می‌شوند و نمایش‌ها از دیتابیس‌اند.
-    «-» یعنی پاک‌کردن کامنت ربات. برمی‌گرداند: {"comment", "source",
-    "pushed", "reachable"}.
-    """
-    _text = str(comment or "").strip()
-    if _text == "-":
-        _text = ""
-    _text = _text[:1000]
-    with SessionLocal() as db:
-        acc = db.get(UserAccount, int(account_id))
-        if not acc:
-            raise ValueError("اکانت یافت نشد")
-        _sid, _uname = int(acc.server_id), str(acc.username)
-        acc.comment = _text
-        db.commit()
-    _pushed = False
-    _reachable = False
-    if _text:
-        try:
-            _pushed = bool(um.set_user_comment(_sid, _uname, _text))
-            _reachable = _pushed
-        except Exception:  # noqa: BLE001 — در سینک روزانه دوباره تلاش می‌شود
-            _pushed = False
-    return {"account_id": int(account_id), "comment": _text, "source": "bot",
-            "pushed": _pushed, "reachable": _reachable}
-
-
-def set_server_user_comment_for_admin(server_id: int, username: str, comment: str) -> dict:
-    """ثبت کامنت مستقیم روی کاربر MikroTik از فهرست کاربران (نسخه 1.3.153؛ دیتابیس‌محور از 1.3.179).
-
-    اکانت ربات لازم نیست؛ اگر برای این کاربر اکانت ربات بود، کامنت در ربات هم
-    ذخیره می‌شود و در هر حال همان لحظه روی MikroTik نوشته می‌شود (حتی پاک‌کردن
-    با «-»). خواندن لحظه‌ای کامنت از سرور حذف شده؛ همگام‌سازی کامنت‌های موجود
-    در سینک روزانه ساعت ۲۴ انجام می‌شود.
-    برمی‌گرداند: {"server_id", "username", "account_id" (یا None), "comment",
-    "source", "pushed", "reachable"}.
-    """
-    _raw = str(comment or "").strip()
-    _clear = _raw == "-"
-    _text = "" if _clear else _raw[:1000]
-    _sid, _uname = int(server_id), str(username or "").strip()
-    _acc_id = None
-    with SessionLocal() as db:
-        _acc = (db.query(UserAccount)
-                .filter(UserAccount.server_id == _sid,
-                        func.lower(UserAccount.username) == _uname.lower())
-                .order_by(UserAccount.id)
-                .first())
-        if _acc:
-            _acc_id = int(_acc.id)
-            _acc.comment = _text
-            db.commit()
-    _pushed = False
-    _reachable = False
-    try:
-        _pushed = bool(um.set_user_comment(_sid, _uname, _text))
-        _reachable = _pushed
-    except Exception:  # noqa: BLE001 — در سینک روزانه دوباره تلاش می‌شود
-        _pushed = False
-    return {"server_id": _sid, "username": _uname, "account_id": _acc_id,
-            "comment": _text, "source": "bot", "pushed": _pushed,
-            "reachable": _reachable}
 
 
 def refresh_account_expiry_from_server(account_id: int) -> Optional[datetime]:

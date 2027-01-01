@@ -39,51 +39,11 @@ from app.bot.i18n import (
     ACCOUNT_READY, BUY_TITLE, INSUFFICIENT_BALANCE, MY_ACCOUNTS_TITLE,
     PAYMENT_APPROVED, PAYMENT_RECEIPT_SENT, REFERRAL_TITLE, WALLET_TITLE,
 )
-from app.bot.keyboards import (back_only, list_keyboard, main_menu, menu,
-                                 product_list, referral_prompt_keyboard, two_col)
+from app.bot.keyboards import (back_only, list_keyboard, menu, product_list,
+                                 referral_prompt_keyboard, two_col)
 from app.services import referral as referral_svc
 
 TX_FA = {"credit": "واریز", "debit": "برداشت", "adjust": "اصلاح موجودی"}
-
-
-def _pv_tg(context, tg_id):
-    """هویت مؤثر در «حالت نما» (نسخه 1.3.166): اگر مدیر اصلی در نمای کاربر/
-    مدیر میانی باشد، شناسه شخصِ تحت نما برمی‌گردد؛ وگرنه همان tg_id واقعی."""
-    try:
-        _pv = ((context.user_data or {}).get("pv") or {}) if context is not None else {}
-    except Exception:  # noqa: BLE001
-        _pv = {}
-    return int(_pv["tg"]) if _pv.get("tg") else tg_id
-
-
-async def _show_pv_user_home(update: Update, context, tg_id: int):
-    """خانه «نمای کاربر» (نسخه 1.3.166): منوی کاربریِ شخصِ تحت نما + دکمه خروج.
-
-    نمای کلی (با حساب خود مدیر): منوی ساده کاربر بدون دکمه‌های مدیریت/نمایندگی.
-    نمای کاربر مشخص: همان منوی واقعی همان کاربر.
-    """
-    _pv = ((context.user_data or {}).get("pv") or {}) if context is not None else {}
-    _banner = (_pv.get("banner")
-               or "👁 حالت نما فعال است — اقدامات در این نما واقعی‌اند.")
-    if _pv.get("generic"):
-        _rows = [list(r) for r in main_menu(is_admin=False, is_seller=False).inline_keyboard]
-        _rows.append([InlineKeyboardButton("🏠 شروع مجدد", callback_data="main")])
-    else:
-        _rows = [list(r) for r in common.build_main_keyboard(tg_id).inline_keyboard]
-    _rows.append([InlineKeyboardButton(
-        "⏹ خروج از حالت نما و بازگشت به پنل مدیریت", callback_data="pv:exit")])
-    _kb = InlineKeyboardMarkup(_rows)
-    if is_maintenance() and not is_admin(tg_id):
-        text = f"{_banner}\n\n" + maintenance_text()
-    else:
-        with SessionLocal() as db:
-            first = db.scalar(select(User.first_name).where(User.telegram_id == tg_id))
-        text = f"{_banner}\n\n" + common.welcome_text(first)
-        _summary = common.user_accounts_summary(tg_id)
-        if _summary:
-            text += f"\n\n{_summary}"
-        text += f"\n\n📅 تاریخ امروز: {common.jalali_today_text()}"
-    await safe_edit(update.callback_query, text, reply_markup=_kb)
 
 
 # ---------------------------------------------------------------------------
@@ -204,7 +164,7 @@ async def _show_servers(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     reply_markup=menu(rows, "buy"))
 
 
-async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE, tg_id=None):
+async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     pid = context.user_data.get("buy_pid")
     coupon = context.user_data.get("coupon_code")
     lines = "💳 روش پرداخت را انتخاب کنید:"
@@ -221,57 +181,40 @@ async def _show_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE, tg_i
                 if _cp and _cp.active:
                     _cd = int(_est_due * _cp.percent / 100) if _cp.percent else int(_cp.fixed or 0)
                     _est_due -= min(_cd, _est_due)
-            _u = db.scalar(stmt_user(
-                tg_id or _pv_tg(context, update.callback_query.from_user.id)))
+            _u = db.scalar(stmt_user(update.callback_query.from_user.id))
             _uid = _u.id if _u else None
             _dp = referral_svc.discount_percent() if (
                 _u and (_u.referrer_id or _u.support_admin_id)) else 0.0
             if _dp:
-                lines += (f"🎁 بازگشت معرف شما ({_dp:g}٪) تخفیف مستقیم نیست و از مبلغ خرید کم نمی‌شود؛ "
-                          "پس از پرداخت موفق، به کیف پول‌تان واریز می‌گردد و در خرید بعدی "
-                          "فقط اگر خودتان تأیید کنید از مبلغ کسر می‌شود.\n")
+                lines += (f"🎁 تخفیف معرف شما ({_dp:g}٪) پس از پرداخت موفق به کیف پول‌تان "
+                          "واریز می‌شود و در خرید بعدی می‌توانید آن را از مبلغ کل کم کنید.\n")
             if context.user_data.get("mode") == "renew":
                 lines += "🔄 با این تمدید، مصرف اکانت شما صفر می‌شود.\n"
             if context.user_data.get("mode") == "reserve":
                 lines += "📦 این خرید «بسته رزرو» است: وقتی بسته فعلی تمام شود خودکار فعال می‌شود.\n"
             lines += "\n💳 روش پرداخت را انتخاب کنید:"
-    # سؤال صریح «موجودی کیف پول را از مبلغ خرید کم کنم؟» (نسخه 1.3.165؛
-    # کسر اختیاری از 1.3.94) — پیش‌فرض «نه» است و از کاربر بله/نه پرسیده می‌شود:
-    # بله + موجودی کافی ← خرید کامل با کیف پول؛ بله + موجودی ناکافی ← کسر
-    # موجودی و پرداخت باقی‌مانده با کارت؛ نه ← بدون کیف پول، کل مبلغ پرداخت می‌شود.
+    # کسر اختیاری موجودی کیف پول از مبلغ کل (نسخه 1.3.94) — پیش‌فرض خاموش است.
     _balance = wallet_svc.get_balance(_uid) if _uid else 0
     _use_wallet = bool(context.user_data.get("use_wallet_balance"))
     if _balance > 0:
         lines += f"\n💳 موجودی کیف پول شما: {rial(_balance)}"
-        lines += "\n❓ موجودی کیف پول را از مبلغ خرید کم کنم؟"
         if _use_wallet:
             _deduct = min(_balance, _est_due)
-            if _deduct >= _est_due:
-                lines += ("\n✅ پاسخ شما «بله» است: کل مبلغ از کیف پول پرداخت می‌شود "
-                          "و خرید کامل می‌گردد.")
-            else:
-                lines += (f"\n✅ پاسخ شما «بله» است: {rial(_deduct)} از کیف پول کسر می‌شود "
-                          f"و باقی‌مانده ({rial(_est_due - _deduct)}) را با روش پرداختی "
-                          "انتخابی (کارت‌به‌کارت) پرداخت می‌کنید.")
-        else:
-            lines += (f"\n⭕ پاسخ شما «نه» است: از کیف پول استفاده نمی‌شود و کل مبلغ "
-                      f"({rial(_est_due)}) با روش پرداختی انتخابی پرداخت می‌گردد.")
+            lines += (f"\n✅ کسر از کیف پول: {rial(_deduct)} — باقی‌مانده "
+                      f"({rial(max(_est_due - _deduct, 0))}) با روش پرداختی انتخابی پرداخت می‌شود.")
     _rows = [[("💳 پرداخت از کیف پول", "pay_wallet"), ("🏦 کارت به کارت", "pay_card")]]
     if _balance > 0:
-        _rows.append([
-            (f"{'✅' if _use_wallet else '⭕'} بله — از کیف پول کم کن", "usewallet:yes"),
-            (f"{'✅' if not _use_wallet else '⭕'} نه — بدون استفاده از کیف پول",
-             "usewallet:no"),
-        ])
+        _rows.append([(
+            f"{'✅' if _use_wallet else '⭕'} کسر موجودی از مبلغ کل: "
+            f"{'روشن' if _use_wallet else 'خاموش'}", "usewallet")])
     _rows.append([("🎟 وارد کردن کد تخفیف", "coupon")])
     kb = menu(_rows, "main")
     await safe_edit(update.callback_query, lines, reply_markup=kb)
 
 
-async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE, method: str,
-                             tg_id=None):
+async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE, method: str):
     q = update.callback_query
-    tg_id = tg_id or _pv_tg(context, q.from_user.id)
+    tg_id = q.from_user.id
     if _maint_blocked(update, tg_id):
         await _show_maintenance(update)
         return
@@ -342,10 +285,8 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
             context.user_data.pop("use_wallet_balance", None)
             await safe_edit(
                 q, card_payment_lines(order_amount - wallet_used, tg_id)
-                + f"\n\n💳 چون پاسخ شما «بله» بود، مبلغ {rial(wallet_used)} از کیف پول شما کسر شد "
-                  f"(مانده کیف پول شما پس از کسر: {rial(wallet_svc.get_balance(user_id))}) و "
-                  f"باقی‌مانده ({rial(order_amount - wallet_used)}) را کارت‌به‌کارت پرداخت کنید."
-                  f"\nشماره سفارش: {order_id}\n"
+                + f"\n\n💳 مبلغ {rial(wallet_used)} از کیف پول شما کسر شد و باقی‌مانده را "
+                  f"کارت‌به‌کارت پرداخت کنید.\nشماره سفارش: {order_id}\n"
                   "پس از تأیید رسید، سفارش فعال می‌شود؛ در صورت رد رسید، مبلغ کیف پول بازگردانده می‌شود.",
                 reply_markup=common.card_copy_keyboard("main", tg_id),
                 parse_mode="HTML")
@@ -355,12 +296,7 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
         else:
             context.user_data.pop("coupon_code", None)
             context.user_data.pop("use_wallet_balance", None)
-            _nowallet165 = ""
-            if not use_wallet and wallet_svc.get_balance(user_id) > 0:
-                _nowallet165 = ("\n⭕ چون پاسخ شما «نه» بود، از کیف پول استفاده نشد و "
-                                f"کل مبلغ ({rial(order_amount)}) را با کارت پرداخت کنید.")
             await safe_edit(q, card_payment_lines(order_amount, tg_id)
-                            + _nowallet165
                             + f"\n\nشماره سفارش: {order_id}",
                             reply_markup=common.card_copy_keyboard("main", tg_id),
                             parse_mode="HTML")
@@ -400,14 +336,8 @@ async def _finalize_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE,
     context.user_data.pop("use_wallet_balance", None)
     mark_paid(order_id)
 
-    _credit_note = ""
-    if method == "wallet":
-        _credit_note += ("\n💳 کل مبلغ از کیف پول شما پرداخت شد. مانده کیف پول: "
-                         f"{rial(wallet_svc.get_balance(user_id))}")
-    if _ref_credit > 0:
-        _credit_note += (f"\n🎁 بازگشت خرید با معرف ({rial(_ref_credit)}) — تخفیف مستقیم از مبلغ کم نشد؛ "
-                         "پس از خرید موفق به کیف پول شما واریز شد و در خرید بعدی "
-                         "فقط با تأیید شما از مبلغ کسر می‌شود.")
+    _credit_note = (f"\n🎁 تخفیف معرف ({rial(_ref_credit)}) به کیف پول شما واریز شد و در "
+                    "خرید بعدی قابل کسر است." if _ref_credit > 0 else "")
     if mode != "renew":
         _renew_note = ""
     elif result.get("usage_zeroed"):
@@ -742,46 +672,19 @@ async def _show_referral(update: Update, context, tg_id: int):
             User.referrer_id == uid)) or 0
         earned = db.scalar(select(func.coalesce(func.sum(Commission.amount), 0)).where(
             Commission.beneficiary_user_id == uid, Commission.status == "paid")) or 0
-        _purchasers157 = db.scalar(select(func.count(func.distinct(Order.user_id))).where(
-            Order.referrer_id == uid, Order.status.in_(["paid", "completed"]),
-            Order.product_id.is_not(None))) or 0
-        _myref162 = db.scalar(select(User.referrer_id).where(User.id == uid)) if uid else None
     me = await context.bot.get_me()
-    link = f"https://t.me/{me.username}?start=ref_{tg_id}"
+    link = f"https://t.me/{me.username}?start=ref={tg_id}"
     _rw = referral_svc.reward_percent()
     _dc = referral_svc.discount_percent()
-    _rules165 = ""
-    if _rw:
-        _rules165 += (f"\n🎁 پاداش شما از هر خریدِ دعوت‌شده‌ها: {_rw:g}٪ مبلغ پرداختی — "
-                      "پس از خرید موفق به کیف پول شما واریز می‌شود\n")
-    if _dc:
-        _rules165 += (f"🎁 بازگشت به کیف پول دعوت‌شده: {_dc:g}٪ مبلغ پرداختی — تخفیف مستقیم "
-                      "از مبلغ خرید کم نمی‌شود؛ پس از خرید موفق به کیف پول دعوت‌شده واریز "
-                      "می‌گردد تا در خرید بعدی فقط اگر خودش تأیید کند از مبلغ کسر شود\n")
-    _rules = _rules165
-    _gift157 = (f"\n🎁 هدیه دعوت: به‌ازای هر ۵ دعوت‌شده‌ای که خرید کند، یک ماه پلن ۳۰ گیگ رایگان در رزرو اکانت شما فعال می‌شود\n"
-                f"🔄 به‌ازای مجموع هر {referral_svc.renewal_gift_every()} تمدیدِ دعوت‌شده‌های شما هم همان هدیه دوباره داده می‌شود\n")
-    # لینک دعوت قابل کپی: داخل <code> (با ضربه کپی می‌شود) + دکمه کپی اختصاصی (نسخه 1.3.158، مثل پنل نماینده)
-    _copy_rows158 = []
-    try:
-        from telegram import CopyTextButton
-        _copy_rows158.append([InlineKeyboardButton(
-            "📋 کپی لینک دعوت", copy_text=CopyTextButton(text=link))])
-    except Exception:  # noqa: BLE001 — PTB قدیمی بدون copy_text؛ لینک <code> با ضربه کپی می‌شود
-        pass
-    _kb_rows158 = list(_copy_rows158)
-    if uid and not _myref162:
-        # کاربر بدون معرف (مثلاً با لینک اصلی آمده و رد کرده) می‌تواند بعداً از همین‌جا معرفش را انتخاب کند (نسخه 1.3.162)
-        _kb_rows158.append([InlineKeyboardButton("🎁 ثبت معرف من", callback_data="setref")])
-    _kb_rows158.append([InlineKeyboardButton("📱 ثبت/ویرایش شماره موبایل من",
-                                             callback_data="setphone")])
-    _kb_rows158.append([InlineKeyboardButton("🔙 بازگشت", callback_data="main"),
-                        InlineKeyboardButton("🏠 شروع مجدد", callback_data="main")])
+    _rules = ""
+    if _rw or _dc:
+        _rules = (f"\n🎁 پاداش شما از هر خریدِ دعوت‌شده‌ها: {_rw:g}٪ مبلغ پرداختی\n"
+                  f"🏷 تخفیفی که دعوت‌شده‌های شما می‌گیرند: {_dc:g}٪\n")
     await safe_edit(update.callback_query,
-                    REFERRAL_TITLE + f"\n\n👥 دعوت‌شده‌ها: {invited} — خریدکرده‌ها: {_purchasers157}\n"
-                    f"🎁 پورسانت دریافتی: {rial(earned)}\n{_rules}{_gift157}\nلینک دعوت شما:\n<code>{link}</code>",
-                    parse_mode="HTML",
-                    reply_markup=InlineKeyboardMarkup(_kb_rows158))
+                    REFERRAL_TITLE + f"\n\n👥 دعوت‌شده‌ها: {invited}\n"
+                    f"🎁 پورسانت دریافتی: {rial(earned)}\n{_rules}\nلینک دعوت شما:\n{link}",
+                    reply_markup=menu(
+                        [[("📱 ثبت/ویرایش شماره موبایل من", "setphone")]], "main"))
 
 
 async def _show_tutorials_os(update: Update):
@@ -997,7 +900,7 @@ async def _show_seller_link(update: Update, context, tg_id: int):
         invited = db.scalar(select(func.count(User.id)).where(
             User.referrer_id == seller_user_id)) or 0
     me = await context.bot.get_me()
-    link = f"https://t.me/{me.username}?start=ref_{seller.telegram_id}"
+    link = f"https://t.me/{me.username}?start=ref={seller.telegram_id}"
     _rows = []
     try:
         from telegram import CopyTextButton
@@ -1068,9 +971,6 @@ async def _show_seller_receipts(update: Update, tg_id: int, notice: str | None =
                     reply_markup=menu(rows, "seller"))
 
 
-_RECEIPT_PROVISION_TIMEOUT_SEC = 240
-
-
 async def _review_seller_receipt(update: Update, context, receipt_id: int,
                                  act: str, tg_id: int):
     """تأیید/رد رسید مشتری نماینده از پنل نماینده (نسخه 1.3.103)."""
@@ -1079,14 +979,6 @@ async def _review_seller_receipt(update: Update, context, receipt_id: int,
     if not seller:
         await safe_edit(q, "⛔ شما نماینده فروش نیستید.", reply_markup=back_only("main"))
         return
-    # نسخه 1.3.182: تأیید نماینده مستقیم وارد ساخت سرویس مشتری می‌شود؛ همان
-    # لحظه فقط وضعیت «در حال ساخت» نشان داده می‌شود (بدون مرحله بررسی میانی).
-    if act == "a":
-        try:
-            await safe_edit(q, f"🔨 در حال ساخت سرویس مشتری رسید #{receipt_id} روی MikroTik؛ لطفاً صبر کنید...",
-                            reply_markup=back_only("seller"))
-        except Exception:  # noqa: BLE001 — پیام وضعیت نباید ساخت سرویس را متوقف کند
-            pass
     with SessionLocal() as db:
         pr = db.get(PaymentReceipt, receipt_id)
         if not pr or pr.status != "pending":
@@ -1094,11 +986,6 @@ async def _review_seller_receipt(update: Update, context, receipt_id: int,
             return
         order = db.get(Order, pr.order_id)
         user = db.get(User, pr.user_id)
-        if not order or not user:
-            await _show_seller_receipts(
-                update, tg_id,
-                notice="⛔ سفارش یا کاربر این رسید در دیتابیس یافت نشد.")
-            return
         seller_user_id = db.scalar(select(User.id).where(
             User.telegram_id == seller.telegram_id))
         _mine = bool(order and (order.seller_id == seller.id
@@ -1137,57 +1024,6 @@ async def _review_seller_receipt(update: Update, context, receipt_id: int,
             return
 
     if is_charge:
-        try:
-            if not already_credited:
-                wallet_svc.credit(user_id, amount, "receipt", receipt_id)
-            mark_paid(order_id, paid_by=tg_id)
-            with SessionLocal() as db:
-                pr = db.get(PaymentReceipt, receipt_id)
-                if pr:
-                    pr.status = "approved"
-                    pr.reviewed_by_seller_id = seller.id
-                    db.commit()
-        except Exception as e:  # noqa: BLE001 — علت دقیق خطا به نماینده نمایش داده شود (نسخه 1.3.173)
-            await _show_seller_receipts(
-                update, tg_id,
-                notice=f"⚠️ ثبت نهایی رسید #{receipt_id} خطا داد؛ رسید همچنان در انتظار است و می‌توانید دوباره تأیید کنید:\n{e}")
-            return
-        try:
-            await context.bot.send_message(
-                chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.",
-                reply_markup=common.result_keyboard(user_tg, "wallet"))
-        except Exception:  # noqa: BLE001
-            pass
-        _ok_notice173 = f"✅ رسید #{receipt_id} تأیید شد و کیف پول شارژ شد."
-        try:
-            await _show_seller_receipts(update, tg_id, notice=_ok_notice173)
-        except Exception:  # noqa: BLE001 — خطای نمایش فهرست نباید تأیید انجام‌شده را خطادار نشان دهد
-            await safe_edit(q, _ok_notice173, reply_markup=back_only("seller"))
-        return
-
-    result = None
-    for _prov_attempt176 in range(2):
-        try:
-            result = await asyncio.wait_for(
-                asyncio.to_thread(provision_order, order_id),
-                timeout=_RECEIPT_PROVISION_TIMEOUT_SEC)
-            break
-        except TimeoutError:
-            await _show_seller_receipts(
-                update, tg_id,
-                notice=f"⏳ فعال‌سازی رسید #{receipt_id} روی MikroTik طول کشید و کامل نشد؛ رسید همچنان در انتظار است. اتصال سرور را بررسی کنید و دوباره تأیید بزنید.")
-            return
-        except Exception as e:  # noqa: BLE001 — MikroTikClientError و هر خطای دیگر پروویژنینگ (نسخه 1.3.173)
-            # تایم‌اوت اتصال روی لینک پرتردد گذرا است؛ کل پروویژنینگ یک بار دیگر تلاش شود (نسخه 1.3.176)
-            _is_timeout176 = ("timed out" in str(e).lower() or "timeout" in str(e).lower())
-            if _prov_attempt176 == 0 and _is_timeout176:
-                await asyncio.sleep(5)
-                continue
-            await _show_seller_receipts(
-                update, tg_id,
-                notice=f"⚠️ فعال‌سازی سرویس ناموفق بود، رسید همچنان در انتظار است:\n{e}")
-            return
-    try:
         if not already_credited:
             wallet_svc.credit(user_id, amount, "receipt", receipt_id)
         mark_paid(order_id, paid_by=tg_id)
@@ -1197,80 +1033,51 @@ async def _review_seller_receipt(update: Update, context, receipt_id: int,
                 pr.status = "approved"
                 pr.reviewed_by_seller_id = seller.id
                 db.commit()
-    except Exception as e:  # noqa: BLE001 — سرویس فعال شده؛ ثبت نهایی با تأیید دوباره کامل می‌شود
+        try:
+            await context.bot.send_message(
+                chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.",
+                reply_markup=common.result_keyboard(user_tg, "wallet"))
+        except Exception:  # noqa: BLE001
+            pass
+        await _show_seller_receipts(
+            update, tg_id, notice=f"✅ رسید #{receipt_id} تأیید شد و کیف پول شارژ شد.")
+        return
+
+    try:
+        result = await asyncio.to_thread(provision_order, order_id)
+    except MikroTikClientError as e:
         await _show_seller_receipts(
             update, tg_id,
-            notice=f"⚠️ سرویس فعال شد ولی ثبت نهایی رسید #{receipt_id} خطا داد؛ رسید در انتظار ماند و با تأیید دوباره کامل می‌شود:\n{e}")
+            notice=f"⚠️ پروویژنینگ روی MikroTik ناموفق بود، رسید همچنان در انتظار است:\n{e}")
         return
-    expiry = fmt_dt(result.get("expires_at"))
-    _uname173 = str(result.get("username") or "")
-    _pass173 = str(result.get("password") or "")
-    try:
-        await common.deliver_account(
-            context.bot, user_tg, result,
-            intro_text=PAYMENT_APPROVED.format(username=_uname173, expiry=expiry),
-            with_credentials=not common.credentials_locked(result))
-    except Exception:  # noqa: BLE001 — تحویل کاربر نباید تأیید ثبت‌شده را خراب کند
-        pass
-    _ok_notice173 = (f"✅ رسید #{receipt_id} تأیید و سرویس مشتری فعال شد.\n"
-                     f"نام کاربری: {_uname173}\n🔑 رمز عبور: {_pass173}\nانقضا: {expiry}")
-    try:
-        await _show_seller_receipts(update, tg_id, notice=_ok_notice173)
-    except Exception:  # noqa: BLE001 — خطای نمایش فهرست نباید تأیید انجام‌شده را خطادار نشان دهد
-        await safe_edit(q, _ok_notice173, reply_markup=back_only("seller"))
+    if not already_credited:
+        wallet_svc.credit(user_id, amount, "receipt", receipt_id)
+    mark_paid(order_id, paid_by=tg_id)
+    with SessionLocal() as db:
+        pr = db.get(PaymentReceipt, receipt_id)
+        if pr:
+            pr.status = "approved"
+            pr.reviewed_by_seller_id = seller.id
+            db.commit()
+    expiry = fmt_dt(result["expires_at"])
+    await common.deliver_account(
+        context.bot, user_tg, result,
+        intro_text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry),
+        with_credentials=not common.credentials_locked(result))
+    await _show_seller_receipts(
+        update, tg_id,
+        notice=f"✅ رسید #{receipt_id} تأیید و سرویس مشتری فعال شد.\n"
+               f"نام کاربری: {result['username']}\n🔑 رمز عبور: {result['password']}\nانقضا: {expiry}")
 
 
 # ---------------------------------------------------------------------------
 # روتر Callback سمت کاربر
 # ---------------------------------------------------------------------------
-async def _notify_identity_request(context, req: dict) -> None:
-    """اعلان درخواست تأیید هویت جدید برای پشتیبان فروش و مدیرهای اصلی (نسخه 1.3.155).
-
-    از مسیر «درخواست تأیید هویت از مدیر» در صفحه اکانت و از دکمهٔ «درخواست
-    تأیید مدیریت» در نتیجهٔ جستجوی اکانت قبلی (claimidv) مشترکاً استفاده می‌شود.
-    """
-    _recipients = set()
-    if req.get("support_admin_telegram_id"):
-        _recipients.add(int(req["support_admin_telegram_id"]))
-    _recipients.update(int(x) for x in settings.super_admin_ids)
-    with SessionLocal() as db:
-        _recipients.update(int(t) for t in db.scalars(select(Admin.telegram_id).where(
-            Admin.is_super.is_(True), Admin.is_active.is_(True))).all())
-    _kb_idv = InlineKeyboardMarkup([[
-        InlineKeyboardButton("✅ تأیید هویت و تحویل کانفیگ",
-                             callback_data=f"adm:idvok:{req['id']}"),
-        InlineKeyboardButton("❌ رد درخواست",
-                             callback_data=f"adm:idvno:{req['id']}"),
-    ]])
-    _idv_text = (
-        "🪪 درخواست تأیید هویت جدید\n"
-        f"👤 اکانت: {req['username']}\n"
-        "این اکانت با جستجو در ربات ثبت شده و کانفیگ/یوزر/پسورد آن قفل است.\n"
-        "✅ با تأیید شما، کانفیگ و یوزر/پسورد برای کاربر ارسال می‌شود.")
-    for _rtg in _recipients:
-        try:
-            common.track_sent_message(_rtg, await context.bot.send_message(
-                chat_id=_rtg, text=_idv_text, reply_markup=_kb_idv))
-        except Exception:  # noqa: BLE001
-            continue
-
-
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                           data: str, tg_id: int) -> bool:
     q = update.callback_query
-    if data == "pv:exit":
-        # پشتیبان خروج از حالت نما (مسیر اصلی در روتر main.py است؛ نسخه 1.3.166)
-        _pvx = ((context.user_data or {}).get("pv") or {})
-        (context.user_data or {}).pop("pv", None)
-        clear_state(context)
-        from app.bot import admin_handlers as _ah_pvx
-        await _ah_pvx.handle_callback(update, context, "admin",
-                                      int(_pvx.get("real_tg") or tg_id))
-    elif data == "main":
-        if (context.user_data or {}).get("pv"):
-            await _show_pv_user_home(update, context, tg_id)
-        else:
-            await show_main(update, tg_id)
+    if data == "main":
+        await show_main(update, tg_id)
     elif data == "buy":
         if _maint_blocked(update, tg_id):
             await _show_maintenance(update)
@@ -1288,28 +1095,23 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _show_servers(update, context)
     elif data.startswith("renewprod:"):
         context.user_data["buy_pid"] = int(data.split(":")[1])
-        await _show_confirm(update, context, tg_id)
+        await _show_confirm(update, context)
     elif data.startswith("reserveprod:"):
         context.user_data["buy_pid"] = int(data.split(":")[1])
-        await _show_confirm(update, context, tg_id)
+        await _show_confirm(update, context)
     elif data.startswith("server:"):
         context.user_data["buy_sid"] = int(data.split(":")[1])
-        await _show_confirm(update, context, tg_id)
+        await _show_confirm(update, context)
     elif data == "coupon":
         set_state(context, "coupon_code")
         await safe_edit(q, "🎟 کد تخفیف را ارسال کنید:", reply_markup=back_only("main"))
-    elif data.startswith("usewallet:"):
-        # پاسخ صریح به سؤال «موجودی کیف پول را از مبلغ خرید کم کنم؟» (نسخه 1.3.165)
-        context.user_data["use_wallet_balance"] = data.split(":", 1)[1] == "yes"
-        await _show_confirm(update, context, tg_id)
     elif data == "usewallet":
         context.user_data["use_wallet_balance"] = not bool(
             context.user_data.get("use_wallet_balance"))
-        await _show_confirm(update, context, tg_id)
+        await _show_confirm(update, context)
     elif data in ("pay_wallet", "pay_card"):
         await _finalize_purchase(
-            update, context, method="wallet" if data == "pay_wallet" else "card",
-            tg_id=tg_id)
+            update, context, method="wallet" if data == "pay_wallet" else "card")
     elif data == "renew":
         if _maint_blocked(update, tg_id):
             await _show_maintenance(update)
@@ -1381,7 +1183,30 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                    "پس از تأیید، کانفیگ و یوزر/پسورد همین‌جا تحویل داده می‌شود.",
                 reply_markup=back_only(f"acc:{acc_id}"))
             return True
-        await _notify_identity_request(context, _req)
+        _recipients = set()
+        if _req.get("support_admin_telegram_id"):
+            _recipients.add(int(_req["support_admin_telegram_id"]))
+        _recipients.update(int(x) for x in settings.super_admin_ids)
+        with SessionLocal() as db:
+            _recipients.update(int(t) for t in db.scalars(select(Admin.telegram_id).where(
+                Admin.is_super.is_(True), Admin.is_active.is_(True))).all())
+        _kb_idv = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ تأیید هویت و تحویل کانفیگ",
+                                 callback_data=f"adm:idvok:{_req['id']}"),
+            InlineKeyboardButton("❌ رد درخواست",
+                                 callback_data=f"adm:idvno:{_req['id']}"),
+        ]])
+        _idv_text = (
+            "🪪 درخواست تأیید هویت جدید\n"
+            f"👤 اکانت: {_req['username']}\n"
+            "این اکانت با جستجو در ربات ثبت شده و کانفیگ/یوزر/پسورد آن قفل است.\n"
+            "✅ با تأیید شما، کانفیگ و یوزر/پسورد برای کاربر ارسال می‌شود.")
+        for _rtg in _recipients:
+            try:
+                common.track_sent_message(_rtg, await context.bot.send_message(
+                    chat_id=_rtg, text=_idv_text, reply_markup=_kb_idv))
+            except Exception:  # noqa: BLE001
+                continue
         await safe_edit(
             q, "✅ درخواست تأیید هویت شما برای مدیر ارسال شد.\n"
                "پس از تأیید مدیر، کانفیگ و یوزر/پسورد همین‌جا تحویل داده می‌شود؛ "
@@ -1429,57 +1254,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _show_account_detail(update, tg_id, int(data.split(":")[1]))
     elif data == "referral":
         await _show_referral(update, context, tg_id)
-    elif data.startswith("refpickmt:"):
-        # انتخاب معرف از کاربران زنده میکروتیک توسط کاربر (نسخه 1.3.164)
-        _uid164 = user_id_by_tg(tg_id)
-        _pp164 = data.split(":", 2)
-        _ok164, _msg164 = referral_svc.user_set_referrer_to_mikrotik_user(
-            _uid164, int(_pp164[1]), _pp164[2] if len(_pp164) > 2 else "")
-        clear_state(context)
-        if _ok164:
-            await safe_edit(q, "✅ معرف شما ثبت شد.",
-                            reply_markup=result_keyboard(tg_id, "referral"))
-        else:
-            await safe_edit(q, f"⚠️ {_msg164}"
-                            + ("" if "مدیریت" in _msg164 else
-                               "؛ اگر معرف شما قبلاً ثبت شده، تغییر آن فقط توسط مدیریت انجام می‌شود."),
-                            reply_markup=result_keyboard(tg_id, "referral"))
-        return True
-    elif data.startswith("refpick:"):
-        # انتخاب معرف از لیست نتایج جستجوی کاربر (نسخه 1.3.162)؛ تغییر بعدی فقط با مدیریت
-        _uid162 = user_id_by_tg(tg_id)
-        _ok162 = referral_svc.set_referrer_by_telegram_id(
-            _uid162, int(data.split(":")[1]))
-        clear_state(context)
-        if _ok162:
-            await safe_edit(q, "✅ معرف شما ثبت شد.",
-                            reply_markup=result_keyboard(tg_id, "referral"))
-        else:
-            await safe_edit(q, "⚠️ ثبت معرف انجام نشد؛ اگر معرف شما قبلاً ثبت شده باشد، "
-                            "تغییر آن فقط توسط مدیریت انجام می‌شود.",
-                            reply_markup=result_keyboard(tg_id, "referral"))
-        return True
-    elif data == "setref":
-        # ثبت معرف (فقط وقتی هنوز معرف ندارد) از پنل معرفی — بعداً فقط مدیریت عوض می‌کند (نسخه 1.3.162)
-        _uid162 = user_id_by_tg(tg_id)
-        with SessionLocal() as _db162:
-            _me162 = _db162.get(User, _uid162) if _uid162 else None
-            _has_ref162 = bool(_me162 and _me162.referrer_id)
-        if _has_ref162:
-            await safe_edit(q, "🎁 معرف شما قبلاً ثبت شده است و فقط توسط مدیریت قابل تغییر است.",
-                            reply_markup=back_only("referral"))
-            return True
-        set_state(context, "ref_ask")
-        await safe_edit(q, "👤 نام کاربری تلگرام (مثلاً @username)، شماره موبایل یا بخشی از نام معرفتان را ارسال کنید:\n"
-                        "اگر چند کاربر پیدا شود، از لیست انتخاب می‌کنید.",
-                        reply_markup=back_only("referral"))
-        return True
     elif data.startswith("ref:"):
         _uid = user_id_by_tg(tg_id)
         if data == "ref:yes":
             set_state(context, "ref_ask")
-            await safe_edit(q, "👤 نام کاربری تلگرام (مثلاً @username) یا شماره موبایل معرفتان را ارسال کنید:\n"
-                            "بخشی از نام را هم بفرستید تا از لیست انتخاب کنید.",
+            await safe_edit(q, "👤 نام کاربری تلگرام (مثلاً @username) یا شماره موبایل معرفتان را ارسال کنید:",
                             reply_markup=back_only("main"))
         else:  # ref:no / ref:later
             if _uid:
@@ -1535,44 +1314,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                            "🔒 تا انجام ۲ تمدید یا تأیید هویت توسط مدیر، کانفیگ و رمز عبور نمایش داده نمی‌شود و فقط امکان تمدید فعال است.\n"
                            "از بخش «اکانت‌های من» می‌توانید اکانت را تمدید کنید یا «درخواست تأیید هویت» بفرستید.",
                         reply_markup=result_keyboard(tg_id, "accounts"))
-    elif data.startswith("claimidv:"):
-        # ثبت اکانت پیدا‌شده + ارسال درخواست تأیید مدیریت در یک ضربه، از همان نتیجهٔ جستجو (نسخه 1.3.155)
-        if _maint_blocked(update, tg_id):
-            await _show_maintenance(update)
-            return True
-        _uid155 = user_id_by_tg(tg_id)
-        _acc155_id = int(data.split(":")[1])
-        try:
-            _r155 = claim_unclaimed_account(_uid155, _acc155_id)
-        except ValueError as e:
-            # اگر اکانت قبلاً توسط همین کاربر ثبت شده باشد، فقط درخواست تأیید هویت فرستاده می‌شود
-            with SessionLocal() as _db155:
-                _acc155 = _db155.get(UserAccount, _acc155_id)
-                _mine155 = bool(_acc155 and _acc155.user_id == _uid155)
-                _uname155 = _acc155.username if _acc155 else ""
-            if not _mine155:
-                await safe_edit(q, f"⚠️ {e}", reply_markup=back_only("main"))
-                return True
-            _r155 = {"username": _uname155}
-        try:
-            _req155, _created155 = await asyncio.to_thread(
-                create_identity_request, _acc155_id, _uid155)
-        except ValueError as e:
-            await safe_edit(q, f"✅ اکانت {_r155['username']} به حساب شما ثبت شد.\n⚠️ {e}",
-                            reply_markup=result_keyboard(tg_id, "accounts"))
-            return True
-        if _created155:
-            await _notify_identity_request(context, _req155)
-            _msg155 = ("✅ اکانت به حساب شما ثبت شد و درخواست تأیید مدیریت برای مدیر ارسال گردید.\n"
-                       "پس از تأیید مدیر، کانفیگ و یوزر/پسورد همین‌جا تحویل داده می‌شود؛ "
-                       "در غیر این صورت پس از ۲ تمدید فعال خواهد شد.")
-        else:
-            _msg155 = ("✅ اکانت به حساب شما ثبت شد.\n"
-                       "⏳ درخواست تأیید هویت شما قبلاً ارسال شده و منتظر بررسی مدیر است.\n"
-                       "پس از تأیید، کانفیگ و یوزر/پسورد همین‌جا تحویل داده می‌شود.")
-        await safe_edit(q, _msg155,
-                        reply_markup=result_keyboard(tg_id, f"acc:{_acc155_id}"))
-        return True
     elif data == "claim":
         set_state(context, "claim_username")
         await safe_edit(q,
@@ -1601,50 +1342,29 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                       state: dict, text: str) -> bool:
     kind = state.get("kind")
-    tg_id = _pv_tg(context, update.effective_user.id)
+    tg_id = update.effective_user.id
     uid = user_id_by_tg(tg_id)
 
     if kind == "ref_ask":
-        ok, msg = referral_svc.set_referrer_by_identifier(uid, common.en_digits(text))
+        ok, msg = referral_svc.set_referrer_by_identifier(uid, text)
         if ok:
             clear_state(context)
             await update.message.reply_text(f"✅ {msg}", reply_markup=result_keyboard(tg_id, "main"))
-            return True
-        if "قبلاً ثبت شده" in msg:
-            # تغییر معرف فقط با مدیریت است (نسخه 1.3.162)
-            clear_state(context)
-            await update.message.reply_text(
-                f"⚠️ {msg}\nتغییر معرف فقط توسط مدیریت انجام می‌شود.",
-                reply_markup=result_keyboard(tg_id, "referral"))
-            return True
-        # جستجو بین همه کاربران یکجا: ربات + میکروتیک (نسخه 1.3.164)
-        _res162 = referral_svc.search_all_users_for_ref(text, exclude_user_id=uid)
-        _rows162 = [[(f"👤 {c['first_name']} {c['last_name']} "
-                      f"(@{c['username'] or '—'} — #{c['telegram_id']})",
-                      f"refpick:{c['telegram_id']}")]
-                    for c in _res162.get("bot_users") or []]
-        _rows162 += [[(f"🛰 {m['username']} — {m['server_name']}",
-                       f"refpickmt:{m['server_id']}:{m['username']}")]
-                     for m in _res162.get("mikrotik_users") or []]
-        if _rows162:
-            await update.message.reply_text(
-                "🔍 معرف را از لیست زیر انتخاب کنید:",
-                reply_markup=menu(_rows162, "main"))
-            return True
-        await update.message.reply_text(f"⚠️ {msg}\nدوباره تلاش کنید یا یکی از دکمه‌های زیر را بزنید:",
-                                        reply_markup=referral_prompt_keyboard())
+        else:
+            await update.message.reply_text(f"⚠️ {msg}\nدوباره تلاش کنید یا یکی از دکمه‌های زیر را بزنید:",
+                                            reply_markup=referral_prompt_keyboard())
         return True
 
     if kind == "set_phone":
         clear_state(context)
-        ok, msg = referral_svc.set_own_phone(uid, common.en_digits(text))
+        ok, msg = referral_svc.set_own_phone(uid, text)
         await update.message.reply_text(("✅ " if ok else "⚠️ ") + msg,
                                         reply_markup=result_keyboard(tg_id, "referral"))
         return True
 
     if kind == "charge_amount":
         clear_state(context)
-        raw = common.en_digits(text).replace(",", "").replace("٬", "").strip()
+        raw = text.replace(",", "").replace("٬", "").strip()
         try:
             amount = int(raw) * 10
         except ValueError:
@@ -1724,15 +1444,12 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 "بخش دیگری از نام کاربری را امتحان کنید یا دوباره از «ثبت اکانت قبلی» شروع کنید.",
                 reply_markup=result_keyboard(tg_id, "main"))
             return True
-        # کنار هر اکانت دو دکمه: ثبت اکانت، یا ثبت + درخواست تأیید مدیریت در یک ضربه (نسخه 1.3.155)
-        _rows155 = [[(f"👤 {a['username']} — {a['server_name']}", f"claimpick:{a['account_id']}"),
-                     ("🪪 درخواست تأیید مدیریت", f"claimidv:{a['account_id']}")]
-                    for a in _found]
+        _items = [(f"👤 {a['username']} — {a['server_name']}", f"claimpick:{a['account_id']}")
+                  for a in _found]
         await update.message.reply_text(
             "🔍 اکانت خود را از لیست زیر انتخاب کنید:\n"
-            "👤 = فقط ثبت اکانت به حساب شما. 🪪 = ثبت + ارسال درخواست تأیید مدیریت (بازشدن قفل کانفیگ با تأیید مدیر).\n"
-            "🔒 بدون تأیید مدیر، تا انجام ۲ تمدید کانفیگ و رمز عبور تحویل داده نمی‌شود و فقط امکان تمدید فعال است.",
-            reply_markup=menu(_rows155, "main"))
+            "🔒 پس از ثبت، تا انجام ۲ تمدید کانفیگ و رمز عبور تحویل داده نمی‌شود و فقط امکان تمدید فعال است.",
+            reply_markup=list_keyboard(_items, "main"))
         return True
 
     if kind == "claim_code":

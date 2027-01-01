@@ -951,15 +951,6 @@ def um_profile_token_name(duration_days: int, volume_bytes: int) -> str:
     return f"{d}d-{int(v / 1024**3 + 0.5)}g"
 
 
-UM_PRODUCT_RATE_RX = "7M"
-UM_PRODUCT_RATE_TX = "7M"
-
-
-def _um_rate_ok(v) -> bool:
-    """آیا نرخ لیمیتیشن دقیقاً استاندارد محصول (7M) است؟ (نسخه 1.3.146)"""
-    return str(v or "").strip().upper().replace(" ", "") == "7M"
-
-
 def preview_um_profiles(server_id: int) -> list[dict]:
     """پیش‌نمایش همگام‌سازی پروفایل‌های UM یک سرور به محصول (نسخه 1.3.138).
 
@@ -995,23 +986,16 @@ def preview_um_profiles(server_id: int) -> list[dict]:
         if not volume and parsed["gb"]:
             volume = int(float(parsed["gb"]) * 1024**3)
         rate = ""
-        _lims137 = list(r.get("limitations") or [])
-        if _lims137:
-            _l0 = _lims137[0]
+        if r.get("limitations"):
+            _l0 = r["limitations"][0]
             if _l0.get("rate_rx") or _l0.get("rate_tx"):
                 rate = f"{_l0.get('rate_rx') or '0'}/{_l0.get('rate_tx') or '0'}"
-        _rate_ok = bool(_lims137) and all(
-            _um_rate_ok(_l.get("rate_rx")) and _um_rate_ok(_l.get("rate_tx"))
-            for _l in _lims137)
         raw_items.append({
             "name": r["name"], "validity": r.get("validity") or "",
             "duration_days": duration_days, "volume_bytes": volume,
             "gb": round(volume / 1024**3, 1) if volume else (float(parsed["gb"]) if parsed["gb"] else 0),
             "price_toman": um_profile_price_toman(duration_days, volume),
-            "rate": rate, "rate_ok": bool(_rate_ok),
-            "rate_fix_needed": not bool(_rate_ok),
-            # حجم واقعی هر لیمیتیشن لینک‌شده برای تشخیص ناهماهنگی با حجم محصول (1.3.147)
-            "transfer_limits": [int(_l.get("transfer_limit") or 0) for _l in _lims137],
+            "rate": rate,
             "display_name": um_profile_display_name(
                 duration_days, volume, r.get("validity_seconds"), parsed),
         })
@@ -1063,13 +1047,6 @@ def preview_um_profiles(server_id: int) -> list[dict]:
                                         or _is_raw_um_name(keeper.name)))
         cur_rial = int(keeper.price or 0) if keeper else None
         price_toman = int(rep["price_toman"])
-        # حجم هدف روی MikroTik: اگر محصول متصل هست حجم خود محصول منبع حقیقت است،
-        # وگرنه حجم خوانده‌شده از پروفایل (که محصول تازه با همان ساخته می‌شود) (1.3.147)
-        _vol_target = int(keeper.volume_bytes or 0) if keeper else int(rep["volume_bytes"])
-        _volume_fix_needed = any(
-            (not ri.get("transfer_limits"))
-            or any(int(_t or 0) != _vol_target for _t in (ri.get("transfer_limits") or []))
-            for ri in grp)
         items.append({
             "name": rep["name"], "profile_names": names,
             "duplicate_profiles": [n for n in names if n != rep["name"]],
@@ -1083,10 +1060,6 @@ def preview_um_profiles(server_id: int) -> list[dict]:
                 < PRODUCT_UNLIMITED_DURATION_DAYS
                 and int(rep["volume_bytes"]) > 0),
             "rate": rep["rate"],
-            "rate_ok": not any(ri.get("rate_fix_needed") for ri in grp),
-            "rate_fix_needed": any(ri.get("rate_fix_needed") for ri in grp),
-            "volume_target_bytes": int(_vol_target),
-            "volume_fix_needed": bool(_volume_fix_needed),
             "product_id": keeper.id if keeper else None,
             "current_price_rial": cur_rial,
             "fix_needed": bool(fix_eligible and keeper
@@ -1107,18 +1080,13 @@ def import_um_profiles(server_id: int, names: Optional[list] = None) -> dict:
 
     پروفایل‌های جدید با نام نمایشی فارسی و قیمت فرمول (نرخ‌های پنل مدیریت)
     ساخته و به پروفایل و سرور متصل می‌شوند؛ محصول موجودِ متصل اگر قیمتش با
-    فرمول نمی‌خواند اصلاح و اسم خامش فارسی می‌شود. سرعت لیمیتیشن همه
-    پروفایل‌های این گروه روی MikroTik هم استاندارد محصول (7M/7M) می‌شود و
-    اگر رعایت نشده بود همان‌جا اصلاح می‌گردد (نسخه 1.3.146). محصولات تکراری
-    (همان مدت+حجم روی سرور) حذف می‌شوند؛ اگر سابقه اکانت/سفارش داشته باشند
-    فقط غیرفعال می‌شوند. برمی‌گرداند: {created, skipped, fixed, removed_duplicates,
-    renamed, merged, rate_fixed, rate_errors, server_id}
+    فرمول نمی‌خواند اصلاح و اسم خامش فارسی می‌شود. محصولات تکراری (همان
+    مدت+حجم روی سرور) حذف می‌شوند؛ اگر سابقه اکانت/سفارش داشته باشند فقط
+    غیرفعال می‌شوند. برمی‌گرداند: {created, skipped, fixed, removed_duplicates,
+    renamed, merged, server_id}
     """
-    from app.mikrotik import user_manager as _um_rates
     created, skipped, fixed = [], [], []
     removed_duplicates, renamed, merged = [], [], []
-    rate_fixed, rate_errors = [], []
-    volume_fixed, volume_errors = [], []
     for it in preview_um_profiles(int(server_id)):
         if names is not None and it["name"] not in names \
                 and not any(n in names for n in it.get("profile_names") or []):
@@ -1127,34 +1095,6 @@ def import_um_profiles(server_id: int, names: Optional[list] = None) -> dict:
         if it.get("duplicate_profiles"):
             merged.append({"name": display,
                            "profiles": list(it.get("profile_names") or [])})
-        if it.get("rate_fix_needed") or it.get("volume_fix_needed"):
-            _vt147 = it.get("volume_target_bytes")
-            _vt147 = int(it.get("volume_bytes") or 0) if _vt147 is None else int(_vt147)
-            for _pn146 in list(it.get("profile_names") or [it["name"]]):
-                try:
-                    # هم سرعت استاندارد 7M/7M و هم حجم دقیق محصول (transfer-limit)
-                    # روی لیمیتیشن‌های این پروفایل روی MikroTik اصلاح می‌شود (1.3.147)
-                    _rr146 = _um_rates.ensure_profile_rates(
-                        int(server_id), str(_pn146),
-                        UM_PRODUCT_RATE_RX, UM_PRODUCT_RATE_TX,
-                        volume_bytes=_vt147)
-                    _rate_ch146 = ((_rr146 or {}).get("rate_changed")
-                                   if isinstance(_rr146, dict) and "rate_changed" in _rr146
-                                   else None)
-                    for _ln146 in (_rate_ch146 if _rate_ch146 is not None
-                                   else ((_rr146 or {}).get("changed") or [])):
-                        rate_fixed.append({"name": display, "profile": str(_pn146),
-                                           "limitation": str(_ln146)})
-                    for _ln147 in (_rr146 or {}).get("volume_changed") or []:
-                        volume_fixed.append({"name": display, "profile": str(_pn146),
-                                             "limitation": str(_ln147),
-                                             "volume_bytes": int(_vt147)})
-                except Exception as _e146:  # noqa: BLE001 — خطای یک پروفایل سینک را نخواباند
-                    rate_errors.append({"name": display, "profile": str(_pn146),
-                                        "error": str(_e146)[:200]})
-                    if it.get("volume_fix_needed") and not it.get("rate_fix_needed"):
-                        volume_errors.append({"name": display, "profile": str(_pn146),
-                                              "error": str(_e146)[:200]})
         if it["exists"]:
             skipped.append(display)
             if it.get("product_id") and (it.get("fix_needed")
@@ -1205,110 +1145,24 @@ def import_um_profiles(server_id: int, names: Optional[list] = None) -> dict:
                         "volume_bytes": int(it["volume_bytes"])})
     return {"created": created, "skipped": skipped, "fixed": fixed,
             "removed_duplicates": removed_duplicates, "renamed": renamed,
-            "merged": merged, "rate_fixed": rate_fixed,
-            "rate_errors": rate_errors,
-            "volume_fixed": volume_fixed, "volume_errors": volume_errors,
-            "server_id": int(server_id)}
-
-
-def fix_all_product_profile_rates(server_id: Optional[int] = None) -> dict:
-    """اعمال سرعت استاندارد (7M/7M، نسخه 1.3.146) و حجم دقیق هر محصول روی MikroTik (نسخه 1.3.147).
-
-    برای هر محصول، پروفایل متصلش (یا لیمیتیشن پروفایل خودکار قدیمی vpn-…)
-    روی سرورهای مرتبطش خوانده می‌شود؛ اگر نرخ لیمیتیشن‌های لینک‌شده‌اش 7M/7M
-    نبود یا transfer-limit آن با حجم خود محصول نمی‌خواند، همان‌جا روی
-    MikroTik اصلاح می‌شود (حجم محصول منبع حقیقت است). خطای یک سرور بقیه را
-    متوقف نمی‌کند.
-    برمی‌گرداند: {changed: [{server_id, profile, limitation}],
-                   volume_changed: [{server_id, profile, limitation, volume_bytes}],
-                   errors: [...], servers, profiles}
-    """
-    from app.mikrotik import user_manager as um
-    with SessionLocal() as db:
-        if server_id is None:
-            _servers = [int(s.id) for s in db.scalars(
-                select(MikroTikServer).where(MikroTikServer.is_active.is_(True))).all()]
-        else:
-            _servers = [int(server_id)]
-        _active = set(_servers)
-        _prods = sorted(db.scalars(select(Product)).all(),
-                        key=lambda _p: int(getattr(_p, "id", 0) or 0))
-        # نام پروفایل/لیمیت ← حجم محصول (هر سطر هدف مالک مشخص دارد تا حجمش اعمال شود)
-        _targets: dict[int, dict] = {int(_sid): {} for _sid in _servers}
-        _lim_targets: dict[int, dict] = {int(_sid): {} for _sid in _servers}
-        for _p in _prods:
-            _sids = [int(x) for x in (_p.server_ids or []) if int(x) in _active] \
-                if _p.server_ids else list(_servers)
-            _bound146 = str(getattr(_p, "um_profile_name", None) or "").strip()
-            _pvol147 = int(getattr(_p, "volume_bytes", 0) or 0)
-            for _sid146 in _sids:
-                if _bound146:
-                    _targets.setdefault(int(_sid146), {}).setdefault(_bound146, _pvol147)
-                else:
-                    _legacy146 = f"vpn-{_p.name}".replace(" ", "_")[:50]
-                    _lim_targets.setdefault(int(_sid146), {}).setdefault(
-                        f"{_legacy146}-lim", _pvol147)
-    _changed, _errors, _vol_changed = [], [], []
-    _n_profiles = 0
-    for _sid146 in _servers:
-        for _pn146, _pvol146 in sorted((_targets.get(int(_sid146)) or {}).items()):
-            _n_profiles += 1
-            try:
-                _rr146 = um.ensure_profile_rates(
-                    int(_sid146), str(_pn146),
-                    UM_PRODUCT_RATE_RX, UM_PRODUCT_RATE_TX,
-                    volume_bytes=int(_pvol146))
-                for _ln146 in (_rr146 or {}).get("changed") or []:
-                    _changed.append({"server_id": int(_sid146),
-                                     "profile": str(_pn146),
-                                     "limitation": str(_ln146)})
-                for _ln147 in (_rr146 or {}).get("volume_changed") or []:
-                    _vol_changed.append({"server_id": int(_sid146),
-                                         "profile": str(_pn146),
-                                         "limitation": str(_ln147),
-                                         "volume_bytes": int(_pvol146)})
-            except Exception as _e146:  # noqa: BLE001 — سرور/پروفایل بعدی هم امتحان شود
-                _errors.append({"server_id": int(_sid146), "profile": str(_pn146),
-                                "error": str(_e146)[:200]})
-        for _ln146, _lvol146 in sorted((_lim_targets.get(int(_sid146)) or {}).items()):
-            try:
-                if um.ensure_limitation_rates(
-                        int(_sid146), str(_ln146),
-                        UM_PRODUCT_RATE_RX, UM_PRODUCT_RATE_TX,
-                        volume_bytes=int(_lvol146)):
-                    _changed.append({"server_id": int(_sid146), "profile": None,
-                                     "limitation": str(_ln146)})
-            except Exception as _e146:  # noqa: BLE001
-                _errors.append({"server_id": int(_sid146), "profile": None,
-                                "limitation": str(_ln146),
-                                "error": str(_e146)[:200]})
-    return {"changed": _changed, "volume_changed": _vol_changed, "errors": _errors,
-            "servers": len(_servers), "profiles": _n_profiles}
-
-
-def parse_positive_int(raw, field_fa: str = "مقدار") -> int:
-    """پارس ورودی عددی مدیر به‌صورت صحیحِ مثبت (نسخه 1.3.148).
-
-    فقط رقم‌های صحیح بزرگ‌تر از صفر پذیرفته‌اند: اعشار (مثل 1.5)، صفر، منفی
-    و متن رد می‌شوند. ارقام فارسی/عربی به انگلیسی برمی‌گردند و فاصله/ویرگول
-    جداکننده هزار حذف می‌شود؛ پس «۳۰» و «30» هر دو ۳۰‌اند.
-    """
-    _t = (_fa_to_en_digits(raw).replace(" ", "").replace("_", ""))
-    if not re.fullmatch(r"[0-9]+", _t or ""):
-        raise ValueError(f"مقدار «{field_fa}» باید یک عدد صحیح مثبت باشد؛ مثلاً 4")
-    _v = int(_t)
-    if _v <= 0:
-        raise ValueError(f"مقدار «{field_fa}» باید یک عدد صحیح مثبت باشد؛ مثلاً 4")
-    return _v
+            "merged": merged, "server_id": int(server_id)}
 
 
 def duration_months_to_days(raw, field_fa: str = "مدت (ماه)") -> int:
     """تبدیل تعداد ماهِ ورودی مدیر به روز ذخیره‌شده (هر ماه = ۳۰ روز؛ نسخه 1.3.145).
 
-    از نسخه 1.3.148 ماه فقط به‌صورت عدد صحیح مثبت گرفته می‌شود (اعشار مثل
-    1.5 و صفر/منفی رد می‌شوند)؛ ارقام فارسی هم پذیرفته‌اند.
+    عدد اعشاری هم پذیرفته است (1.5 ← ۴۵ روز) و ارقام فارسی/فاصله/ویرگول حذف می‌شوند.
     """
-    return parse_positive_int(raw, field_fa) * 30
+    _t = (_fa_to_en_digits(raw).replace(",", "").replace("٬", "")
+          .replace(" ", "").replace("_", ""))
+    try:
+        _m = float(_t)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"مقدار «{field_fa}» باید تعداد ماه باشد؛ مثلاً 4 یعنی 120 روز") from None
+    if _m < 0:
+        raise ValueError(f"مقدار «{field_fa}» نمی‌تواند منفی باشد")
+    return int(_m * 30 + 0.5)
 
 
 def _parse_int(raw: str, field_fa: str) -> int:
@@ -1370,8 +1224,7 @@ def update_product_field(product_id: int, field: str, raw: str) -> tuple[bool, s
                 # مدت در پنل به ماه گرفته می‌شود و به روز ذخیره می‌شود (1.3.145)
                 p.duration_days = duration_months_to_days(raw, "مدت (ماه)")
             elif field == "volume_gb":
-                # حجم فقط عدد صحیح مثبت (گیگابایت) است (نسخه 1.3.148)
-                gb = parse_positive_int(raw, "حجم (گیگابایت)")
+                gb = float(str(raw).replace(",", "").strip())
                 p.volume_bytes = int(gb * 1024**3)
             elif field == "concurrent_connections":
                 v = _parse_int(raw, "تعداد اتصال همزمان")
@@ -1728,11 +1581,10 @@ def _search_norm(v) -> str:
 
 def search_users(query: str, limit: int = 20,
                  support_admin_id: Optional[int] = None) -> list[dict]:
-    """جستجوی تقریبی کاربر با بخشی از نام/نام خانوادگی/نام کاربری/شماره/یوزر OpenVPN/کامنت اکانت.
+    """جستجوی تقریبی کاربر با بخشی از نام/نام خانوادگی/نام کاربری/شماره/یوزر OpenVPN.
 
     لازم نیست نام کامل را بدانید: بخشی از نام (با یا بدون فاصله، با @ یا بی‌آن،
-    با حروف فارسی/عربی متفاوت) یا بخشی از کامنت اکانت (نسخه 1.3.168) هم نتیجه
-    می‌دهد؛ نتایج بر اساس میزان تطابق مرتب می‌شوند.
+    با حروف فارسی/عربی متفاوت) هم نتیجه می‌دهد؛ نتایج بر اساس میزان تطابق مرتب می‌شوند.
     """
     raw = (query or "").strip()
     if not raw:
@@ -1747,14 +1599,11 @@ def search_users(query: str, limit: int = 20,
         if support_admin_id is not None:
             _users_q = _users_q.where(User.support_admin_id == support_admin_id)
         users = db.scalars(_users_q).all()
-        # نام‌های کاربری OpenVPN و کامنت‌های هر مالک (برای جستجو با بخشی از یوزر سرویس
-        # یا بخشی از کامنت اکانت — نسخه 1.3.168)
+        # نام‌های کاربری OpenVPN هر مالک (برای جستجو با بخشی از یوزر سرویس)
         acc_names: dict[int, list[str]] = {}
-        acc_comments: dict[int, list[str]] = {}
         for a in db.scalars(select(UserAccount).where(
                 UserAccount.user_id.is_not(None))).all():
             acc_names.setdefault(a.user_id, []).append(str(a.username or ""))
-            acc_comments.setdefault(a.user_id, []).append(str(getattr(a, "comment", "") or ""))
         scored = []
         for u in users:
             score = 0
@@ -1783,20 +1632,7 @@ def search_users(query: str, limit: int = 20,
             for _an in acc_names.get(u.id, []):
                 _an_n = _search_norm(_an)
                 if q_norm and _an_n and q_norm in _an_n:
-                    # دقیق (۹۰) و پیشوند (۶۵) بالاتر از تطابق جزئی (۵۵) می‌آیند تا
-                    # یوزرنیم کامل بین ده‌ها اکانت هم‌پیشوند گم نشود (نسخه 1.3.170)
-                    if _an_n == q_norm:
-                        score = max(score, 90)
-                    elif _an_n.startswith(q_norm):
-                        score = max(score, 65)
-                    else:
-                        score = max(score, 55)
-            # جستجو با بخشی از کامنت اکانت (نسخه 1.3.168)
-            for _cm in acc_comments.get(u.id, []):
-                _cm_n = _search_norm(_cm)
-                if q_norm and _cm_n and (q_norm in _cm_n
-                                         or (q_nospace and q_nospace in _cm_n.replace(" ", ""))):
-                    score = max(score, 40)
+                    score = max(score, 55)
                     break
             if score:
                 scored.append((score, u))
@@ -1811,8 +1647,7 @@ def search_unclaimed_accounts(query: str, limit: int = 20) -> list[dict]:
     """جستجو در اکانت‌های ایمپورت‌شده از MikroTik که هنوز مالک تلگرام ندارند (user_id خالی).
 
     این اکانت‌ها کاربر تلگرام نیستند پس در search_users دیده نمی‌شوند؛ جستجو با بخشی از
-    نام کاربری OpenVPN یا بخشی از کامنت اکانت (نسخه 1.3.168) آن‌ها را پیدا می‌کند
-    تا مدیر شعبه اکانت را باز و کد Claim بسازد.
+    نام کاربری OpenVPN آن‌ها را پیدا می‌کند تا مدیر شعبه اکانت را باز و کد Claim بسازد.
     """
     raw = (query or "").strip()
     if not raw:
@@ -1827,9 +1662,7 @@ def search_unclaimed_accounts(query: str, limit: int = 20) -> list[dict]:
         out = []
         for a in rows:
             n = _search_norm(a.username)
-            c = _search_norm(getattr(a, "comment", "") or "")
-            if (n and (q_norm in n or (q_nospace and q_nospace in n.replace(" ", "")))) or \
-               (c and (q_norm in c or (q_nospace and q_nospace in c.replace(" ", "")))):
+            if n and (q_norm in n or (q_nospace and q_nospace in n.replace(" ", ""))):
                 out.append(_account_dict(db, a))
         return out[:max(1, int(limit or 20))]
 
@@ -1888,7 +1721,6 @@ def _account_dict(db, a: UserAccount) -> dict:
         "reserve_duration_days": int(getattr(a, "reserve_duration_days", 0) or 0),
         "reserve_volume_bytes": int(getattr(a, "reserve_volume_bytes", 0) or 0),
         "volume_warned_90": bool(getattr(a, "volume_warned_90", False)),
-        "comment": str(getattr(a, "comment", "") or ""),
     }
     if a.reserve_product_id:
         _rp = db.get(Product, a.reserve_product_id)
@@ -2123,7 +1955,6 @@ def get_user_card(user_id: int,
         if _resolve_support_admin_id(db, u) != support_admin_id and support_admin_id is not None:
             return None
         support_admin = _admin_contact(db, db.get(Admin, u.support_admin_id)) if u.support_admin_id else None
-        _ref159 = db.get(User, u.referrer_id) if u.referrer_id else None
         accs = db.scalars(select(UserAccount).where(
             UserAccount.user_id == u.id).order_by(UserAccount.id)).all()
         return {
@@ -2133,9 +1964,6 @@ def get_user_card(user_id: int,
             "total_purchases": u.total_purchases,
             "balance": wallet_svc.compute_balance(db, u.id),
             "referrer_id": u.referrer_id, "auto_renew": bool(u.auto_renew),
-            "referrer": ({"id": _ref159.id, "first_name": _ref159.first_name,
-                         "username": _ref159.username,
-                         "telegram_id": _ref159.telegram_id} if _ref159 else None),
             "support_admin_id": u.support_admin_id,
             "support_admin": support_admin,
             "joined_at": _aware(u.joined_at),

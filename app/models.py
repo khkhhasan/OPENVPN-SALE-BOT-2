@@ -223,7 +223,6 @@ class UserAccount(Base):
     reserve_volume_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     reserve_order_id: Mapped[Optional[int]] = mapped_column(ForeignKey("orders.id"))
     volume_warned_90: Mapped[bool] = mapped_column(Boolean, default=False)  # هشدار ۹۰٪ حجم در دوره جاری ارسال شده است
-    comment: Mapped[str] = mapped_column(Text, default="")  # کامنت مدیر روی اکانت (نسخه 1.3.151)؛ با کامنت MikroTik دوطرفه همگام می‌شود
 
     __table_args__ = (
         UniqueConstraint("server_id", "username", name="uq_account_server_username"),

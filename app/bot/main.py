@@ -10,10 +10,9 @@
 فراخوانی‌های MikroTik با asyncio.to_thread اجرا می‌شوند تا Event Loop بلاک نشود.
 """
 from __future__ import annotations
-import asyncio
 import logging
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from telegram import Update
 from telegram.error import Conflict
 from telegram.ext import (
@@ -26,15 +25,14 @@ from app.version import APP_VERSION
 
 logger = logging.getLogger(__name__)
 from app.database import SessionLocal
-from app.models import Admin, Commission, Order, PaymentReceipt, Product, Seller, User, UserAccount
+from app.models import Admin, Order, PaymentReceipt, Product, Seller, User
 from app.bot import admin_handlers, common, user_handlers
 from app.bot.common import build_ovpn_config, get_or_create_user  # re-export (تست‌ها/سازگاری)
 from app.bot.i18n import PAYMENT_RECEIPT_SENT
 from app.services import admin_service
 from app.services import referral as referral_svc
-from app.scheduler.jobs import (BACKGROUND_JOBS_ENABLED, schedule_daily_backup,
-                                  send_expiry_reminders, start_scheduler,
-                                  volume_reserve_job)
+from app.scheduler.jobs import (schedule_daily_backup, send_expiry_reminders,
+                                  start_scheduler, volume_reserve_job)
 
 __all__ = ["build_application", "build_ovpn_config", "get_or_create_user", "main"]
 
@@ -56,17 +54,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await common.clear_admin_chat_history(context.bot, user.telegram_id)
         await admin_handlers.show_admin_home_message(context.bot, user.telegram_id)
         return
-    # ورود با لینک دعوت برای کاربر قدیمیِ بدون معرف: معرف از payload لینک ثبت می‌شود (نسخه 1.3.157)
-    if not user.referrer_id:
-        _args157 = (update.message and update.message.text
-                    and update.message.text.split()) or []
-        if len(_args157) > 1 and (_args157[1].startswith("ref_")
-                                  or _args157[1].startswith("ref=")):
-            try:
-                if referral_svc.set_referrer_by_telegram_id(user.id, int(_args157[1][4:])):
-                    user = get_or_create_user(update)
-            except ValueError:
-                pass
     # اولین ورود: اگر معرف ندارد و سؤال «معرف داری؟» هنوز پرسیده نشده، اول آن را نشان بده
     # (مدیران و کاربران دارای معرف از لینک دعوت، نیازی به پرسش ندارند)
     if (not common.is_admin(user.telegram_id) and referral_svc.referral_enabled()
@@ -80,42 +67,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    try:
-        await q.answer()
-    except Exception:  # noqa: BLE001 — منقضی‌شدن callback نباید کلیک (مثل تأیید رسید) را خراب کند (نسخه 1.3.173)
-        pass
+    await q.answer()
     data = q.data or ""
     tg_id = q.from_user.id
-    # «حالت نما» (نسخه 1.3.166): مدیر اصلی به‌جای کاربر/مدیر میانی عمل می‌کند؛
-    # همه مسیرها با هویت مؤثرِ شخصِ تحت نما اجرا می‌شوند و user_data پاک نمی‌شود
-    # (وگرنه حالت نما با «شروع مجدد» از بین می‌رفت).
-    _pv = (context.user_data or {}).get("pv") or {}
-    if _pv.get("tg"):
-        if data == "pv:exit":
-            context.user_data.pop("pv", None)
-            try:
-                common.clear_state(context)
-            except Exception:  # noqa: BLE001
-                pass
-            await admin_handlers.handle_callback(update, context, "admin", tg_id)
-            return
-        _eff_pv = int(_pv["tg"])
-        if _pv.get("kind") == "user":
-            if (data == "main" or data == "usermain" or data == "admin"
-                    or data == "adm:home" or data.startswith(("adm:", "receipt:"))):
-                await user_handlers.handle_callback(update, context, "main", _eff_pv)
-            else:
-                await user_handlers.handle_callback(update, context, data, _eff_pv)
-        else:  # نمای مدیر میانی
-            if data == "admin" or data == "adm_receipts" or data.startswith(("adm:", "receipt:")):
-                await admin_handlers.handle_callback(update, context, data, _eff_pv)
-            elif data == "main":
-                await admin_handlers.handle_callback(update, context, "admin", _eff_pv)
-            elif data == "usermain":
-                await user_handlers.handle_callback(update, context, "main", _eff_pv)
-            else:
-                await user_handlers.handle_callback(update, context, data, _eff_pv)
-        return
     if data in ("main", "admin", "adm:home", "usermain"):
         # بازگشت به خانه = شروع تازه (پاک‌شدن هر مرحله ورودی متنی باقی‌مانده)
         context.user_data.clear()
@@ -159,31 +113,13 @@ async def _main_admin_home_shortcut(update: Update,
 
 
 async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    _pv_pre = (getattr(context, "user_data", None) or {}).get("pv") or {}
-    if not _pv_pre.get("tg") and await _main_admin_home_shortcut(update, context):
+    if await _main_admin_home_shortcut(update, context):
         return
     state = common.get_state(context)
     if not state or not update.message or not update.message.text:
         return
-    # ارقام فارسی/عربی در کل ربات (مدیر و کاربر) مثل ارقام انگلیسی پذیرفته می‌شوند (نسخه 1.3.160)
-    text = common.en_digits(update.message.text)
+    text = update.message.text
     kind = state.get("kind") or ""
-    # «حالت نما» (نسخه 1.3.166): پیام‌ها با هویت شخصِ تحت نما پردازش می‌شوند
-    # (هویت مؤثر در ابتدای هندلرهای کاربر/مدیر اعمال می‌گردد).
-    _pv = _pv_pre
-    if _pv.get("tg"):
-        if _pv.get("kind") == "mid" and kind.startswith("adm_"):
-            try:
-                await admin_handlers.handle_text(update, context, state, text)
-            finally:
-                _adm_tg = (getattr(getattr(update, "effective_user", None), "id", None)
-                           or getattr(getattr(update, "effective_chat", None), "id", None))
-                common.track_sent_message(_adm_tg, getattr(update.message, "message_id", None))
-                await common.delete_message_quietly(
-                    context.bot, _adm_tg, getattr(update.message, "message_id", None))
-        else:
-            await user_handlers.handle_text(update, context, state, text)
-        return
     if kind.startswith("adm_"):
         try:
             await admin_handlers.handle_text(update, context, state, text)
@@ -234,28 +170,6 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _amt = int(order.amount or 0)
         _wu = int((order.commission_snapshot or {}).get("wallet_used_amount") or 0)
         _buyer = f"@{user.username}" if user.username else (user.first_name or "")
-        # مانده کیف پول خریدار بعد از کسر سهم کیف پول از سفارش (نسخه 1.3.156)
-        from app.services.wallet import compute_balance as _compute_bal156
-        _wbal156 = _compute_bal156(db, user.id)
-        # جزئیات مالی کامل سفارش برای اعلان رسید مدیر (نسخه 1.3.165): مبلغ محصول،
-        # تخفیف کد، کسر از کیف پول (یا عدم استفاده)، مبلغ کارت، مانده کیف پول و
-        # واریزی‌های پس از تأیید — تا مدیر بدون حدس رسید را تأیید کند.
-        _snap165 = dict(order.commission_snapshot or {})
-        _orig165 = int(_snap165.get("original_price") or _amt)
-        _coup165 = int(_snap165.get("discount") or 0)
-        _coup_code165 = str(_snap165.get("coupon_code") or "")
-        _refdisc165 = int(_snap165.get("referral_discount_amount") or 0)
-        _comm165 = int(db.query(func.coalesce(func.sum(Commission.amount), 0)).filter(
-            Commission.order_id == order.id,
-            Commission.beneficiary_user_id.is_not(None),
-            Commission.status == "pending").scalar() or 0)
-        # کامنت اکانت تمدیدی در اعلان رسید به مدیر نشان داده می‌شود (نسخه 1.3.152)
-        _acc_cmt152 = ""
-        _acc_id152 = order.account_id
-        if _acc_id152:
-            _acc152 = db.get(UserAccount, _acc_id152)
-            if _acc152:
-                _acc_cmt152 = str(getattr(_acc152, "comment", "") or "")
         db.commit()
         order_id, user_id = order.id, user.id
     # اعلان بر اساس صاحب کارت پرداخت (نسخه 1.3.94): اگر پشتیبان فروش کارت
@@ -275,38 +189,19 @@ async def receipt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 Admin.is_active.is_(True))).all()]
     if seller_tg:
         admin_ids = [seller_tg, *admin_ids]
-    # کامنت اکانت از دیتابیس می‌آید (آخرین سینک روزانه ساعت ۲۴ با MikroTik، نسخه 1.3.179)؛
-    # اعلان رسید دیگر برای کامنت به سرور وصل نمی‌شود.
     await update.message.reply_text(
         PAYMENT_RECEIPT_SENT + f"\nشماره سفارش: {order_id}",
         reply_markup=common.result_keyboard(tg_id, "main"))
-    _fin165 = f"💰 جزئیات مالی سفارش:\n• مبلغ سفارش: {common.rial(_amt)}\n"
-    if _coup165:
-        _fin165 += (f"• مبلغ محصول قبل از کد تخفیف: {common.rial(_orig165)} — تخفیف کد"
-                    f"{f' ({_coup_code165})' if _coup_code165 else ''}: {common.rial(_coup165)}\n")
-    if _wu:
-        _fin165 += (f"• کسر از کیف پول خریدار: {common.rial(_wu)}\n"
-                    f"• مبلغ قابل پرداخت با کارت: {common.rial(_amt - _wu)}\n")
-    else:
-        _fin165 += ("• کسر از کیف پول خریدار: ۰ تومان — از کیف پول استفاده نشده است\n"
-                    f"• مبلغ قابل پرداخت با کارت: {common.rial(_amt)}\n")
-    _fin165 += f"• مانده کیف پول خریدار: {common.rial(_wbal156)}\n"
-    if _refdisc165:
-        _fin165 += (f"• پس از تأیید رسید: {common.rial(_refdisc165)} بابت بازگشت خرید با معرف "
-                    "به کیف پول خریدار واریز می‌شود\n")
-    if _comm165:
-        _fin165 += (f"• پس از تأیید رسید: {common.rial(_comm165)} پورسانت معرف/پشتیبان "
-                    "به کیف پولشان واریز می‌شود\n")
     for aid in dict.fromkeys(admin_ids):
         try:
             common.track_sent_message(aid, await context.bot.send_message(
                 chat_id=aid,
                 text=f"🧾 رسید جدید برای سفارش #{order_id} ثبت شد.\n"
                      f"📦 محصول: {_prod_name}\n"
-                     + _fin165
+                     f"💰 مبلغ سفارش: {common.rial(_amt)}\n"
+                     + (f"💳 از کیف پول کسر شده: {common.rial(_wu)} — مبلغ قابل پرداخت با کارت: {common.rial(_amt - _wu)}\n" if _wu else "")
                      + f"👤 خریدار: {_buyer}\n"
-                     + (f"💬 کامنت اکانت: {_acc_cmt152}\n" if _acc_cmt152 else "")
-                     + f"🧾 رسید را با محصول و مبلغ بالا تطبیق دهید و از پنل مدیریت بررسی کنید.",
+                     f"🧾 رسید را با محصول و مبلغ بالا تطبیق دهید و از پنل مدیریت بررسی کنید.",
                 reply_markup=common.result_nav(
                     "admin", is_admin=True,
                     extra_rows=[[("🧾 مشاهده رسیدها", "adm_receipts")]])))
@@ -488,17 +383,13 @@ def build_application() -> Application:
         filters.Document.ALL | filters.VIDEO | filters.ANIMATION | filters.VIDEO_NOTE, media_router))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
     app.add_error_handler(_error_handler)
-    if app.job_queue and BACKGROUND_JOBS_ENABLED:
+    if app.job_queue:
         app.job_queue.run_repeating(_reminder_callback, interval=6 * 3600, first=60,
                                     name="expiry_reminders")
         app.job_queue.run_repeating(_volume_reserve_callback, interval=300, first=90,
                                     name="volume_reserve")
         # بکاپ روزانه: ساعت از تنظیمات پنل (به وقت ایران)؛ ارسال فایل فقط به کانال مقصد
         schedule_daily_backup(app.job_queue)
-    # دیباگ ۱.۳.۱۸۱: با BACKGROUND_JOBS_ENABLED=False هیچ جاب پس‌زمینه‌ای (یادآوری
-    # انقضا، رزرو حجمی، بکاپ روزانه و جاب‌های APScheduler) ثبت نمی‌شود و تنها
-    # عملیات فعال ربات، رسیدگی تعاملی به پیام‌ها — به‌ویژه تأیید رسید و ساخت
-    # کاربر روی MikroTik — است.
     return app
 
 

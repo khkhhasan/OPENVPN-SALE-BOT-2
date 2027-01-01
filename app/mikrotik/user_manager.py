@@ -47,64 +47,12 @@ def _rows_where(api, path: str, key: str, value: str) -> list:
     return out
 
 
-def _is_timeout_error(e) -> bool:
-    """تشخیص تایم‌اوت خواندن/اتصال (TimeoutError سوکت یا متن خطای librouteros)."""
-    return (isinstance(e, TimeoutError)
-            or "timed out" in str(e).lower()
-            or "timeout" in str(e).lower())
-
-
-def _rows_filtered(api, base_path: str, key: str, value: str) -> list:
-    """چاپ فیلترشده سمت سرور با ?key=value (نسخه 1.3.180).
-
-    پاسخ کوچک و سریع برمی‌گردد حتی روی سرور شلوغ؛ چاپ کامل جدول کاربران UM
-    روی سرور ایران با تایم‌اوت خواندن مواجه می‌شد (علت رد تأیید رسید #۶).
-    اگر روتر/نسخه‌ای فیلتر سمت سرور را نپذیرد (هر خطای غیر تایم‌اوت)، به چاپ
-    کامل + فیلتر پایتون برمی‌گردد. تایم‌اوت یعنی اتصال مرده/ناهمگام شده و
-    تلاش دوباره روی همان سوکت بی‌فایده است، پس همان‌جا بالا می‌آید.
-    """
-    try:
-        try:
-            from librouteros.api.query import Key as _MkKey
-        except ImportError:  # نسخه‌هایی که query مستقیم در librouteros است
-            from librouteros.query import Key as _MkKey
-        _p = api(base_path)
-        if type(_p).__name__ != "Path" or not str(type(_p).__module__).startswith("librouteros"):
-            raise TypeError("filtered print unsupported by this api object")
-        _rows = list(_p.select().where(_MkKey(key) == value))
-        return [r for r in _rows if str(r.get(key)) == str(value)]
-    except Exception as e:  # noqa: BLE001
-        if _is_timeout_error(e):
-            raise
-        return _rows_where(api, base_path + "/print", key, value)
-
-
 def _find_um_user(api, username: str) -> list:
-    """یافتن کاربر UM با چاپ فیلترشده سمت سرور (نسخه 1.3.180).
-
-    اول فیلد name (ROS7) و اگر نبود فیلد قدیمی username سمت سرور فیلتر
-    می‌شود؛ هر دو خالی یعنی کاربر نیست — بدون چاپ کامل جدول. روی سرورهای
-    شلوغ، چاپ کامل فهرست کاربران می‌توانست تایم‌اوت خواندن بدهد (نسخه 1.3.177
-    آن را به یک چاپ کامل رسانده بود؛ 1.3.180 چاپ کامل را هم حذف کرد).
-    """
-    _uname = str(username)
-    try:
-        for _key in ("name", "username"):
-            _rows = _rows_filtered(api, "/user-manager/user", _key, _uname)
-            _out = [r for r in _rows
-                    if str(r.get("name")) == _uname
-                    or str(r.get("username")) == _uname]
-            if _out:
-                return _out
-        return []
-    except MikroTikClientError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        if _is_timeout_error(e):
-            raise MikroTikClientError(
-                f"timeout: خواندن کاربران سرور برای یافتن «{_uname}» "
-                f"طول کشید و سرور پاسخ نداد") from e
-        raise
+    """یافتن کاربر UM با هر دو نام فیلد ممکن (name در ROS7 ،username در قدیمی)."""
+    rows = _rows_where(api, "/user-manager/user/print", "name", username)
+    if rows:
+        return rows
+    return _rows_where(api, "/user-manager/user/print", "username", username)
 
 
 def _activate_profile(api, username: str, profile_name: str, customer: str = "admin") -> None:
@@ -118,16 +66,11 @@ def _activate_profile(api, username: str, profile_name: str, customer: str = "ad
         _exec(api, "/user-manager/user-profile/add",
               **{"user": username, "profile": profile_name})
     except Exception as e:  # noqa: BLE001 — تلاش با مسیرهای دیگر
-        if _is_timeout_error(e):
-            # اتصال مرده/ناهمگام است؛ تلاش فرم دیگر روی همان سوکت فقط وقت تلف می‌کند (نسخه 1.3.180)
-            raise MikroTikClientError(
-                f"timeout: فعال‌سازی پروفایل «{profile_name}» برای «{username}» "
-                f"روی سرور طول کشید و سرور پاسخ نداد") from e
         errors.append(f"ROS7 user-profile/add: {e}")
     else:
         # ROS7: فعال‌سازی فوری انتساب جدید (اختیاری؛ نبود فرمان خطا نیست)
         try:
-            rows = _rows_filtered(api, "/user-manager/user-profile", "user", username)
+            rows = _rows_where(api, "/user-manager/user-profile/print", "user", username)
             target = next((r for r in rows if str(r.get("profile")) == profile_name), None)
             if target is not None:
                 _exec(api, "/user-manager/user-profile/activate-user-profile",
@@ -141,173 +84,10 @@ def _activate_profile(api, username: str, profile_name: str, customer: str = "ad
             _exec(api, "/user-manager/user/create-and-activate-profile", **args)
             return
         except Exception as e:  # noqa: BLE001
-            if _is_timeout_error(e):
-                raise MikroTikClientError(
-                    f"timeout: فعال‌سازی پروفایل «{profile_name}» برای «{username}» "
-                    f"روی سرور طول کشید و سرور پاسخ نداد") from e
             errors.append(f"v6 create-and-activate-profile: {e}")
     raise MikroTikClientError(
         f"فعال‌سازی پروفایل «{profile_name}» برای کاربر {username} روی سرور ناموفق بود: "
         + " | ".join(errors))
-
-
-# سرعت استاندارد همه محصولات: دانلود ۷ مگ و آپلود ۷ مگ روی لیمیتیشن UM (نسخه 1.3.146)
-PRODUCT_RATE_RX = "7M"
-PRODUCT_RATE_TX = "7M"
-
-
-def _norm_rate(v) -> str:
-    return str(v or "").strip().upper().replace(" ", "")
-
-
-def _set_limitation_rates_on_api(api, lim_name: str,
-                                 rate_rx: str = PRODUCT_RATE_RX,
-                                 rate_tx: str = PRODUCT_RATE_TX) -> bool:
-    """ست‌کردن نرخ دانلود/آپلود یک لیمیتیشن روی MikroTik؛ True یعنی اصلاح شد.
-
-    اگر لیمیتیشن نباشد یا نرخ‌هایش از قبل دقیقاً مطلوب باشند، دست نمی‌خورد.
-    """
-    _rx = _norm_rate(rate_rx) or PRODUCT_RATE_RX
-    _tx = _norm_rate(rate_tx) or PRODUCT_RATE_TX
-    _rows = _rows_where(api, "/user-manager/limitation/print", "name", str(lim_name))
-    if not _rows:
-        return False
-    _row = _rows[0]
-    if (_norm_rate(_row.get("rate-limit-rx")) == _rx
-            and _norm_rate(_row.get("rate-limit-tx")) == _tx):
-        return False
-    _args = ({".id": _row[".id"]} if _row.get(".id")
-             else {"numbers": str(lim_name)})
-    _args.update({"rate-limit-rx": _rx, "rate-limit-tx": _tx})
-    _exec(api, "/user-manager/limitation/set", **_args)
-    return True
-
-
-def _set_limitation_volume_on_api(api, lim_name: str, volume_bytes) -> bool:
-    """ست‌کردن transfer-limit یک لیمیتیشن دقیقاً برابر حجم محصول؛ True یعنی اصلاح شد.
-
-    حجم محصول منبع حقیقت است (نسخه 1.3.147). اگر روی لیمیتیشن به‌جای
-    transfer-limit، سقف جدا دانلود/آپلود هم باشد پاک می‌شود تا سقف کل
-    محصول حاکم باشد. اگر لیمیتیشن نباشد یا حجمش از قبل درست باشد دست نمی‌خورد.
-    """
-    _want = int(volume_bytes or 0)
-    _rows = _rows_where(api, "/user-manager/limitation/print", "name", str(lim_name))
-    if not _rows:
-        return False
-    _row = _rows[0]
-    _cur_transfer = parse_ros_bytes(_row.get("transfer-limit"))
-    _has_split = (parse_ros_bytes(_row.get("download-limit")) > 0
-                  or parse_ros_bytes(_row.get("upload-limit")) > 0)
-    if _cur_transfer == _want and not _has_split:
-        return False
-    if _cur_transfer == _want and _want == 0 and not _has_split:
-        return False
-    _args = ({".id": _row[".id"]} if _row.get(".id")
-             else {"numbers": str(lim_name)})
-    _args["transfer-limit"] = _want
-    if _has_split:
-        _args.update({"download-limit": "0B", "upload-limit": "0B"})
-    _exec(api, "/user-manager/limitation/set", **_args)
-    return True
-
-
-def _linked_limitation_names_on_api(api, profile_name: str) -> list:
-    """نام لیمیتیشن‌های لینک‌شده پروفایل از profile-limitation؛ جایگزین: لیمیت هم‌نام."""
-    _name = str(profile_name or "").strip()
-    _out: list[str] = []
-    for _r in list(api("/user-manager/profile-limitation/print")):
-        if _row_profile_name(_r) != _name:
-            continue
-        _ln = str(_r.get("limitation") or _r.get("limitation-name") or "").strip()
-        if _ln and _ln not in _out:
-            _out.append(_ln)
-    if not _out and _rows_where(api, "/user-manager/limitation/print", "name", _name):
-        _out = [_name]
-    return _out
-
-
-def ensure_limitation_rates(server_id: int, limitation_name: str,
-                            rate_rx: str = PRODUCT_RATE_RX,
-                            rate_tx: str = PRODUCT_RATE_TX,
-                            volume_bytes=None, fix_rates: bool = True) -> bool:
-    """اعمال نرخ استاندارد (و در صورت دادن volume_bytes، حجم محصول) روی یک لیمیتیشن.
-
-    True یعنی دست‌کم یکی از مقادیر روی MikroTik اصلاح شد (نسخه 1.3.146/1.3.147).
-    """
-    _name = str(limitation_name or "").strip()
-    if not _name:
-        return False
-    try:
-        with get_api(server_id) as api:
-            _changed = False
-            if fix_rates:
-                _changed = _set_limitation_rates_on_api(api, _name, rate_rx, rate_tx) or _changed
-            if volume_bytes is not None:
-                _changed = _set_limitation_volume_on_api(api, _name, volume_bytes) or _changed
-            return _changed
-    except MikroTikClientError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise MikroTikClientError(
-            f"اصلاح سرعت/حجم لیمیتیشن «{_name}» روی MikroTik ناموفق بود: {e}") from e
-
-
-def ensure_limitation_volume(server_id: int, limitation_name: str, volume_bytes) -> bool:
-    """اعمال حجم دقیق محصول روی یک لیمیتیشن مشخص (نسخه 1.3.147)."""
-    return ensure_limitation_rates(
-        server_id, limitation_name, volume_bytes=int(volume_bytes or 0), fix_rates=False)
-
-
-def ensure_profile_rates(server_id: int, profile_name: str,
-                         rate_rx: str = PRODUCT_RATE_RX,
-                         rate_tx: str = PRODUCT_RATE_TX,
-                         volume_bytes=None, fix_rates: bool = True,
-                         fix_volume: bool = False) -> dict:
-    """اعمال نرخ استاندارد و/یا حجم دقیق روی همه لیمیتیشن‌های لینک‌شده پروفایل UM.
-
-    نسخه 1.3.146 سرعت (7M/7M) را اصلاح می‌کرد؛ نسخه 1.3.147 در صورت دادن
-    volume_bytes، transfer-limit را هم دقیقاً برابر حجم محصول می‌کند.
-    لینک‌ها از profile-limitation خوانده می‌شوند؛ اگر لینکی نبود لیمیتیشن
-    هم‌نام پروفایل اصلاح می‌شود. برمی‌گرداند:
-    {"profile": نام, "limitations": [...], "changed": [...اصلاح‌شده‌ها],
-     "volume_changed": [فقط حجمشان اصلاح شد]}
-    """
-    _name = str(profile_name or "").strip()
-    if not _name:
-        return {"profile": "", "limitations": [], "changed": [],
-                "rate_changed": [], "volume_changed": []}
-    _fix_vol = bool(fix_volume or volume_bytes is not None)
-    try:
-        with get_api(server_id) as api:
-            if not _rows_where(api, "/user-manager/profile/print", "name", _name):
-                return {"profile": _name, "limitations": [], "changed": [],
-                        "rate_changed": [], "volume_changed": []}
-            _lim_names = _linked_limitation_names_on_api(api, _name)
-            _changed: list[str] = []
-            _rate_changed: list[str] = []
-            _vol_changed: list[str] = []
-            for _ln in _lim_names:
-                if fix_rates and _set_limitation_rates_on_api(api, _ln, rate_rx, rate_tx):
-                    _rate_changed.append(_ln)
-                    _changed.append(_ln)
-                if _fix_vol and _set_limitation_volume_on_api(api, _ln, volume_bytes):
-                    _vol_changed.append(_ln)
-                    if _ln not in _changed:
-                        _changed.append(_ln)
-            return {"profile": _name, "limitations": _lim_names, "changed": _changed,
-                    "rate_changed": _rate_changed, "volume_changed": _vol_changed}
-    except MikroTikClientError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise MikroTikClientError(
-            f"اصلاح سرعت/حجم پروفایل «{_name}» روی MikroTik ناموفق بود: {e}") from e
-
-
-def ensure_profile_volume(server_id: int, profile_name: str, volume_bytes) -> dict:
-    """اعمال حجم دقیق محصول روی لیمیتیشن‌های لینک‌شده پروفایل (نسخه 1.3.147)."""
-    return ensure_profile_rates(
-        server_id, profile_name, volume_bytes=int(volume_bytes or 0),
-        fix_rates=False, fix_volume=True)
 
 
 def _human_bytes(n: int) -> str:
@@ -323,68 +103,51 @@ def ensure_profile_and_limitation(
     product_name: str,
     volume_bytes: int,
     validity: str = "30d",
-    rate_limit_mb: int = 7,
+    rate_limit_mb: int = 0,
 ) -> str:
     """یک پروفایل و محدودیت UM ایجاد/بازیابی می‌کند و نام پروفایل را برمی‌گرداند.
 
     validity: رشته مدت اعتبار به فرمت RouterOS، مثلاً '30d' یا '1h'.
-    سرعت محصول همیشه 7M دانلود/7M آپلود است (نسخه 1.3.146)؛ rate_limit_mb
-    فقط برای سازگاری فراخوانی‌های قدیمی مانده و پیش‌فرضش ۷ است.
     """
     profile_name = f"vpn-{product_name}".replace(" ", "_")[:50]
-    try:
-        with get_api(server_id) as api:
-            # بررسی وجود پروفایل
-            existing = _rows_where(api, "/user-manager/profile/print", "name", profile_name)
-            if not existing:
-                _exec(api, "/user-manager/profile/add", **{
-                    "name": profile_name,
-                    "validity": validity,
-                })
-            # محدودیت؛ نرخ همیشه استاندارد محصول (7M/7M) ست و روی لیمیت قبلی هم اصلاح می‌شود
-            lim_name = f"{profile_name}-lim"
-            _rate = f"{int(rate_limit_mb or 7)}M"
-            if not _rows_where(api, "/user-manager/limitation/print", "name", lim_name):
-                lim_args = {
-                    "name": lim_name,
-                    "transfer-limit": int(volume_bytes),
-                    "rate-limit-rx": _rate,
-                    "rate-limit-tx": _rate,
-                }
-                _exec(api, "/user-manager/limitation/add", **lim_args)
-            else:
-                # لیمیتیشن موجود: هم سرعت استاندارد و هم حجم دقیق محصول اصلاح می‌شود (1.3.147)
-                _set_limitation_rates_on_api(api, lim_name, _rate, _rate)
-                _set_limitation_volume_on_api(api, lim_name, volume_bytes)
-            # اتصال پروفایل به محدودیت (همیشه فعال)
-            if not _rows_where(api, "/user-manager/profile-limitation/print", "profile", profile_name):
-                _exec(api, "/user-manager/profile-limitation/add", **{
-                    "profile": profile_name,
-                    "limitation": lim_name,
-                    "from-time": "0s",
-                    "till-time": "23h59m59s",
-                })
-    except MikroTikClientError as e:  # noqa: BLE001
-        if _is_timeout_error(e):
-            raise MikroTikClientError(
-                f"timeout: آماده‌سازی پروفایل «{profile_name}» روی سرور طول کشید "
-                f"و سرور پاسخ نداد") from e
-        raise
+    with get_api(server_id) as api:
+        # بررسی وجود پروفایل
+        existing = _rows_where(api, "/user-manager/profile/print", "name", profile_name)
+        if not existing:
+            _exec(api, "/user-manager/profile/add", **{
+                "name": profile_name,
+                "validity": validity,
+            })
+        # محدودیت
+        lim_name = f"{profile_name}-lim"
+        if not _rows_where(api, "/user-manager/limitation/print", "name", lim_name):
+            lim_args = {
+                "name": lim_name,
+                "transfer-limit": int(volume_bytes),
+            }
+            if rate_limit_mb:
+                lim_args["rate-limit-rx"] = f"{rate_limit_mb}M"
+                lim_args["rate-limit-tx"] = f"{rate_limit_mb}M"
+            _exec(api, "/user-manager/limitation/add", **lim_args)
+        # اتصال پروفایل به محدودیت (همیشه فعال)
+        if not _rows_where(api, "/user-manager/profile-limitation/print", "profile", profile_name):
+            _exec(api, "/user-manager/profile-limitation/add", **{
+                "profile": profile_name,
+                "limitation": lim_name,
+                "from-time": "0s",
+                "till-time": "23h59m59s",
+            })
     return profile_name
 
 
 def ensure_profile_exact(server_id: int, profile_name: str, volume_bytes: int,
-                         validity: str = "30d",
-                         rate_rx: str = PRODUCT_RATE_RX,
-                         rate_tx: str = PRODUCT_RATE_TX) -> str:
+                         validity: str = "30d") -> str:
     """ساخت (در صورت نبودن) پروفایل UM با نام دقیق + لیمیت هم‌نام + لینک (نسخه 1.3.143).
 
     برخلاف ensure_profile_and_limitation، پیشوند vpn- اضافه نمی‌شود؛ نام
     پروفایل دقیقاً همان نامی است که محصول به آن وصل است (مثل 120d-30g).
     لیمیتیشن هم‌نام پروفایل با transfer-limit = حجم محصول ساخته و برای همه
-    ساعت (0s تا 23h59m59s) لینک می‌شود؛ سرعت دانلود/آپلود آن همیشه 7M/7M
-    ست می‌شود و روی لیمیتیشن موجود هم اصلاح می‌گردد (نسخه 1.3.146).
-    نام پروفایل برمی‌گردد.
+    ساعت (0s تا 23h59m59s) لینک می‌شود. نام پروفایل برمی‌گردد.
     """
     _name = str(profile_name or "").strip()
     if not _name:
@@ -398,13 +161,7 @@ def ensure_profile_exact(server_id: int, profile_name: str, volume_bytes: int,
                 _exec(api, "/user-manager/limitation/add", **{
                     "name": _name,
                     "transfer-limit": int(volume_bytes or 0),
-                    "rate-limit-rx": _norm_rate(rate_rx) or PRODUCT_RATE_RX,
-                    "rate-limit-tx": _norm_rate(rate_tx) or PRODUCT_RATE_TX,
                 })
-            else:
-                # لیمیتیشن هم‌نام موجود: هم سرعت 7M/7M و هم حجم دقیق محصول اصلاح می‌شود (1.3.147)
-                _set_limitation_rates_on_api(api, _name, rate_rx, rate_tx)
-                _set_limitation_volume_on_api(api, _name, volume_bytes)
             if not _rows_where(api, "/user-manager/profile-limitation/print",
                                "profile", _name):
                 _exec(api, "/user-manager/profile-limitation/add", **{
@@ -504,7 +261,6 @@ def create_user(
     profile_name: str,
     concurrent_connections: Optional[int] = 3,
     customer: str = "admin",
-    comment: str = "",
 ) -> str:
     """کاربر UM را می‌سازد، تعداد اتصال همزمان را ست می‌کند و پروفایل را فعال می‌کند.
 
@@ -518,10 +274,9 @@ def create_user(
         last_exc: Optional[Exception] = None
         _shared = {} if concurrent_connections is None else {
             "shared-users": int(concurrent_connections)}
-        _cmt = {"comment": str(comment)} if str(comment or "") else {}
         attempts = (
-            {"name": username, "password": password, **_shared, **_cmt},
-            {"username": username, "password": password, "customer": customer, **_shared, **_cmt},
+            {"name": username, "password": password, **_shared},
+            {"username": username, "password": password, "customer": customer, **_shared},
         )
         for args in attempts:
             try:
@@ -529,12 +284,6 @@ def create_user(
                 created = True
                 break
             except Exception as e:  # noqa: BLE001 — تلاش با فرم دیگر
-                if _is_timeout_error(e):
-                    # سوکت مرده است؛ فرم دوم روی همان اتصال بی‌فایده است و فقط صدها
-                    # ثانیه وقت و تلاش مجدد هندلر را می‌سوزاند (نسخه 1.3.180)
-                    raise MikroTikClientError(
-                        f"timeout: ساخت کاربر «{username}» روی سرور طول کشید "
-                        f"و سرور پاسخ نداد") from e
                 last_exc = e
         if not created:
             raise MikroTikClientError(f"ساخت کاربر روی سرور ناموفق بود: {last_exc}")
@@ -551,90 +300,6 @@ def set_concurrent_limit(server_id: int, username: str, concurrent: int) -> None
             ".id": users[0][".id"],
             "shared-users": int(concurrent),
         })
-
-
-def get_all_user_comments(server_id: int) -> dict:
-    """کامنت همه کاربران سرور به‌صورت {username: comment} (نسخه 1.3.151).
-
-    کامنت کاربر UM اولویت دارد؛ برای کاربرانی که فقط PPP Secret هستند از
-    کامنت سکرت خوانده می‌شود. کاربر بدون کامنت با مقدار خالی در نقشه می‌آید.
-    """
-    out: dict[str, str] = {}
-    try:
-        with get_api(server_id) as api:
-            for u in list(api("/user-manager/user/print")):
-                uname = u.get("name") if u.get("name") is not None else u.get("username")
-                if uname is None or not str(uname).strip():
-                    continue
-                out[str(uname).strip()] = str(u.get("comment") or "")
-            for s in list(api("/ppp/secret/print")):
-                sname = str(s.get("name") or "").strip()
-                if not sname or sname in out:
-                    continue
-                out[sname] = str(s.get("comment") or "")
-    except MikroTikClientError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise MikroTikClientError(f"دریافت کامنت کاربران ناموفق بود: {e}") from e
-    return out
-
-
-def get_user_comment(server_id: int, username: str):
-    """کامنت یک کاربر روی سرور (نسخه 1.3.151): UM اول، بعد PPP Secret.
-
-    رشته (شاید خالی) یعنی کاربر هست ولی کامنت ندارد/دارد؛ None یعنی کاربر
-    روی این سرور یافت نشد.
-    """
-    _name = str(username or "").strip()
-    if not _name:
-        return None
-    try:
-        with get_api(server_id) as api:
-            rows = _find_um_user(api, _name)
-            if rows:
-                return str(rows[0].get("comment") or "")
-            secrets = _rows_where(api, "/ppp/secret/print", "name", _name)
-            if secrets:
-                return str(secrets[0].get("comment") or "")
-    except MikroTikClientError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise MikroTikClientError(f"خواندن کامنت کاربر ناموفق بود: {e}") from e
-    return None
-
-
-def set_user_comment(server_id: int, username: str, comment: str) -> bool:
-    """ست‌کردن کامنت کاربر روی MikroTik (نسخه 1.3.151): UM اول، بعد PPP Secret.
-
-    True یعنی ست شد؛ False یعنی کاربر روی سرور یافت نشد.
-    """
-    _name = str(username or "").strip()
-    if not _name:
-        return False
-    _cmt = str(comment or "")
-    try:
-        with get_api(server_id) as api:
-            rows = _find_um_user(api, _name)
-            if rows:
-                _r = rows[0]
-                _args = ({".id": _r[".id"]} if _r.get(".id")
-                         else {"numbers": _name})
-                _args["comment"] = _cmt
-                _exec(api, "/user-manager/user/set", **_args)
-                return True
-            secrets = _rows_where(api, "/ppp/secret/print", "name", _name)
-            if secrets:
-                _r = secrets[0]
-                _args = ({".id": _r[".id"]} if _r.get(".id")
-                         else {"numbers": _name})
-                _args["comment"] = _cmt
-                _exec(api, "/ppp/secret/set", **_args)
-                return True
-    except MikroTikClientError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise MikroTikClientError(f"ثبت کامنت کاربر روی MikroTik ناموفق بود: {e}") from e
-    return False
 
 
 def set_user_password(server_id: int, username: str, password: str) -> None:
@@ -1354,7 +1019,6 @@ def fetch_existing_users(server_id: int) -> tuple[list[dict], list[str]]:
                     "username": uname,
                     "disabled": _is_yes(u.get("disabled", "no")),
                     "shared_users": shared,
-                    "comment": str(u.get("comment") or ""),
                 })
             # وضعیت انتساب پروفایل هر کاربر UM (used/running/...) در همان سشن
             try:
@@ -1385,7 +1049,6 @@ def fetch_existing_users(server_id: int) -> tuple[list[dict], list[str]]:
                         "source": "ppp-secret",
                         "username": _as_name(s.get("name")),
                         "disabled": _is_yes(s.get("disabled", "no")),
-                        "comment": str(s.get("comment") or ""),
                     })
     except Exception as e:  # noqa: BLE001
         errors.append(f"PPP Secret: {e}")

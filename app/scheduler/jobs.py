@@ -26,7 +26,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy import select, update
 
 from app.database import SessionLocal
-from app.models import MikroTikServer, UserAccount, User, AuditLog, Backup
+from app.models import UserAccount, User, AuditLog, Backup
 from app.mikrotik import user_manager as um
 from app.mikrotik.client import MikroTikClientError
 from app.config import settings
@@ -104,8 +104,7 @@ def sync_usage_job():
         active = [tuple(r) for r in db.execute(
             select(UserAccount.id, UserAccount.server_id, UserAccount.username,
                    UserAccount.volume_limit_bytes, UserAccount.is_imported,
-                   UserAccount.download_used_bytes, UserAccount.upload_used_bytes,
-                   UserAccount.comment)
+                   UserAccount.download_used_bytes, UserAccount.upload_used_bytes)
             .where(UserAccount.status == "active")).all()]
     by_server: dict[int, list] = {}
     for row in active:
@@ -115,12 +114,6 @@ def sync_usage_job():
             stats_map = um.get_all_user_stats(server_id) or {}
         except Exception:  # noqa: BLE001 - سرور بعدی هم امتحان شود
             continue
-        # کامنت‌ها در همان سینک دوره‌ای دوطرفه می‌شوند (نسخه 1.3.151): کامنت
-        # MikroTik در ربات ذخیره، و کامنت رباتِ بدون معادل روی سرور اضافه می‌شود.
-        try:
-            comments_map = um.get_all_user_comments(server_id) or {}
-        except Exception:  # noqa: BLE001 - سینک مصرف بی‌کامنت ادامه یابد
-            comments_map = {}
         limits_map: dict[str, int] = {}
         expiries_map: dict[str, object] = {}
         starts_map: dict[str, object] = {}
@@ -139,26 +132,16 @@ def sync_usage_job():
                 starts_map = {}
         # محاسبه تغییرات در حافظه، اعمال گروهی با یک نشست برای هر سرور (نسخه 1.3.107)
         _updates: list[tuple[int, dict, object]] = []
-        _comment_pushes151: list[tuple[str, str]] = []
-        for acc_id, _sid, username, limit, is_imported, _cur_dl, _cur_ul, _cur_cmt in items:
+        for acc_id, _sid, username, limit, is_imported, _cur_dl, _cur_ul in items:
             stats = stats_map.get(username)
             profile_limit = limits_map.get(username) if is_imported else None
             profile_expiry = expiries_map.get(username) if is_imported else None
             profile_start = starts_map.get(username) if is_imported else None
-            _mt_cmt151 = comments_map.get(username)
-            _db_cmt151 = str(_cur_cmt or "")
-            _cmt_change151 = _mt_cmt151 if (_mt_cmt151 and _mt_cmt151 != _db_cmt151) else None
-            _cmt_push151 = _db_cmt151 if (_mt_cmt151 == "" and _db_cmt151) else None
             if not stats and profile_limit is None and profile_expiry is None \
-                    and profile_start is None and _cmt_change151 is None \
-                    and _cmt_push151 is None:
+                    and profile_start is None:
                 continue
-            if _cmt_push151:
-                _comment_pushes151.append((username, _cmt_push151))
             try:
                 changes: dict = {}
-                if _cmt_change151 is not None:
-                    changes["comment"] = _cmt_change151
                 eff_limit = limit
                 if profile_limit is not None:
                     eff_limit = int(profile_limit or 0)
@@ -204,57 +187,6 @@ def sync_usage_job():
                                         entity="user_account", entity_id=acc.id,
                                         detail=audit))
                 db.commit()
-        # کامنتِ ذخیره‌شده در ربات که روی MikroTik نیست، آنجا اضافه شود (نسخه 1.3.151)
-        for _uname151, _cmt151 in _comment_pushes151:
-            try:
-                um.set_user_comment(server_id, _uname151, _cmt151)
-            except Exception:  # noqa: BLE001 - دوره بعدی دوباره تلاش می‌شود
-                pass
-    # تبدیل کاربران MikroTik به اکانت ربات (نسخه 1.3.179): در سینک روزانه، هر
-    # کاربر زندهٔ سرور که هنوز اکانت ربات ندارد به‌صورت اکانت ایمپورت‌شدهٔ بدون
-    # مالک ثبت می‌شود تا فهرست‌ها و جستجوها از دیتابیس خوانده شوند و نیازی به
-    # خواندن زنده از سرور نباشد. خطای یک سرور بقیه را متوقف نمی‌کند.
-    try:
-        from app.services.provisioning import (_auto_import_unmatched,
-                                               _merge_mikrotik_users)
-        with SessionLocal() as _db_srv179:
-            _all_sids179 = [int(_s.id) for _s in _db_srv179.scalars(
-                select(MikroTikServer).where(
-                    MikroTikServer.is_active.is_(True))).all()]
-    except Exception:  # noqa: BLE001 - بدون فهرست سرورها، سرورهای دارای اکانت فعال کفایت می‌کنند
-        _all_sids179 = list(by_server.keys())
-    for _sid179 in _all_sids179:
-        try:
-            _raw179, _ferrs179 = um.fetch_existing_users(_sid179)
-        except Exception:  # noqa: BLE001 - سرور بعدی هم امتحان شود
-            continue
-        try:
-            with SessionLocal() as _db_seen179:
-                _srv179 = _db_seen179.get(MikroTikServer, int(_sid179))
-                if _srv179:
-                    _srv179.last_seen = _now()
-                    _db_seen179.commit()
-            _merged179 = _merge_mikrotik_users(_raw179)
-            if not _merged179:
-                continue
-            with SessionLocal() as _db179:
-                _by_name179: dict = {}
-                _by_lower179: dict = {}
-                for _a179 in _db179.scalars(select(UserAccount).where(
-                        UserAccount.server_id == int(_sid179))).all():
-                    _info179 = {"account_id": _a179.id, "user_id": _a179.user_id,
-                                "owner_telegram_id": None, "bot_status": _a179.status,
-                                "bot_expires_at": _a179.expires_at}
-                    _by_name179[str(_a179.username)] = _info179
-                    _by_lower179[str(_a179.username).lower()] = _info179
-                _unmatched179 = [_n for _n in _merged179
-                                 if _n not in _by_name179
-                                 and _n.lower() not in _by_lower179]
-                if _unmatched179:
-                    _auto_import_unmatched(_db179, int(_sid179), _merged179,
-                                           _unmatched179, _by_name179, _by_lower179)
-        except Exception:  # noqa: BLE001 - سرور بعدی هم امتحان شود
-            continue
 
 
 def _backup_dir() -> Path:
@@ -582,24 +514,6 @@ def auto_renew_job():
             continue
 
 
-def repair_profile_rates_job():
-    """اصلاح سرعت (7M/7M، نسخه 1.3.146) و حجم (transfer-limit، نسخه 1.3.147) لیمیتیشن پروفایل همه محصولات روی MikroTik.
-
-    حجم هر لیمیتیشن دقیقاً برابر حجم محصولش می‌شود تا مقدار حجم در MikroTik
-    با محصول ربات یکی باشد.
-    """
-    try:
-        from app.services.admin_service import fix_all_product_profile_rates
-        _res146 = fix_all_product_profile_rates()
-        if _res146.get("changed"):
-            logger.info("سرعت/حجم محصولات اصلاح شد: %s مورد", len(_res146["changed"]))
-        if _res146.get("volume_changed"):
-            logger.info("حجم (transfer-limit) محصولات اصلاح شد: %s مورد",
-                        len(_res146["volume_changed"]))
-    except Exception:  # noqa: BLE001 - اجرای دوره‌ای بعدی دوباره امتحان می‌شود
-        pass
-
-
 def repair_concurrent_job():
     """اصلاح shared-users اکانت‌های قبلیِ ربات‌ساز روی MikroTik (تست/ایمپورت مستثنا)."""
     try:
@@ -608,33 +522,6 @@ def repair_concurrent_job():
     except Exception:  # noqa: BLE001 - اجرای دوره‌ای بعدی دوباره امتحان می‌شود
         pass
 
-
-def daily_mikrotik_sync_job():
-    """سینک روزانه MikroTik ساعت ۰۰:۰۰ به وقت ایران (نسخه 1.3.179).
-
-    تنها خواندن زمان‌بندی‌شده از سرورها: مصرف/کامنت/محدودیت/انقضا خوانده و
-    کاربران میکروتیک به اکانت ربات تبدیل می‌شوند، سپس اصلاح shared-users و
-    اصلاح سرعت/حجم پروفایل محصولات اجرا می‌گردد. هیچ خواندن دوره‌ای دیگری
-    (هر ۱۵ دقیقه/۱۲ ساعت، یا هنگام استارت ربات) از MikroTik انجام نمی‌شود.
-    """
-    try:
-        sync_usage_job()
-    except Exception:  # noqa: BLE001 - خطای سینک روزانه در لاگ می‌ماند و روز بعد دوباره تلاش می‌شود
-        logger.exception("سینک روزانه کاربران/مصرف MikroTik ناموفق بود")
-    try:
-        repair_concurrent_job()
-    except Exception:  # noqa: BLE001
-        logger.exception("اصلاح روزانه shared-users ناموفق بود")
-    try:
-        repair_profile_rates_job()
-    except Exception:  # noqa: BLE001
-        logger.exception("اصلاح روزانه پروفایل محصولات ناموفق بود")
-
-
-# دیباگ ۱.۳.۱۸۱: همه جاب‌های پس‌زمینه (سینک روزانه، انقضا، تمدید خودکار، بکاپ،
-# یادآوری و رزرو حجمی) خاموش‌اند تا تأیید رسید و ساخت کاربر تنها عملیات
-# فعال ربات باشد و علت گیرکردن فعال‌سازی روی سرور شلوغ جدا شود.
-BACKGROUND_JOBS_ENABLED = False
 
 def start_scheduler(schedule_backup: bool = True):
     """زمان‌بند پس‌زمینه (بدون وابستگی به ایونت‌لوپ ربات).
@@ -648,18 +535,16 @@ def start_scheduler(schedule_backup: bool = True):
     except Exception:  # noqa: BLE001
         pass
     sched = BackgroundScheduler()
-    if BACKGROUND_JOBS_ENABLED:
-        sched.add_job(check_expiry_job, IntervalTrigger(minutes=10), id="expiry")
-        # سینک روزانه MikroTik ساعت ۰۰:۰۰ به وقت ایران (نسخه 1.3.179) — تنها خواندن
-        # زمان‌بندی‌شده از سرورها. هنگام استارت ربات هیچ خواندن سنگینی اجرا نمی‌شود
-        # تا راه‌اندازی و تأیید رسیدها پشت سینک‌های پس‌زمینه گیر نکنند.
-        sched.add_job(daily_mikrotik_sync_job,
-                      CronTrigger(hour=0, minute=0, timezone=_BACKUP_TZ),
-                      id="daily_mikrotik_sync")
-        sched.add_job(auto_renew_job, IntervalTrigger(hours=1), id="autorenew")
-        if schedule_backup:
-            _bh, _bm = (int(x) for x in get_backup_time().split(":"))
-            sched.add_job(backup_job, CronTrigger(hour=_bh, minute=_bm,
-                                                  timezone=_BACKUP_TZ), id="backup")
+    sched.add_job(check_expiry_job, IntervalTrigger(minutes=10), id="expiry")
+    # سینک مصرف: اجرای فوری هنگام استارت (پر شدن مصرف یوزرهای ایمپورت‌شده) + هر ۱۵ دقیقه
+    sched.add_job(sync_usage_job, IntervalTrigger(minutes=15), id="sync", next_run_time=_now())
+    sched.add_job(auto_renew_job, IntervalTrigger(hours=1), id="autorenew")
+    # اصلاح اکانت‌های قبلی: اجرای فوری هنگام استارت ربات + تکرار هر ۱۲ ساعت
+    sched.add_job(repair_concurrent_job, IntervalTrigger(hours=12),
+                  id="repair_concurrent", next_run_time=_now())
+    if schedule_backup:
+        _bh, _bm = (int(x) for x in get_backup_time().split(":"))
+        sched.add_job(backup_job, CronTrigger(hour=_bh, minute=_bm,
+                                              timezone=_BACKUP_TZ), id="backup")
     sched.start()
     return sched
