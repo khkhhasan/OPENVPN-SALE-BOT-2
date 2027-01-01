@@ -200,7 +200,7 @@ def _result(acc: UserAccount, server: MikroTikServer, password: str,
     }
 
 
-def provision_order(order_id: int) -> dict:
+def _provision_order_impl(order_id: int) -> dict:
     """سفارش پرداخت‌شده را روی میکروتیک فعال می‌کند.
 
     اگر سفارش تمدید باشد (account_id دارد) همان اکانت تمدید می‌شود؛
@@ -306,6 +306,22 @@ def provision_order(order_id: int) -> dict:
         db.commit()
         db.refresh(acc)
         return _result(acc, server, password)
+
+
+def provision_order(order_id: int) -> dict:
+    """پروویژنینگ سفارش با اولویت دروازهٔ API سرور (نسخه 1.3.178).
+
+    هنگام تأیید رسید/خرید، ارتباطات خواندنی و کارهای پس‌زمینهٔ همان سرور
+    موقتاً پشت دروازه می‌مانند تا MikroTik زیر فشار هم‌زمانی تایم‌اوت ندهد
+    و فعال‌سازی سرویس بلافاصله جلو بیفتد.
+    """
+    try:
+        from app.mikrotik import client as _mt_client178
+        _ctx178 = _mt_client178.priority_api_mode()
+    except Exception:  # noqa: BLE001 — نبود کلاینت نباید پروویژنینگ را متوقف کند
+        return _provision_order_impl(order_id)
+    with _ctx178:
+        return _provision_order_impl(order_id)
 
 
 def _server_password(server_id: int, username: str) -> Optional[str]:

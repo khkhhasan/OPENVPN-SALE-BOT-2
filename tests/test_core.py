@@ -6,6 +6,8 @@
 import os
 import sys
 import tempfile
+import threading
+import time
 
 # --- تنظیم محیط قبل از import هر ماژول اپ ---
 _tmp = tempfile.mkdtemp(prefix="vpnbot_test_")
@@ -291,7 +293,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.177")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.178")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +424,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.177" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.178" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +517,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.177" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.178" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -10039,4 +10041,35 @@ _found177 = um._find_um_user(_fake_api177, "target177")
 check("یافتن کاربر UM فقط یک چاپ کامل انجام می‌دهد و با هر دو نام فیلد پیدا می‌کند",
       _print_calls177 == ["/user-manager/user/print"]
       and len(_found177) == 1 and _found177[0].get(".id") == "*9")
+
+
+print("== اولویت دروازهٔ API هنگام پروویژنینگ/تأیید رسید (نسخه 1.3.178) ==")
+_gate178_sid = 987651
+_gate178_order = []
+_gate178_rel = threading.Event()
+_gate178_in = threading.Event()
+def _gate178_hold(priority, name, first=False):
+    _mt83._gate_acquire(_gate178_sid, priority=priority)
+    _gate178_order.append(name)
+    if first:
+        _gate178_in.set()
+        _gate178_rel.wait(timeout=10)
+    _mt83._gate_release(_gate178_sid)
+_t178a = threading.Thread(target=_gate178_hold, args=(False, "first", True), daemon=True)
+_t178a.start()
+_gate178_in.wait(timeout=5)
+_t178b = threading.Thread(target=_gate178_hold, args=(False, "normal"), daemon=True)
+_t178b.start()
+time.sleep(0.25)
+_t178c = threading.Thread(target=_gate178_hold, args=(True, "prio"), daemon=True)
+_t178c.start()
+time.sleep(0.25)
+_gate178_rel.set()
+for _t178 in (_t178a, _t178b, _t178c):
+    _t178.join(timeout=10)
+with _mt83.priority_api_mode():
+    _prio_inside178 = _mt83._api_priority_active()
+check("هنگام پروویژنینگ، ارتباط اولویت‌دار (تأیید رسید) از ارتباط خواندنی عادی جلو می‌افتد",
+      _gate178_order == ["first", "prio", "normal"] and _prio_inside178
+      and not _mt83._api_priority_active())
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
