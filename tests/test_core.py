@@ -293,7 +293,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.179")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.180")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -424,7 +424,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.179" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.180" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -517,7 +517,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.179" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.180" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -10062,16 +10062,17 @@ try:
         _ok177 = _api177 is _fake177
 finally:
     _mt83.connect = _orig_conn177
-check("بعد از اتصال موفق، مهلت خواندن سوکت برای عملیات سنگین روی ۶۰ ثانیه ست می‌شود",
-      _ok177 and _fake177.protocol.transport.sock.timeouts == [60])
+check("بعد از اتصال موفق، مهلت خواندن سوکت برای عملیات سنگین روی ۱۲۰ ثانیه ست می‌شود (نسخه 1.3.180)",
+      _ok177 and _fake177.protocol.transport.sock.timeouts == [120])
 
 _print_calls177 = []
 def _fake_api177(path, **_kw):
     _print_calls177.append(path)
     return iter([{"name": "someoneelse177"}, {"username": "target177", ".id": "*9"}])
 _found177 = um._find_um_user(_fake_api177, "target177")
-check("یافتن کاربر UM فقط یک چاپ کامل انجام می‌دهد و با هر دو نام فیلد پیدا می‌کند",
-      _print_calls177 == ["/user-manager/user/print"]
+check("یافتن کاربر UM: با نبود پشتیبانی از فیلتر سمت سرور به چاپ کامل برمی‌گردد و هر دو نام فیلد پیدا می‌شود (نسخه 1.3.180)",
+      _print_calls177 == ["/user-manager/user", "/user-manager/user/print",
+                          "/user-manager/user", "/user-manager/user/print"]
       and len(_found177) == 1 and _found177[0].get(".id") == "*9")
 
 
@@ -10193,4 +10194,114 @@ _gate179_rel.set()
 _t179.join(timeout=10)
 check("دروازه API سقف انتظار دارد و پس از مهلت با خطای مشخص timeout برمی‌گردد (گیر بی‌نهایت ندارد)",
       "timeout" in _gate179_err)
+
+print("== چاپ فیلترشده سمت سرور در یافتن/ساخت کاربر UM و خطای مرحله‌دار تایم‌اوت (نسخه 1.3.180) ==")
+class _Query180:
+    def __init__(self, api, base):
+        self.api, self.base, self.words = api, base, []
+    def where(self, *args):
+        for _a180 in args:
+            self.words.extend(list(_a180))
+        return self
+    def __iter__(self):
+        self.api.calls.append(("filtered", self.base, tuple(self.words)))
+        if self.base in self.api.timeout_bases:
+            raise TimeoutError("The read operation timed out")
+        _rows = list(self.api.tables.get(self.base, []))
+        for _w180 in self.words:
+            if _w180.startswith("?=") and "=" in _w180[2:]:
+                _k180, _v180 = _w180[2:].split("=", 1)
+                _rows = [r for r in _rows if str(r.get(_k180)) == _v180]
+        return iter(_rows)
+class _FakePath180:
+    def __init__(self, api, path):
+        self.api, self.path = api, path
+    def select(self, *keys):
+        return _Query180(self.api, self.path)
+    def __iter__(self):
+        self.api.calls.append(("FULL", self.path))
+        return iter(list(self.api.tables.get(self.path, [])))
+_FakePath180.__name__ = "Path"
+_FakePath180.__module__ = "librouteros.api"
+class _Api180:
+    def __init__(self, tables):
+        self.tables = tables
+        self.calls = []
+        self.timeout_bases = set()
+        self.timeout_add = False
+    def __call__(self, path, **kw):
+        if kw:
+            self.calls.append(("exec", path, dict(kw)))
+            if path == "/user-manager/user/add":
+                if self.timeout_add:
+                    raise TimeoutError("The read operation timed out")
+                self.tables.setdefault("/user-manager/user", []).append(
+                    {"name": kw.get("name") or kw.get("username"), ".id": "*new180"})
+            elif path == "/user-manager/user-profile/add":
+                self.tables.setdefault("/user-manager/user-profile", []).append(
+                    {"user": kw.get("user"), "profile": kw.get("profile"), ".id": "*p180"})
+            return iter([])
+        return _FakePath180(self, path)
+    def close(self):
+        pass
+_tables180 = {"/user-manager/user": [{"name": "name180user", ".id": "*1"},
+                                     {"username": "old180user", ".id": "*2"}],
+              "/user-manager/user-profile": []}
+_api180 = _Api180(_tables180)
+_found180a = um._find_um_user(_api180, "name180user")
+_fq180a = [c for c in _api180.calls if c[0] == "filtered"]
+_found180b = um._find_um_user(_api180, "old180user")
+_fq180b = [c for c in _api180.calls if c[0] == "filtered"]
+_found180c = um._find_um_user(_api180, "ghost180user")
+_full180 = [c for c in _api180.calls if c[0] == "FULL"]
+check("یافتن کاربر UM: چاپ فیلترشده سمت سرور با name وگرنه username، بدون چاپ کامل جدول (نسخه 1.3.180)",
+      len(_found180a) == 1 and _found180a[0].get(".id") == "*1"
+      and _fq180a == [("filtered", "/user-manager/user", ("?=name=name180user",))]
+      and len(_found180b) == 1 and _found180b[0].get(".id") == "*2"
+      and ("filtered", "/user-manager/user", ("?=username=old180user",)) in _fq180b
+      and _found180c == [] and _full180 == [])
+_api180.timeout_bases = {"/user-manager/user"}
+_api180.calls.clear()
+_err180 = ""
+try:
+    um._find_um_user(_api180, "name180user")
+except Exception as _e180:
+    _err180 = str(_e180)
+_api180.timeout_bases = set()
+check("تایم‌اوت خواندن کاربران: خطای مرحله‌دار timeout و بدون برگشت به چاپ کامل روی سوکت مرده (نسخه 1.3.180)",
+      "timeout" in _err180 and "یافتن" in _err180
+      and len([c for c in _api180.calls if c[0] == "filtered"]) == 1
+      and not [c for c in _api180.calls if c[0] == "FULL"])
+from contextlib import contextmanager as _cm180
+_api180b = _Api180({"/user-manager/user": [{"name": "someone180", ".id": "*0"}],
+                    "/user-manager/user-profile": []})
+@_cm180
+def _fake_get_api180(_sid, priority=False):
+    yield _api180b
+_orig_get_api180 = um.get_api
+um.get_api = _fake_get_api180
+try:
+    _created180 = um.create_user(server_id, "fresh180user", "pw180x", "prof180", 3)
+    _adds180 = [c for c in _api180b.calls if c[0] == "exec" and c[1] == "/user-manager/user/add"]
+    _full180b = [c for c in _api180b.calls
+                 if c[0] == "FULL" and c[1] in ("/user-manager/user/print",
+                                                 "/user-manager/user-profile/print")]
+    _act180 = any(c[0] == "exec" and c[1] == "/user-manager/user-profile/activate-user-profile"
+                  for c in _api180b.calls)
+    check("ساخت کاربر (مسیر تأیید رسید): فقط کوئری فیلترشده + ساخت و فعال‌سازی پروفایل، بدون چاپ کامل (نسخه 1.3.180)",
+          _created180 == "fresh180user" and len(_adds180) == 1
+          and _adds180[0][2].get("name") == "fresh180user" and _act180 and _full180b == [])
+    _api180b.timeout_add = True
+    _api180b.calls.clear()
+    _err180b = ""
+    try:
+        um.create_user(server_id, "fresh180user2", "pw180y", "prof180", 3)
+    except Exception as _e180b:
+        _err180b = str(_e180b)
+    _adds180b = [c for c in _api180b.calls if c[0] == "exec" and c[1] == "/user-manager/user/add"]
+    check("تایم‌اوت هنگام ساخت کاربر: خطای مرحله‌دار و بدون تلاش فرم دوم روی سوکت مرده (نسخه 1.3.180)",
+          "timeout" in _err180b and "ساخت کاربر" in _err180b and len(_adds180b) == 1)
+finally:
+    um.get_api = _orig_get_api180
+
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

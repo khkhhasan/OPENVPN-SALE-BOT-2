@@ -163,7 +163,7 @@ def _open_connection(srv: MikroTikServer, use_ssl: bool):
     # بعد از اتصال و لاگین، مهلت بیکاری خواندن سوکت را بیشتر کن تا چاپ‌های سنگین
     # UM روی سرور شلوغ (مثل ایران) وسط کار تایم‌اوت نگیرند (نسخه 1.3.177)
     try:
-        api.protocol.transport.sock.settimeout(60)
+        api.protocol.transport.sock.settimeout(120)
     except Exception:  # noqa: BLE001 — نبود مسیر سوکت (Mockها) نباید اتصال را خراب کند
         pass
     return api

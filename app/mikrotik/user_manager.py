@@ -47,17 +47,64 @@ def _rows_where(api, path: str, key: str, value: str) -> list:
     return out
 
 
-def _find_um_user(api, username: str) -> list:
-    """یافتن کاربر UM با هر دو نام فیلد ممکن (name در ROS7 ،username در قدیمی).
+def _is_timeout_error(e) -> bool:
+    """تشخیص تایم‌اوت خواندن/اتصال (TimeoutError سوکت یا متن خطای librouteros)."""
+    return (isinstance(e, TimeoutError)
+            or "timed out" in str(e).lower()
+            or "timeout" in str(e).lower())
 
-    فقط یک بار چاپ کامل انجام می‌شود؛ روی سرورهای شلوغ، چاپ دومِ فهرست کامل
-    کاربران خودش می‌توانست تایم‌اوت خواندن بدهد (نسخه 1.3.177).
+
+def _rows_filtered(api, base_path: str, key: str, value: str) -> list:
+    """چاپ فیلترشده سمت سرور با ?key=value (نسخه 1.3.180).
+
+    پاسخ کوچک و سریع برمی‌گردد حتی روی سرور شلوغ؛ چاپ کامل جدول کاربران UM
+    روی سرور ایران با تایم‌اوت خواندن مواجه می‌شد (علت رد تأیید رسید #۶).
+    اگر روتر/نسخه‌ای فیلتر سمت سرور را نپذیرد (هر خطای غیر تایم‌اوت)، به چاپ
+    کامل + فیلتر پایتون برمی‌گردد. تایم‌اوت یعنی اتصال مرده/ناهمگام شده و
+    تلاش دوباره روی همان سوکت بی‌فایده است، پس همان‌جا بالا می‌آید.
     """
-    out = []
-    for row in list(api("/user-manager/user/print")):
-        if str(row.get("name")) == str(username) or str(row.get("username")) == str(username):
-            out.append(row)
-    return out
+    try:
+        try:
+            from librouteros.api.query import Key as _MkKey
+        except ImportError:  # نسخه‌هایی که query مستقیم در librouteros است
+            from librouteros.query import Key as _MkKey
+        _p = api(base_path)
+        if type(_p).__name__ != "Path" or not str(type(_p).__module__).startswith("librouteros"):
+            raise TypeError("filtered print unsupported by this api object")
+        _rows = list(_p.select().where(_MkKey(key) == value))
+        return [r for r in _rows if str(r.get(key)) == str(value)]
+    except Exception as e:  # noqa: BLE001
+        if _is_timeout_error(e):
+            raise
+        return _rows_where(api, base_path + "/print", key, value)
+
+
+def _find_um_user(api, username: str) -> list:
+    """یافتن کاربر UM با چاپ فیلترشده سمت سرور (نسخه 1.3.180).
+
+    اول فیلد name (ROS7) و اگر نبود فیلد قدیمی username سمت سرور فیلتر
+    می‌شود؛ هر دو خالی یعنی کاربر نیست — بدون چاپ کامل جدول. روی سرورهای
+    شلوغ، چاپ کامل فهرست کاربران می‌توانست تایم‌اوت خواندن بدهد (نسخه 1.3.177
+    آن را به یک چاپ کامل رسانده بود؛ 1.3.180 چاپ کامل را هم حذف کرد).
+    """
+    _uname = str(username)
+    try:
+        for _key in ("name", "username"):
+            _rows = _rows_filtered(api, "/user-manager/user", _key, _uname)
+            _out = [r for r in _rows
+                    if str(r.get("name")) == _uname
+                    or str(r.get("username")) == _uname]
+            if _out:
+                return _out
+        return []
+    except MikroTikClientError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        if _is_timeout_error(e):
+            raise MikroTikClientError(
+                f"timeout: خواندن کاربران سرور برای یافتن «{_uname}» "
+                f"طول کشید و سرور پاسخ نداد") from e
+        raise
 
 
 def _activate_profile(api, username: str, profile_name: str, customer: str = "admin") -> None:
@@ -71,11 +118,16 @@ def _activate_profile(api, username: str, profile_name: str, customer: str = "ad
         _exec(api, "/user-manager/user-profile/add",
               **{"user": username, "profile": profile_name})
     except Exception as e:  # noqa: BLE001 — تلاش با مسیرهای دیگر
+        if _is_timeout_error(e):
+            # اتصال مرده/ناهمگام است؛ تلاش فرم دیگر روی همان سوکت فقط وقت تلف می‌کند (نسخه 1.3.180)
+            raise MikroTikClientError(
+                f"timeout: فعال‌سازی پروفایل «{profile_name}» برای «{username}» "
+                f"روی سرور طول کشید و سرور پاسخ نداد") from e
         errors.append(f"ROS7 user-profile/add: {e}")
     else:
         # ROS7: فعال‌سازی فوری انتساب جدید (اختیاری؛ نبود فرمان خطا نیست)
         try:
-            rows = _rows_where(api, "/user-manager/user-profile/print", "user", username)
+            rows = _rows_filtered(api, "/user-manager/user-profile", "user", username)
             target = next((r for r in rows if str(r.get("profile")) == profile_name), None)
             if target is not None:
                 _exec(api, "/user-manager/user-profile/activate-user-profile",
@@ -89,6 +141,10 @@ def _activate_profile(api, username: str, profile_name: str, customer: str = "ad
             _exec(api, "/user-manager/user/create-and-activate-profile", **args)
             return
         except Exception as e:  # noqa: BLE001
+            if _is_timeout_error(e):
+                raise MikroTikClientError(
+                    f"timeout: فعال‌سازی پروفایل «{profile_name}» برای «{username}» "
+                    f"روی سرور طول کشید و سرور پاسخ نداد") from e
             errors.append(f"v6 create-and-activate-profile: {e}")
     raise MikroTikClientError(
         f"فعال‌سازی پروفایل «{profile_name}» برای کاربر {username} روی سرور ناموفق بود: "
@@ -276,37 +332,44 @@ def ensure_profile_and_limitation(
     فقط برای سازگاری فراخوانی‌های قدیمی مانده و پیش‌فرضش ۷ است.
     """
     profile_name = f"vpn-{product_name}".replace(" ", "_")[:50]
-    with get_api(server_id) as api:
-        # بررسی وجود پروفایل
-        existing = _rows_where(api, "/user-manager/profile/print", "name", profile_name)
-        if not existing:
-            _exec(api, "/user-manager/profile/add", **{
-                "name": profile_name,
-                "validity": validity,
-            })
-        # محدودیت؛ نرخ همیشه استاندارد محصول (7M/7M) ست و روی لیمیت قبلی هم اصلاح می‌شود
-        lim_name = f"{profile_name}-lim"
-        _rate = f"{int(rate_limit_mb or 7)}M"
-        if not _rows_where(api, "/user-manager/limitation/print", "name", lim_name):
-            lim_args = {
-                "name": lim_name,
-                "transfer-limit": int(volume_bytes),
-                "rate-limit-rx": _rate,
-                "rate-limit-tx": _rate,
-            }
-            _exec(api, "/user-manager/limitation/add", **lim_args)
-        else:
-            # لیمیتیشن موجود: هم سرعت استاندارد و هم حجم دقیق محصول اصلاح می‌شود (1.3.147)
-            _set_limitation_rates_on_api(api, lim_name, _rate, _rate)
-            _set_limitation_volume_on_api(api, lim_name, volume_bytes)
-        # اتصال پروفایل به محدودیت (همیشه فعال)
-        if not _rows_where(api, "/user-manager/profile-limitation/print", "profile", profile_name):
-            _exec(api, "/user-manager/profile-limitation/add", **{
-                "profile": profile_name,
-                "limitation": lim_name,
-                "from-time": "0s",
-                "till-time": "23h59m59s",
-            })
+    try:
+        with get_api(server_id) as api:
+            # بررسی وجود پروفایل
+            existing = _rows_where(api, "/user-manager/profile/print", "name", profile_name)
+            if not existing:
+                _exec(api, "/user-manager/profile/add", **{
+                    "name": profile_name,
+                    "validity": validity,
+                })
+            # محدودیت؛ نرخ همیشه استاندارد محصول (7M/7M) ست و روی لیمیت قبلی هم اصلاح می‌شود
+            lim_name = f"{profile_name}-lim"
+            _rate = f"{int(rate_limit_mb or 7)}M"
+            if not _rows_where(api, "/user-manager/limitation/print", "name", lim_name):
+                lim_args = {
+                    "name": lim_name,
+                    "transfer-limit": int(volume_bytes),
+                    "rate-limit-rx": _rate,
+                    "rate-limit-tx": _rate,
+                }
+                _exec(api, "/user-manager/limitation/add", **lim_args)
+            else:
+                # لیمیتیشن موجود: هم سرعت استاندارد و هم حجم دقیق محصول اصلاح می‌شود (1.3.147)
+                _set_limitation_rates_on_api(api, lim_name, _rate, _rate)
+                _set_limitation_volume_on_api(api, lim_name, volume_bytes)
+            # اتصال پروفایل به محدودیت (همیشه فعال)
+            if not _rows_where(api, "/user-manager/profile-limitation/print", "profile", profile_name):
+                _exec(api, "/user-manager/profile-limitation/add", **{
+                    "profile": profile_name,
+                    "limitation": lim_name,
+                    "from-time": "0s",
+                    "till-time": "23h59m59s",
+                })
+    except MikroTikClientError as e:  # noqa: BLE001
+        if _is_timeout_error(e):
+            raise MikroTikClientError(
+                f"timeout: آماده‌سازی پروفایل «{profile_name}» روی سرور طول کشید "
+                f"و سرور پاسخ نداد") from e
+        raise
     return profile_name
 
 
@@ -466,6 +529,12 @@ def create_user(
                 created = True
                 break
             except Exception as e:  # noqa: BLE001 — تلاش با فرم دیگر
+                if _is_timeout_error(e):
+                    # سوکت مرده است؛ فرم دوم روی همان اتصال بی‌فایده است و فقط صدها
+                    # ثانیه وقت و تلاش مجدد هندلر را می‌سوزاند (نسخه 1.3.180)
+                    raise MikroTikClientError(
+                        f"timeout: ساخت کاربر «{username}» روی سرور طول کشید "
+                        f"و سرور پاسخ نداد") from e
                 last_exc = e
         if not created:
             raise MikroTikClientError(f"ساخت کاربر روی سرور ناموفق بود: {last_exc}")
