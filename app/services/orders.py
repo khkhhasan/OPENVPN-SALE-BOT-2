@@ -285,6 +285,9 @@ def mark_paid(order_id: int, paid_by: Optional[int] = None) -> Order:
                     buyer.support_admin_id = support_admin.id
                 db.commit()
             db.expunge(order)
+            db.close()
+            # اگر تسویهٔ بار اول خطا داده باشد، فراخوانی تکراری آن را کامل می‌کند (نسخه 1.3.173)
+            settle_commissions(order_id)
             return order
 
         order.status = "paid"

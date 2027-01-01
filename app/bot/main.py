@@ -79,7 +79,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    await q.answer()
+    try:
+        await q.answer()
+    except Exception:  # noqa: BLE001 — منقضی‌شدن callback نباید کلیک (مثل تأیید رسید) را خراب کند (نسخه 1.3.173)
+        pass
     data = q.data or ""
     tg_id = q.from_user.id
     # «حالت نما» (نسخه 1.3.166): مدیر اصلی به‌جای کاربر/مدیر میانی عمل می‌کند؛

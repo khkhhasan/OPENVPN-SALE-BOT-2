@@ -754,7 +754,10 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
     q = update.callback_query
     if await _deny(update, tg_id, "receipts"):
         return
-    admin_service.backfill_support_admins()
+    try:
+        admin_service.backfill_support_admins()
+    except Exception:  # noqa: BLE001 — به‌روزرسانی پشتیبان نباید تأیید رسید را متوقف کند
+        pass
     with SessionLocal() as db:
         pr = db.get(PaymentReceipt, receipt_id)
         if not pr or pr.status != "pending":
@@ -762,6 +765,11 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return
         order = db.get(Order, pr.order_id)
         user = db.get(User, pr.user_id)
+        if not order or not user:
+            await _show_pending_receipts(
+                update, tg_id,
+                notice="⛔ سفارش یا کاربر این رسید در دیتابیس یافت نشد.")
+            return
         admin_row = db.scalar(common.stmt_admin(tg_id))
         reviewer_id = admin_row.id if admin_row else None
         # مدیر عادی فقط رسیدِ واریز به کارت خودش (پشتیبان فروش کاربر با کارت
@@ -812,6 +820,43 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return
 
     if is_charge:
+        try:
+            if not already_credited:
+                wallet_svc.credit(user_id, amount, "receipt", receipt_id)
+            mark_paid(order_id, paid_by=tg_id)
+            with SessionLocal() as db:
+                pr = db.get(PaymentReceipt, receipt_id)
+                if pr:
+                    pr.status = "approved"
+                    pr.reviewed_by = reviewer_id
+                    db.commit()
+        except Exception as e:  # noqa: BLE001 — علت دقیق خطا به مدیر نمایش داده شود (نسخه 1.3.173)
+            await _show_pending_receipts(
+                update, tg_id,
+                notice=f"⚠️ ثبت نهایی رسید #{receipt_id} خطا داد؛ رسید همچنان در انتظار است و می‌توانید دوباره تأیید کنید:\n{e}")
+            return
+        try:
+            await context.bot.send_message(
+                chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.",
+                reply_markup=common.result_keyboard(user_tg, "wallet"))
+        except Exception:  # noqa: BLE001
+            pass
+        _ok_notice173 = f"✅ رسید #{receipt_id} تأیید شد و کیف پول شارژ شد."
+        try:
+            await _show_pending_receipts(update, tg_id, notice=_ok_notice173)
+        except Exception:  # noqa: BLE001 — خطای نمایش فهرست نباید تأیید انجام‌شده را خطادار نشان دهد
+            await safe_edit(q, _ok_notice173, reply_markup=back_only("admin"))
+        return
+
+    # سفارش محصول: ابتدا پروویژنینگ (بدون پرداخت پورسانت/شارژ در صورت خطای سرور)
+    try:
+        result = await asyncio.to_thread(provision_order, order_id)
+    except Exception as e:  # noqa: BLE001 — MikroTikClientError و هر خطای دیگر پروویژنینگ (نسخه 1.3.173)
+        await _show_pending_receipts(
+            update, tg_id,
+            notice=f"⚠️ فعال‌سازی سرویس ناموفق بود، رسید همچنان در انتظار است:\n{e}")
+        return
+    try:
         if not already_credited:
             wallet_svc.credit(user_id, amount, "receipt", receipt_id)
         mark_paid(order_id, paid_by=tg_id)
@@ -821,46 +866,31 @@ async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 pr.status = "approved"
                 pr.reviewed_by = reviewer_id
                 db.commit()
-        try:
-            await context.bot.send_message(
-                chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.",
-                reply_markup=common.result_keyboard(user_tg, "wallet"))
-        except Exception:  # noqa: BLE001
-            pass
-        await _show_pending_receipts(
-            update, tg_id, notice=f"✅ رسید #{receipt_id} تأیید شد و کیف پول شارژ شد.")
-        return
-
-    # سفارش محصول: ابتدا پروویژنینگ (بدون پرداخت پورسانت/شارژ در صورت خطای سرور)
-    try:
-        result = await asyncio.to_thread(provision_order, order_id)
-    except MikroTikClientError as e:
+    except Exception as e:  # noqa: BLE001 — سرویس فعال شده؛ ثبت نهایی با تأیید دوباره کامل می‌شود
         await _show_pending_receipts(
             update, tg_id,
-            notice=f"⚠️ پروویژنینگ روی MikroTik ناموفق بود، رسید همچنان در انتظار است:\n{e}")
+            notice=f"⚠️ سرویس فعال شد ولی ثبت نهایی رسید #{receipt_id} خطا داد؛ رسید در انتظار ماند و با تأیید دوباره کامل می‌شود:\n{e}")
         return
-    if not already_credited:
-        wallet_svc.credit(user_id, amount, "receipt", receipt_id)
-    mark_paid(order_id, paid_by=tg_id)
-    with SessionLocal() as db:
-        pr = db.get(PaymentReceipt, receipt_id)
-        if pr:
-            pr.status = "approved"
-            pr.reviewed_by = reviewer_id
-            db.commit()
-    expiry = fmt_dt(result["expires_at"])
+    expiry = fmt_dt(result.get("expires_at"))
+    _uname173 = str(result.get("username") or "")
+    _pass173 = str(result.get("password") or "")
     # به‌محض تأیید مدیر: پیام «پرداخت تأیید شد» + یوزر/پسورد جدا (قابل کپی) + فایل کانفیگ
     # برای کاربر فرستاده می‌شود؛ خطای ارسال هرکدام مانع بقیه نمی‌شود.
-    await common.deliver_account(
-        context.bot, user_tg, result,
-        intro_text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry),
-        with_credentials=not common.credentials_locked(result))
+    try:
+        await common.deliver_account(
+            context.bot, user_tg, result,
+            intro_text=PAYMENT_APPROVED.format(username=_uname173, expiry=expiry),
+            with_credentials=not common.credentials_locked(result))
+    except Exception:  # noqa: BLE001 — تحویل کاربر نباید تأیید ثبت‌شده را خراب کند
+        pass
     # مدیر در همان صفحه رسیدها می‌ماند تا رسیدهای بعدی را پشت سر هم بررسی کند؛
     # نتیجه این رسید بالای لیست به‌روز شده نمایش داده می‌شود.
-    await _show_pending_receipts(
-        update, tg_id,
-        notice=(f"✅ رسید #{receipt_id} تأیید و سرویس فعال شد.\n"
-                f"نام کاربری: {result['username']}\n🔑 رمز عبور: {result['password']}\nانقضا: {expiry}"))
+    _ok_notice173 = (f"✅ رسید #{receipt_id} تأیید و سرویس فعال شد.\n"
+                     f"نام کاربری: {_uname173}\n🔑 رمز عبور: {_pass173}\nانقضا: {expiry}")
+    try:
+        await _show_pending_receipts(update, tg_id, notice=_ok_notice173)
+    except Exception:  # noqa: BLE001 — خطای نمایش فهرست نباید تأیید انجام‌شده را خطادار نشان دهد
+        await safe_edit(q, _ok_notice173, reply_markup=back_only("admin"))
 
 
 # ---------------------------------------------------------------------------

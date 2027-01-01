@@ -1083,6 +1083,11 @@ async def _review_seller_receipt(update: Update, context, receipt_id: int,
             return
         order = db.get(Order, pr.order_id)
         user = db.get(User, pr.user_id)
+        if not order or not user:
+            await _show_seller_receipts(
+                update, tg_id,
+                notice="⛔ سفارش یا کاربر این رسید در دیتابیس یافت نشد.")
+            return
         seller_user_id = db.scalar(select(User.id).where(
             User.telegram_id == seller.telegram_id))
         _mine = bool(order and (order.seller_id == seller.id
@@ -1121,6 +1126,42 @@ async def _review_seller_receipt(update: Update, context, receipt_id: int,
             return
 
     if is_charge:
+        try:
+            if not already_credited:
+                wallet_svc.credit(user_id, amount, "receipt", receipt_id)
+            mark_paid(order_id, paid_by=tg_id)
+            with SessionLocal() as db:
+                pr = db.get(PaymentReceipt, receipt_id)
+                if pr:
+                    pr.status = "approved"
+                    pr.reviewed_by_seller_id = seller.id
+                    db.commit()
+        except Exception as e:  # noqa: BLE001 — علت دقیق خطا به نماینده نمایش داده شود (نسخه 1.3.173)
+            await _show_seller_receipts(
+                update, tg_id,
+                notice=f"⚠️ ثبت نهایی رسید #{receipt_id} خطا داد؛ رسید همچنان در انتظار است و می‌توانید دوباره تأیید کنید:\n{e}")
+            return
+        try:
+            await context.bot.send_message(
+                chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.",
+                reply_markup=common.result_keyboard(user_tg, "wallet"))
+        except Exception:  # noqa: BLE001
+            pass
+        _ok_notice173 = f"✅ رسید #{receipt_id} تأیید شد و کیف پول شارژ شد."
+        try:
+            await _show_seller_receipts(update, tg_id, notice=_ok_notice173)
+        except Exception:  # noqa: BLE001 — خطای نمایش فهرست نباید تأیید انجام‌شده را خطادار نشان دهد
+            await safe_edit(q, _ok_notice173, reply_markup=back_only("seller"))
+        return
+
+    try:
+        result = await asyncio.to_thread(provision_order, order_id)
+    except Exception as e:  # noqa: BLE001 — MikroTikClientError و هر خطای دیگر پروویژنینگ (نسخه 1.3.173)
+        await _show_seller_receipts(
+            update, tg_id,
+            notice=f"⚠️ فعال‌سازی سرویس ناموفق بود، رسید همچنان در انتظار است:\n{e}")
+        return
+    try:
         if not already_credited:
             wallet_svc.credit(user_id, amount, "receipt", receipt_id)
         mark_paid(order_id, paid_by=tg_id)
@@ -1130,41 +1171,27 @@ async def _review_seller_receipt(update: Update, context, receipt_id: int,
                 pr.status = "approved"
                 pr.reviewed_by_seller_id = seller.id
                 db.commit()
-        try:
-            await context.bot.send_message(
-                chat_id=user_tg, text=f"✅ کیف پول شما به مبلغ {rial(amount)} شارژ شد.",
-                reply_markup=common.result_keyboard(user_tg, "wallet"))
-        except Exception:  # noqa: BLE001
-            pass
-        await _show_seller_receipts(
-            update, tg_id, notice=f"✅ رسید #{receipt_id} تأیید شد و کیف پول شارژ شد.")
-        return
-
-    try:
-        result = await asyncio.to_thread(provision_order, order_id)
-    except MikroTikClientError as e:
+    except Exception as e:  # noqa: BLE001 — سرویس فعال شده؛ ثبت نهایی با تأیید دوباره کامل می‌شود
         await _show_seller_receipts(
             update, tg_id,
-            notice=f"⚠️ پروویژنینگ روی MikroTik ناموفق بود، رسید همچنان در انتظار است:\n{e}")
+            notice=f"⚠️ سرویس فعال شد ولی ثبت نهایی رسید #{receipt_id} خطا داد؛ رسید در انتظار ماند و با تأیید دوباره کامل می‌شود:\n{e}")
         return
-    if not already_credited:
-        wallet_svc.credit(user_id, amount, "receipt", receipt_id)
-    mark_paid(order_id, paid_by=tg_id)
-    with SessionLocal() as db:
-        pr = db.get(PaymentReceipt, receipt_id)
-        if pr:
-            pr.status = "approved"
-            pr.reviewed_by_seller_id = seller.id
-            db.commit()
-    expiry = fmt_dt(result["expires_at"])
-    await common.deliver_account(
-        context.bot, user_tg, result,
-        intro_text=PAYMENT_APPROVED.format(username=result["username"], expiry=expiry),
-        with_credentials=not common.credentials_locked(result))
-    await _show_seller_receipts(
-        update, tg_id,
-        notice=f"✅ رسید #{receipt_id} تأیید و سرویس مشتری فعال شد.\n"
-               f"نام کاربری: {result['username']}\n🔑 رمز عبور: {result['password']}\nانقضا: {expiry}")
+    expiry = fmt_dt(result.get("expires_at"))
+    _uname173 = str(result.get("username") or "")
+    _pass173 = str(result.get("password") or "")
+    try:
+        await common.deliver_account(
+            context.bot, user_tg, result,
+            intro_text=PAYMENT_APPROVED.format(username=_uname173, expiry=expiry),
+            with_credentials=not common.credentials_locked(result))
+    except Exception:  # noqa: BLE001 — تحویل کاربر نباید تأیید ثبت‌شده را خراب کند
+        pass
+    _ok_notice173 = (f"✅ رسید #{receipt_id} تأیید و سرویس مشتری فعال شد.\n"
+                     f"نام کاربری: {_uname173}\n🔑 رمز عبور: {_pass173}\nانقضا: {expiry}")
+    try:
+        await _show_seller_receipts(update, tg_id, notice=_ok_notice173)
+    except Exception:  # noqa: BLE001 — خطای نمایش فهرست نباید تأیید انجام‌شده را خطادار نشان دهد
+        await safe_edit(q, _ok_notice173, reply_markup=back_only("seller"))
 
 
 # ---------------------------------------------------------------------------

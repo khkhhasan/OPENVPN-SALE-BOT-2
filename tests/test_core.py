@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.172")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.173")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.172" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.173" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.172" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.173" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9766,4 +9766,111 @@ _asyncio.run(_adm_h.handle_callback(_upd172p, _ctx172p, f"adm:pvu:{_phu172_id}",
 _pv172p = _ctx172p.user_data.get("pv") or {}
 check("نمای کاربر placeholder میکروتیک از انتخاب‌گر جستجو باز می‌شود",
       _pv172p.get("kind") == "user" and int(_pv172p.get("tg") or 0) == -8883722)
+
+
+print("== مقاوم‌سازی تأیید رسید در برابر خطای پروویژنینگ/ثبت نهایی/نمایش (نسخه 1.3.173) ==")
+from app.models import WalletTransaction as _WT173
+with SessionLocal() as _db173:
+    _db173.add(User(telegram_id=8883731, first_name="ProvFail173", status="active"))
+    _db173.add(User(telegram_id=8883732, first_name="PayFail173", status="active"))
+    _db173.add(User(telegram_id=8883733, first_name="ShowFail173", status="active"))
+    _db173.add(User(telegram_id=8883734, first_name="SettleRetry173", status="active"))
+    _db173.commit()
+    _u173a_id = _db173.query(User).filter_by(telegram_id=8883731).first().id
+    _u173b_id = _db173.query(User).filter_by(telegram_id=8883732).first().id
+    _u173c_id = _db173.query(User).filter_by(telegram_id=8883733).first().id
+    _u173d_id = _db173.query(User).filter_by(telegram_id=8883734).first().id
+_orig_prov173 = _adm_h.provision_order
+_orig_mark173 = _adm_h.mark_paid
+_orig_show173 = _adm_h._show_pending_receipts
+
+_o173a = orders.create_order(_u173a_id, product_id, "card", idempotency_key="v173-provfail")
+with SessionLocal() as _db173a:
+    _db173a.add(_PR(order_id=_o173a.id, user_id=_u173a_id, photo_file_id="PH173A", status="pending"))
+    _db173a.commit()
+    _rc173a_id = _db173a.query(_PR).filter_by(order_id=_o173a.id).first().id
+def _boom_prov173(_oid):
+    raise RuntimeError("boom-prov-173")
+_adm_h.provision_order = _boom_prov173  # type: ignore
+try:
+    _upd173a, _q173a = _fake_cb(f"receipt:{_rc173a_id}:a", tg=111)
+    _ctx173a = _NS(user_data={}, bot=_AMock())
+    _asyncio.run(_adm_h._review_receipt(_upd173a, _ctx173a, _rc173a_id, "a", 111))
+finally:
+    _adm_h.provision_order = _orig_prov173  # type: ignore
+_txt173a = str(_q173a.edit_message_text.call_args.args[0])
+with SessionLocal() as _db173a2:
+    _st173a = _db173a2.get(_PR, _rc173a_id).status
+check("خطای عمومی پروویژنینگ هنگام تأیید رسید، علت دقیق را به مدیر نشان می‌دهد و رسید در انتظار می‌ماند",
+      "فعال‌سازی سرویس ناموفق بود" in _txt173a and "boom-prov-173" in _txt173a
+      and _st173a == "pending")
+
+_o173b = orders.create_order(_u173b_id, product_id, "card", idempotency_key="v173-payfail")
+with SessionLocal() as _db173b:
+    _db173b.add(_PR(order_id=_o173b.id, user_id=_u173b_id, photo_file_id="PH173B", status="pending"))
+    _db173b.commit()
+    _rc173b_id = _db173b.query(_PR).filter_by(order_id=_o173b.id).first().id
+def _boom_mark173(_oid, paid_by=None):
+    raise RuntimeError("boom-pay-173")
+_adm_h.provision_order = lambda _oid: {  # type: ignore
+    "username": "vpn173b", "password": "Pw173B", "server_id": server_id,
+    "server_name": "DE-1", "host": "127.0.0.1", "ovpn_port": 1194, "ovpn_proto": "tcp",
+    "expires_at": _dt.now(_tz.utc), "volume_limit_bytes": 0, "concurrent_limit": 3}
+_adm_h.mark_paid = _boom_mark173  # type: ignore
+try:
+    _upd173b, _q173b = _fake_cb(f"receipt:{_rc173b_id}:a", tg=111)
+    _ctx173b = _NS(user_data={}, bot=_AMock())
+    _asyncio.run(_adm_h._review_receipt(_upd173b, _ctx173b, _rc173b_id, "a", 111))
+    _txt173b1 = str(_q173b.edit_message_text.call_args.args[0])
+    _adm_h.mark_paid = _orig_mark173  # type: ignore
+    _upd173b2, _q173b2 = _fake_cb(f"receipt:{_rc173b_id}:a", tg=111)
+    _ctx173b2 = _NS(user_data={}, bot=_AMock())
+    _asyncio.run(_adm_h._review_receipt(_upd173b2, _ctx173b2, _rc173b_id, "a", 111))
+finally:
+    _adm_h.provision_order = _orig_prov173  # type: ignore
+    _adm_h.mark_paid = _orig_mark173  # type: ignore
+with SessionLocal() as _db173b2:
+    _st173b = _db173b2.get(_PR, _rc173b_id).status
+    _tx173b = (_db173b2.query(_WT173)
+               .filter_by(user_id=_u173b_id, ref_type="receipt", ref_id=_rc173b_id).count())
+check("خطای ثبت نهایی بعد از پروویژنینگ علت را نشان می‌دهد و تأیید دوباره رسید را کامل می‌کند",
+      "سرویس فعال شد ولی ثبت نهایی" in _txt173b1 and "boom-pay-173" in _txt173b1
+      and _st173b == "approved" and _tx173b == 1)
+
+_o173c = orders.create_wallet_charge_order(_u173c_id, 43210)
+with SessionLocal() as _db173c:
+    _db173c.add(_PR(order_id=_o173c.id, user_id=_u173c_id, photo_file_id="PH173C", status="pending"))
+    _db173c.commit()
+    _rc173c_id = _db173c.query(_PR).filter_by(order_id=_o173c.id).first().id
+async def _boom_show173(*_a, **_k):
+    raise RuntimeError("boom-show-173")
+_adm_h._show_pending_receipts = _boom_show173  # type: ignore
+try:
+    _upd173c, _q173c = _fake_cb(f"receipt:{_rc173c_id}:a", tg=111)
+    _ctx173c = _NS(user_data={}, bot=_AMock())
+    _asyncio.run(_adm_h._review_receipt(_upd173c, _ctx173c, _rc173c_id, "a", 111))
+finally:
+    _adm_h._show_pending_receipts = _orig_show173  # type: ignore
+_txt173c = str(_q173c.edit_message_text.call_args.args[0])
+with SessionLocal() as _db173c2:
+    _st173c = _db173c2.get(_PR, _rc173c_id).status
+check("خطای نمایش فهرست بعد از تأیید، تأیید انجام‌شده را خراب نمی‌کند",
+      "کیف پول شارژ شد" in _txt173c and _st173c == "approved")
+
+_o173d = orders.create_order(_u173d_id, product_id, "wallet", server_id=server_id,
+                             idempotency_key="v173-settle-retry")
+with SessionLocal() as _db173d:
+    _o173d_db = _db173d.get(Order, _o173d.id)
+    _o173d_db.status = "paid"
+    _db173d.commit()
+    _db173d.add(Commission(order_id=_o173d.id, beneficiary_user_id=_u173d_id,
+                           type="referrer", rate=10.0, amount=17345, status="pending"))
+    _db173d.commit()
+orders.mark_paid(_o173d.id)
+with SessionLocal() as _db173d2:
+    _comm173d = _db173d2.query(Commission).filter_by(order_id=_o173d.id).first()
+    _tx173d = (_db173d2.query(_WT173)
+               .filter_by(user_id=_u173d_id, ref_type="commission", ref_id=_o173d.id).count())
+check("فراخوانی دوباره mark_paid روی سفارش paid، تسویه جاافتاده را کامل می‌کند",
+      _comm173d is not None and _comm173d.status == "paid" and _tx173d == 1)
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
