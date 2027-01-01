@@ -120,6 +120,7 @@ _SETTINGS_SEARCH_INDEX = [
     ("⚙️ تنظیمات سیستم", "تنظیمات سیستم settings", "adm:settings", "settings"),
     ("🧪 اکانت تست رایگان", "تست رایگان اکانت تست", "adm:testcfg", "settings"),
     ("🔄 آپدیت ربات", "آپدیت بروزرسانی نسخه github", "adm:update", "settings"),
+    ("🧭 انتخاب نسخه خاص ربات", "نسخه خاص برگرد نسخه قبلی بازگشت دانگرید rollback انتخاب نسخه", "adm:versions", "settings"),
     ("💾 بکاپ", "بکاپ پشتیبان ساعت بکاپ کانال بکاپ ارسال خودکار backup", "adm:backup", "backup"),
     ("📤 خروجی Excel", "اکسل excel خروجی دانلود", "adm:exports", "reports"),
     ("🔧 حالت تعمیرات", "تعمیرات maintenance_mode خاموش روشن", "adm:settoggle:maintenance_mode", "settings"),
@@ -3397,9 +3398,69 @@ async def _show_update_admin(update: Update, tg_id: int):
             f"🌿 شعبه: {info['branch']}\n"
             f"📁 وضعیت فایل‌ها: {'تغییرات ذخیره‌نشده دارد' if info['dirty'] else 'تمیز'}\n\n"
             "با دکمه زیر آخرین نسخه از GitHub دریافت و نصب می‌شود و ربات "
-            "به‌صورت خودکار راه‌اندازی مجدد خواهد شد.")
-    kb = menu([[("🔄 دریافت و نصب آپدیت", "adm:updateNow")]], "admin")
+            "به‌صورت خودکار راه‌اندازی مجدد خواهد شد.\n"
+            "برای بازگشت به یک نسخه خاص، دکمه «انتخاب نسخه» را بزنید.")
+    kb = menu([
+        [("🔄 دریافت و نصب آپدیت", "adm:updateNow")],
+        [("🧭 انتخاب نسخه خاص / بازگشت", "adm:versions")],
+    ], "admin")
     await safe_edit(update.callback_query, text, reply_markup=kb)
+
+
+async def _show_versions_admin(update: Update, tg_id: int):
+    """فهرست نسخه‌های منتشرشده برای انتخاب نسخه خاص (فقط مدیر اصلی)."""
+    if await _deny(update, tg_id, "settings"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(update.callback_query,
+                        "⛔ انتخاب نسخه ربات فقط برای مدیر اصلی (Super Admin) مجاز است.",
+                        reply_markup=back_only("adm:update"))
+        return
+    await safe_edit(update.callback_query, "🧭 در حال دریافت فهرست نسخه‌ها از GitHub…",
+                    reply_markup=back_only("adm:update"))
+    info = await asyncio.to_thread(updater.repo_info)
+    versions = await asyncio.to_thread(updater.list_recent_versions, 15)
+    if not versions:
+        await safe_edit(update.callback_query,
+                        "⚠️ فهرست نسخه‌ها دریافت نشد (احتمالاً محدودیت دسترسی GitHub یا قطعی شبکه).\n"
+                        "چند دقیقه دیگر دوباره تلاش کنید.",
+                        reply_markup=back_only("adm:update"))
+        return
+    rows = []
+    for v in versions:
+        label = f"✅ نسخه جاری: {v}" if v == info["version"] else f"📦 نسخه {v}"
+        rows.append([(label, f"adm:ver:{v}")])
+    await safe_edit(update.callback_query,
+                    "🧭 نسخه موردنظر را انتخاب کنید:\n\n"
+                    f"🤖 نسخه جاری ربات: {info['version']}\n"
+                    "با انتخاب هر نسخه، همان نسخه نصب و ربات راه‌اندازی مجدد می‌شود. "
+                    "داده‌ها، تنظیمات و فایل‌های runtime دست‌نخورده می‌مانند.",
+                    reply_markup=menu(rows, "adm:update"))
+
+
+async def _confirm_version_admin(update: Update, tg_id: int, version: str):
+    """تأیید نهایی نصب نسخه انتخاب‌شده (فقط مدیر اصلی)."""
+    if await _deny(update, tg_id, "settings"):
+        return
+    if not _is_super_admin(tg_id):
+        await safe_edit(update.callback_query,
+                        "⛔ انتخاب نسخه ربات فقط برای مدیر اصلی (Super Admin) مجاز است.",
+                        reply_markup=back_only("adm:update"))
+        return
+    if not updater.is_valid_version(version):
+        await safe_edit(update.callback_query, "⚠️ نسخه نامعتبر است.",
+                        reply_markup=back_only("adm:versions"))
+        return
+    cur = updater.repo_info()["version"]
+    kb = menu([
+        [("✅ بله، نصب نسخه و ری‌استارت", f"adm:vergo:{version}")],
+        [("❌ انصراف", "adm:versions")],
+    ], "adm:versions")
+    await safe_edit(update.callback_query,
+                    f"🧭 نصب نسخه {version} روی نسخه جاری ({cur})؟\n\n"
+                    "⚠️ ربات چند ثانیه ری‌استارت می‌شود و کد نسخه انتخاب‌شده جایگزین کد فعلی خواهد شد.\n"
+                    "ستون‌های اضافه‌شده به دیتابیس توسط نسخه‌های جدیدتر حذف نمی‌شوند و مشکلی ایجاد نمی‌کنند.",
+                    reply_markup=kb)
 
 
 # ---------------------------------------------------------------------------
@@ -4814,6 +4875,50 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         f"📌 کامیت: {res['after']['commit']}\n"
                         f"📦 {res['deps']}\n\n"
                         "🔄 ربات در حال راه‌اندازی مجدد است؛ چند ثانیه بعد در دسترس خواهد بود.",
+                        reply_markup=back_only("admin"))
+        asyncio.create_task(_restart_after_update())
+    elif route == "versions":
+        await _show_versions_admin(update, tg_id)
+    elif route.startswith("ver:"):
+        await _confirm_version_admin(update, tg_id, route[4:].strip())
+    elif route.startswith("vergo:"):
+        version = route[6:].strip()
+        if await _deny(update, tg_id, "settings"):
+            return True
+        if not _is_super_admin(tg_id):
+            await safe_edit(q, "⛔ انتخاب نسخه ربات فقط برای مدیر اصلی (Super Admin) مجاز است.",
+                            reply_markup=back_only("adm:update"))
+            return True
+        if not updater.is_valid_version(version):
+            await safe_edit(q, "⚠️ نسخه نامعتبر است.",
+                            reply_markup=back_only("adm:versions"))
+            return True
+        await safe_edit(q, f"🧭 در حال دریافت نسخه {version} از GitHub و نصب آن…\n"
+                        "ممکن است تا یک دقیقه طول بکشد.",
+                        reply_markup=back_only("adm:update"))
+        try:
+            res = await asyncio.to_thread(updater.apply_version, version)
+        except Exception as e:  # noqa: BLE001
+            await safe_edit(q, f"⚠️ نصب نسخه انجام نشد:\n{str(e)[-1500:]}",
+                            reply_markup=back_only("adm:update"))
+            return True
+        try:
+            db = SessionLocal()
+            try:
+                admin_service._audit(db, "admin", tg_id, "bot_version_switch",
+                                     "bot", None,
+                                     {"target": version,
+                                      "resulting": res["after"]["version"]})
+                db.commit()
+            finally:
+                db.close()
+        except Exception:  # noqa: BLE001
+            pass
+        await safe_edit(q,
+                        f"✅ نسخه {version} نصب شد.\n"
+                        f"🤖 نسخه روی دیسک: {res['after']['version']}\n"
+                        f"📦 {res['deps']}\n\n"
+                        "🔄 ربات در حال راه‌اندازی مجدد است؛ چند ثانیه بعد با نسخه انتخاب‌شده در دسترس خواهد بود.",
                         reply_markup=back_only("admin"))
         asyncio.create_task(_restart_after_update())
     elif route == "backup":

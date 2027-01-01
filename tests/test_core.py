@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.145")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.184")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.145" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.184" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.145" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.184" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -8260,7 +8260,7 @@ check("ساخت محصول جدید: پروفایل هم‌مشخصات نبود
               and c["validity"] == "30d" for c in _ens143))
 
 
-print("== مدت ماهانه در کل ربات: هر ماه ۳۰ روز (نسخه 1.3.145) ==")
+print("== مدت ماهانه در کل ربات: هر ماه ۳۰ روز (نسخه 1.3.184) ==")
 check("برچسب مدت: 30 روز ← 1 ماه، 120 روز ← 4 ماه، 45 روز ← 1 ماه و 15 روز",
       admin_service.duration_days_label(30) == "1 ماه"
       and admin_service.duration_days_label(120) == "4 ماه"
@@ -8291,5 +8291,87 @@ admin_service.update_product_field(_name145.id, "duration_days", "2")
 check("با تغییر مدت به ۲ ماه، اسم محصول هم «2 ماه - 20 گیگ» می‌شود",
       admin_service.get_product(_name145.id).duration_days == 60
       and admin_service.get_product(_name145.id).name == "2 ماه - 20 گیگ")
+
+print("== انتخاب نسخه خاص از داخل ربات (نسخه 1.3.184) ==")
+import shutil as _shutil
+import tarfile as _tarfile
+import tempfile as _tempfile
+from pathlib import Path as _Path
+
+check("تشخیص فرمت معتبر نسخه",
+      _updater.is_valid_version("1.3.184") and _updater.is_valid_version("1.3.99"))
+check("رد فرمت‌های نامعتبر نسخه",
+      not any(_updater.is_valid_version(x) for x in
+              ["v1.3.184", "1.3", "1.3.184;rm", "../../etc", "", "1.3.184.5", "a.b.c"]))
+check("مرتب‌سازی نسخه‌ها عددی است",
+      _updater.version_key("1.3.210") > _updater.version_key("1.3.99") > _updater.version_key("1.3.9"))
+try:
+    _updater.apply_version("../1.2.3")
+    _bad_ver = False
+except ValueError:
+    _bad_ver = True
+check("apply_version با نسخه نامعتبر خطا می‌دهد", _bad_ver)
+
+# نصب آرشیو ساختگی روی پوشه موقت (بدون شبکه)
+_fake_root = _Path(_tempfile.mkdtemp(prefix="fakever-"))
+_src = _fake_root / "repo-9.9.9"
+(_src / "app").mkdir(parents=True)
+(_src / "app" / "version.py").write_text('APP_VERSION = "9.9.9"\n', encoding="utf-8")
+(_src / "app" / "main.py").write_text("# new main 9.9.9\n", encoding="utf-8")
+(_src / "requirements.txt").write_text("", encoding="utf-8")
+(_src / "data").mkdir()
+(_src / "data" / "evil.txt").write_text("evil", encoding="utf-8")
+_archive = _fake_root / "v9.9.9.tar.gz"
+with _tarfile.open(_archive, "w:gz") as _tf:
+    _tf.add(_src, arcname="repo-9.9.9")
+_fake_repo = _fake_root / "target"
+(_fake_repo / "app").mkdir(parents=True)
+(_fake_repo / "app" / "version.py").write_text('APP_VERSION = "1.0.0"\n', encoding="utf-8")
+(_fake_repo / "data").mkdir()
+(_fake_repo / "data" / "keep.txt").write_text("keepme", encoding="utf-8")
+(_fake_repo / ".env").write_text("TOKEN=keepme\n", encoding="utf-8")
+(_fake_repo / ".venv" / "bin").mkdir(parents=True)
+_stub_py = _fake_repo / ".venv" / "bin" / "python"
+_stub_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+_stub_py.chmod(0o755)
+_old_repo_dir = _updater.REPO_DIR
+_old_dl = _updater._download_tarball
+_updater.REPO_DIR = _fake_repo
+_updater._download_tarball = lambda url, dest: _shutil.copyfile(_archive, dest)
+try:
+    _apply_res = _updater.apply_version("9.9.9")
+finally:
+    _updater.REPO_DIR = _old_repo_dir
+    _updater._download_tarball = _old_dl
+check("apply_version کد نسخه جدید را جایگزین می‌کند",
+      "9.9.9" in (_fake_repo / "app" / "version.py").read_text(encoding="utf-8"))
+check("apply_version به داده‌های runtime دست نمی‌زند",
+      (_fake_repo / "data" / "keep.txt").read_text(encoding="utf-8") == "keepme"
+      and not (_fake_repo / "data" / "evil.txt").exists()
+      and (_fake_repo / ".env").read_text(encoding="utf-8") == "TOKEN=keepme\n")
+check("apply_version نسخه نتیجه را گزارش می‌کند",
+      _apply_res["target"] == "9.9.9" and _apply_res["after"]["version"] == "9.9.9")
+
+# صفحه آپدیت و انتخاب نسخه (بدون شبکه: فهرست نسخه‌ها ساختگی)
+_ctx = _NS(user_data={}, bot=_AMock())
+_upd, _q = _fake_cb("adm:update")
+_asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
+_cbs = [b.callback_data for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+check("صفحه آپدیت دکمه انتخاب نسخه دارد", "adm:versions" in _cbs)
+
+_old_lrv = _updater.list_recent_versions
+_updater.list_recent_versions = lambda limit=15: ["1.3.184", "1.3.145", "1.3.180"]
+try:
+    _upd, _q = _fake_cb("adm:versions")
+    _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:versions", 111))
+    _cbs = [b.callback_data for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    check("صفحه انتخاب نسخه دکمه هر نسخه را دارد",
+          "adm:ver:1.3.184" in _cbs and "adm:ver:1.3.145" in _cbs and "adm:ver:1.3.180" in _cbs)
+    _upd, _q = _fake_cb("adm:ver:1.3.145")
+    _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:ver:1.3.145", 111))
+    _cbs = [b.callback_data for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    check("صفحه تأیید نسخه دکمه نصب نهایی دارد", "adm:vergo:1.3.145" in _cbs)
+finally:
+    _updater.list_recent_versions = _old_lrv
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
