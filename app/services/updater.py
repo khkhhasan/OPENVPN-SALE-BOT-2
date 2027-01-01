@@ -120,7 +120,7 @@ def _github_headers() -> dict:
     return headers
 
 
-def list_recent_versions(limit: int = 15) -> list[str]:
+def list_recent_versions(limit: int = 60) -> list[str]:
     """فهرست تازه‌ترین نسخه‌های منتشرشده (تگ‌های vX.Y.Z) از GitHub؛ جدیدترین اول."""
     url = f"https://api.github.com/repos/{GITHUB_REPO_SLUG}/tags?per_page=100"
     req = urllib.request.Request(url, headers=_github_headers())
@@ -209,3 +209,33 @@ def apply_version(version: str) -> dict:
         deps_summary = "وابستگی‌ها نصب/به‌روز شدند."
     return {"target": version, "before": before,
             "after": repo_info(), "deps": deps_summary}
+
+# ---------------------------------------------------------------------------
+# نگاشت بیلدهای بک‌پورت (نسخه 1.3.279): شماره جدید = پایه + ۹۵
+# ---------------------------------------------------------------------------
+BACKPORT_OFFSET = 95
+BACKPORT_MIN_PATCH = 185    # اولین شماره بک‌پورت (بر اساس 1.3.90)
+BACKPORT_MAX_PATCH = 278    # آخرین شماره بک‌پورت (بر اساس 1.3.183)
+
+
+def display_version(tag_version: str) -> tuple[str, bool]:
+    """(نمایش نسخه پایه، آیا بیلد بک‌پورتِ دارای انتخاب نسخه است)"""
+    parts = str(tag_version or "").split(".")
+    if len(parts) == 3 and parts[0] == "1" and parts[1] == "3":
+        try:
+            p = int(parts[2])
+        except ValueError:
+            return tag_version, False
+        if BACKPORT_MIN_PATCH <= p <= BACKPORT_MAX_PATCH:
+            return f"1.3.{p - BACKPORT_OFFSET}", True
+    return tag_version, False
+
+
+def base_version() -> str:
+    """شماره نسخه پایه این بیلد (فقط در بک‌پورت‌ها در version.py ثبت شده؛ وگرنه '')."""
+    try:
+        txt = (REPO_DIR / "app" / "version.py").read_text(encoding="utf-8")
+        m = re.search(r'BASE_VERSION\s*=\s*"([^"]+)"', txt)
+        return m.group(1) if m else ""
+    except Exception:  # noqa: BLE001
+        return ""
