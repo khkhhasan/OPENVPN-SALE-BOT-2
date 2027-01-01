@@ -1068,7 +1068,7 @@ async def _show_seller_receipts(update: Update, tg_id: int, notice: str | None =
                     reply_markup=menu(rows, "seller"))
 
 
-_RECEIPT_PROVISION_TIMEOUT_SEC = 120
+_RECEIPT_PROVISION_TIMEOUT_SEC = 240
 
 
 async def _review_seller_receipt(update: Update, context, receipt_id: int,

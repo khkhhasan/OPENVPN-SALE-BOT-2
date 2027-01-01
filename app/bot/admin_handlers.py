@@ -749,7 +749,7 @@ async def _review_identity(update: Update, context: ContextTypes.DEFAULT_TYPE,
                     reply_markup=back_only("admin"))
 
 
-_RECEIPT_PROVISION_TIMEOUT_SEC = 120
+_RECEIPT_PROVISION_TIMEOUT_SEC = 240
 
 
 async def _review_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE,

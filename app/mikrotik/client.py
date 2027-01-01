@@ -51,15 +51,22 @@ _WORKING_API_MODE: dict[tuple, bool] = {}
 
 def _open_connection(srv: MikroTikServer, use_ssl: bool):
     """یک کانکشن با حالت مشخص (API-SSL یا API معمولی) باز می‌کند؛ خطا را بالا می‌دهد."""
-    return connect(
+    api = connect(
         host=srv.host,
         port=srv.api_ssl_port if use_ssl else srv.api_port,
         username=srv.username,
         password=decrypt(srv.password_encrypted),
         login_method=plain,  # روی کانال SSL امن است؛ بدون SSL فقط در شبکه خصوصی
         ssl_wrapper=_ssl_wrapper(use_ssl),
-        timeout=15,  # لینک‌های پرتأخیر/پرتردد (مثل سرور ایران) با مهلت خواندن ۱۰ ثانیه‌ای گاهی تایم‌اوت می‌گیرند (نسخه 1.3.175)
+        timeout=15,  # مهلت اتصال/لاگین؛ مهلت خواندن عملیات بعد از اتصال جدا ست می‌شود (نسخه 1.3.177)
     )
+    # بعد از اتصال و لاگین، مهلت بیکاری خواندن سوکت را بیشتر کن تا چاپ‌های سنگین
+    # UM روی سرور شلوغ (مثل ایران) وسط کار تایم‌اوت نگیرند (نسخه 1.3.177)
+    try:
+        api.protocol.transport.sock.settimeout(60)
+    except Exception:  # noqa: BLE001 — نبود مسیر سوکت (Mockها) نباید اتصال را خراب کند
+        pass
+    return api
 
 
 @contextmanager

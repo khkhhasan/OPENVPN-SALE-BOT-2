@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.176")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.177")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.176" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.177" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.176" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.177" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -9999,4 +9999,44 @@ with SessionLocal() as _db176c:
 check("تایم‌اوت پروویژنینگ هنگام تأیید رسید یک بار دیگر تلاش می‌شود و این بار رسید تأیید کامل می‌شود",
       _prov_calls176[0] == 2 and _st176 == "approved"
       and "تأیید و سرویس فعال شد" in _txt176)
+
+
+print("== مهلت خواندن عملیات بعد از اتصال و چاپ یک‌باره کاربران UM (نسخه 1.3.177) ==")
+class _Sock177:
+    def __init__(self):
+        self.timeouts = []
+    def settimeout(self, value):
+        self.timeouts.append(value)
+class _Transport177:
+    def __init__(self):
+        self.sock = _Sock177()
+class _Protocol177:
+    def __init__(self):
+        self.transport = _Transport177()
+class _Conn177:
+    def __init__(self):
+        self.protocol = _Protocol177()
+    def close(self):
+        pass
+    def __call__(self, path, **_kw):
+        return iter([])
+_fake177 = _Conn177()
+_orig_conn177 = _mt83.connect
+_mt83.connect = lambda host, port, username, password, login_method, ssl_wrapper, **_kw: _fake177
+try:
+    with _mt83.get_api(server_id) as _api177:
+        _ok177 = _api177 is _fake177
+finally:
+    _mt83.connect = _orig_conn177
+check("بعد از اتصال موفق، مهلت خواندن سوکت برای عملیات سنگین روی ۶۰ ثانیه ست می‌شود",
+      _ok177 and _fake177.protocol.transport.sock.timeouts == [60])
+
+_print_calls177 = []
+def _fake_api177(path, **_kw):
+    _print_calls177.append(path)
+    return iter([{"name": "someoneelse177"}, {"username": "target177", ".id": "*9"}])
+_found177 = um._find_um_user(_fake_api177, "target177")
+check("یافتن کاربر UM فقط یک چاپ کامل انجام می‌دهد و با هر دو نام فیلد پیدا می‌کند",
+      _print_calls177 == ["/user-manager/user/print"]
+      and len(_found177) == 1 and _found177[0].get(".id") == "*9")
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")

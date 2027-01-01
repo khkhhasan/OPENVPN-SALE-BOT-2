@@ -48,11 +48,16 @@ def _rows_where(api, path: str, key: str, value: str) -> list:
 
 
 def _find_um_user(api, username: str) -> list:
-    """یافتن کاربر UM با هر دو نام فیلد ممکن (name در ROS7 ،username در قدیمی)."""
-    rows = _rows_where(api, "/user-manager/user/print", "name", username)
-    if rows:
-        return rows
-    return _rows_where(api, "/user-manager/user/print", "username", username)
+    """یافتن کاربر UM با هر دو نام فیلد ممکن (name در ROS7 ،username در قدیمی).
+
+    فقط یک بار چاپ کامل انجام می‌شود؛ روی سرورهای شلوغ، چاپ دومِ فهرست کامل
+    کاربران خودش می‌توانست تایم‌اوت خواندن بدهد (نسخه 1.3.177).
+    """
+    out = []
+    for row in list(api("/user-manager/user/print")):
+        if str(row.get("name")) == str(username) or str(row.get("username")) == str(username):
+            out.append(row)
+    return out
 
 
 def _activate_profile(api, username: str, profile_name: str, customer: str = "admin") -> None:
