@@ -8292,4 +8292,28 @@ check("با تغییر مدت به ۲ ماه، اسم محصول هم «2 ماه
       admin_service.get_product(_name145.id).duration_days == 60
       and admin_service.get_product(_name145.id).name == "2 ماه - 20 گیگ")
 
+
+
+print("== انتخاب نسخه خاص از داخل ربات (بک‌پورت) ==")
+check("نگاشت نمایش نسخه بک‌پورت درست است",
+      _updater.display_version("1.3.271") == ("1.3.176", True)
+      and _updater.display_version("1.3.279") == ("1.3.279", False)
+      and _updater.display_version("1.3.184") == ("1.3.184", False))
+check("اعتبارسنجی فرمت نسخه در بک‌پورت",
+      _updater.is_valid_version("1.3.271") and not _updater.is_valid_version("../x"))
+_ctx = _NS(user_data={}, bot=_AMock())
+_old_lrv = _updater.list_recent_versions
+_updater.list_recent_versions = lambda limit=100: ["1.3.271", "1.3.176", "1.3.279"]
+try:
+    _upd, _q = _fake_cb("adm:versions")
+    _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:versions", 111))
+    _cbs = [b.callback_data for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    check("پیکر نسخه در بک‌پورت: بک‌پورت هست، اصلِ بدون انتخاب نسخه حذف شده",
+          "adm:ver:1.3.271:0" in _cbs and "adm:ver:1.3.176:0" not in _cbs
+          and "adm:ver:1.3.279:0" in _cbs)
+finally:
+    _updater.list_recent_versions = _old_lrv
+
+check("نسخه بک‌پورت درست ست شده است", APP_VERSION == "1.3.278")
+
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
