@@ -9368,7 +9368,7 @@ _asyncio.run(_usr_h.handle_text(_upd163c, _ctx163c, _ctx163c.user_data["state"],
 _163ccbs = _markup_cbs(_upd163c.message.reply_text.call_args.kwargs.get("reply_markup"))
 check("کاربر هم با نام اکانت میکروتیک معرفش را از لیست انتخاب می‌کند",
       "refpick:888270" in _163ccbs)
-print("== جستجو در همه کاربران یکجا (ربات + میکروتیک زنده) (نسخه 1.3.164) ==")
+print("== جستجو در همه کاربران یکجا (ربات + میکروتیک زنده) (نسخه 1.3.259) ==")
 with SessionLocal() as _db164:
     _owner164_id = _db164.query(User).filter_by(telegram_id=888270).first().id
     _target164_id = _db164.query(User).filter_by(telegram_id=888271).first().id
@@ -9439,4 +9439,28 @@ try:
           and _orphan_acc164.user_id == _ph2_164.id)
 finally:
     um.fetch_existing_users = _orig_fetch164
+
+
+print("== انتخاب نسخه خاص از داخل ربات (بک‌پورت) ==")
+check("نگاشت نمایش نسخه بک‌پورت درست است",
+      _updater.display_version("1.3.271") == ("1.3.176", True)
+      and _updater.display_version("1.3.279") == ("1.3.279", False)
+      and _updater.display_version("1.3.184") == ("1.3.184", False))
+check("اعتبارسنجی فرمت نسخه در بک‌پورت",
+      _updater.is_valid_version("1.3.271") and not _updater.is_valid_version("../x"))
+_ctx = _NS(user_data={}, bot=_AMock())
+_old_lrv = _updater.list_recent_versions
+_updater.list_recent_versions = lambda limit=100: ["1.3.271", "1.3.176", "1.3.279"]
+try:
+    _upd, _q = _fake_cb("adm:versions")
+    _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:versions", 111))
+    _cbs = [b.callback_data for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    check("پیکر نسخه در بک‌پورت: بک‌پورت هست، اصلِ بدون انتخاب نسخه حذف شده",
+          "adm:ver:1.3.271:0" in _cbs and "adm:ver:1.3.176:0" not in _cbs
+          and "adm:ver:1.3.279:0" in _cbs)
+finally:
+    _updater.list_recent_versions = _old_lrv
+
+check("نسخه بک‌پورت درست ست شده است", APP_VERSION == "1.3.259")
+
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
