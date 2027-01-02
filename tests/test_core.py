@@ -291,7 +291,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.122")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.217")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -422,7 +422,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.122" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.217" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -515,7 +515,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.122" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.217" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3819,7 +3819,7 @@ try:
                                         f"adm:mktlist:{server_id}:1:onlymk", 111))
     _only66_txt = str(_q.edit_message_text.call_args.args[0])
     _only66_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-    check("لیست زنده میکروتیک یکدست است: کاربر سابقاً فقط‌میکروتیک هم خودکار اکانت ربات شده و برچسب تفکیک ندارد (نسخه 1.3.122)",
+    check("لیست زنده میکروتیک یکدست است: کاربر سابقاً فقط‌میکروتیک هم خودکار اکانت ربات شده و برچسب تفکیک ندارد (نسخه 1.3.217)",
           "روی سرور: 3 کاربر" in _list66_txt
           and "مالک تلگرام: 889906" in _list66_txt
           and "بدون مالک (ایمپورت‌شده)" not in _list66_txt
@@ -6416,7 +6416,7 @@ check("تأیید: مبلغ از قیمت محصولات کم می‌شود و �
       and "به‌روز شدند" in str(_q121c.edit_message_text.call_args.args[0]))
 
 
-print("== یکی‌شدن کاربران میکروتیک و ربات + دکمه فعال/غیرفعال/تمدید همه‌جا (نسخه 1.3.122) ==")
+print("== یکی‌شدن کاربران میکروتیک و ربات + دکمه فعال/غیرفعال/تمدید همه‌جا (نسخه 1.3.217) ==")
 _orig_fetch122 = _prov_exp.um.fetch_existing_users
 _orig_vol122 = _prov_exp.um.get_all_volume_limits
 _orig_exp122 = _prov_exp.um.get_all_expiries
@@ -6546,5 +6546,29 @@ check("فهرست اکانت‌های محصول هم کنار هر اکانت �
       f"adm:accdis:{_ap122_id}:p{_p122.id}:1" in _markup_cbs(
           _q122pr.edit_message_text.call_args.kwargs["reply_markup"]))
 
+
+
+
+print("== انتخاب نسخه خاص از داخل ربات (بک‌پورت) ==")
+check("نگاشت نمایش نسخه بک‌پورت درست است",
+      _updater.display_version("1.3.271") == ("1.3.176", True)
+      and _updater.display_version("1.3.279") == ("1.3.279", False)
+      and _updater.display_version("1.3.184") == ("1.3.184", False))
+check("اعتبارسنجی فرمت نسخه در بک‌پورت",
+      _updater.is_valid_version("1.3.271") and not _updater.is_valid_version("../x"))
+_ctx = _NS(user_data={}, bot=_AMock())
+_old_lrv = _updater.list_recent_versions
+_updater.list_recent_versions = lambda limit=100: ["1.3.271", "1.3.176", "1.3.279"]
+try:
+    _upd, _q = _fake_cb("adm:versions")
+    _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:versions", 111))
+    _cbs = [b.callback_data for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    check("پیکر نسخه در بک‌پورت: بک‌پورت هست، اصلِ بدون انتخاب نسخه حذف شده",
+          "adm:ver:1.3.271:0" in _cbs and "adm:ver:1.3.176:0" not in _cbs
+          and "adm:ver:1.3.279:0" in _cbs)
+finally:
+    _updater.list_recent_versions = _old_lrv
+
+check("نسخه بک‌پورت درست ست شده است", APP_VERSION == "1.3.217")
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
