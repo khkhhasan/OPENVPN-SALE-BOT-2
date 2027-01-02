@@ -293,7 +293,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.180")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.275")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -424,7 +424,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.180" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.275" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -517,7 +517,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.180" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.275" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -10062,7 +10062,7 @@ try:
         _ok177 = _api177 is _fake177
 finally:
     _mt83.connect = _orig_conn177
-check("بعد از اتصال موفق، مهلت خواندن سوکت برای عملیات سنگین روی ۱۲۰ ثانیه ست می‌شود (نسخه 1.3.180)",
+check("بعد از اتصال موفق، مهلت خواندن سوکت برای عملیات سنگین روی ۱۲۰ ثانیه ست می‌شود (نسخه 1.3.275)",
       _ok177 and _fake177.protocol.transport.sock.timeouts == [120])
 
 _print_calls177 = []
@@ -10070,7 +10070,7 @@ def _fake_api177(path, **_kw):
     _print_calls177.append(path)
     return iter([{"name": "someoneelse177"}, {"username": "target177", ".id": "*9"}])
 _found177 = um._find_um_user(_fake_api177, "target177")
-check("یافتن کاربر UM: با نبود پشتیبانی از فیلتر سمت سرور به چاپ کامل برمی‌گردد و هر دو نام فیلد پیدا می‌شود (نسخه 1.3.180)",
+check("یافتن کاربر UM: با نبود پشتیبانی از فیلتر سمت سرور به چاپ کامل برمی‌گردد و هر دو نام فیلد پیدا می‌شود (نسخه 1.3.275)",
       _print_calls177 == ["/user-manager/user", "/user-manager/user/print",
                           "/user-manager/user", "/user-manager/user/print"]
       and len(_found177) == 1 and _found177[0].get(".id") == "*9")
@@ -10195,7 +10195,7 @@ _t179.join(timeout=10)
 check("دروازه API سقف انتظار دارد و پس از مهلت با خطای مشخص timeout برمی‌گردد (گیر بی‌نهایت ندارد)",
       "timeout" in _gate179_err)
 
-print("== چاپ فیلترشده سمت سرور در یافتن/ساخت کاربر UM و خطای مرحله‌دار تایم‌اوت (نسخه 1.3.180) ==")
+print("== چاپ فیلترشده سمت سرور در یافتن/ساخت کاربر UM و خطای مرحله‌دار تایم‌اوت (نسخه 1.3.275) ==")
 class _Query180:
     def __init__(self, api, base):
         self.api, self.base, self.words = api, base, []
@@ -10254,7 +10254,7 @@ _found180b = um._find_um_user(_api180, "old180user")
 _fq180b = [c for c in _api180.calls if c[0] == "filtered"]
 _found180c = um._find_um_user(_api180, "ghost180user")
 _full180 = [c for c in _api180.calls if c[0] == "FULL"]
-check("یافتن کاربر UM: چاپ فیلترشده سمت سرور با name وگرنه username، بدون چاپ کامل جدول (نسخه 1.3.180)",
+check("یافتن کاربر UM: چاپ فیلترشده سمت سرور با name وگرنه username، بدون چاپ کامل جدول (نسخه 1.3.275)",
       len(_found180a) == 1 and _found180a[0].get(".id") == "*1"
       and _fq180a == [("filtered", "/user-manager/user", ("?=name=name180user",))]
       and len(_found180b) == 1 and _found180b[0].get(".id") == "*2"
@@ -10268,7 +10268,7 @@ try:
 except Exception as _e180:
     _err180 = str(_e180)
 _api180.timeout_bases = set()
-check("تایم‌اوت خواندن کاربران: خطای مرحله‌دار timeout و بدون برگشت به چاپ کامل روی سوکت مرده (نسخه 1.3.180)",
+check("تایم‌اوت خواندن کاربران: خطای مرحله‌دار timeout و بدون برگشت به چاپ کامل روی سوکت مرده (نسخه 1.3.275)",
       "timeout" in _err180 and "یافتن" in _err180
       and len([c for c in _api180.calls if c[0] == "filtered"]) == 1
       and not [c for c in _api180.calls if c[0] == "FULL"])
@@ -10288,7 +10288,7 @@ try:
                                                  "/user-manager/user-profile/print")]
     _act180 = any(c[0] == "exec" and c[1] == "/user-manager/user-profile/activate-user-profile"
                   for c in _api180b.calls)
-    check("ساخت کاربر (مسیر تأیید رسید): فقط کوئری فیلترشده + ساخت و فعال‌سازی پروفایل، بدون چاپ کامل (نسخه 1.3.180)",
+    check("ساخت کاربر (مسیر تأیید رسید): فقط کوئری فیلترشده + ساخت و فعال‌سازی پروفایل، بدون چاپ کامل (نسخه 1.3.275)",
           _created180 == "fresh180user" and len(_adds180) == 1
           and _adds180[0][2].get("name") == "fresh180user" and _act180 and _full180b == [])
     _api180b.timeout_add = True
@@ -10299,9 +10299,33 @@ try:
     except Exception as _e180b:
         _err180b = str(_e180b)
     _adds180b = [c for c in _api180b.calls if c[0] == "exec" and c[1] == "/user-manager/user/add"]
-    check("تایم‌اوت هنگام ساخت کاربر: خطای مرحله‌دار و بدون تلاش فرم دوم روی سوکت مرده (نسخه 1.3.180)",
+    check("تایم‌اوت هنگام ساخت کاربر: خطای مرحله‌دار و بدون تلاش فرم دوم روی سوکت مرده (نسخه 1.3.275)",
           "timeout" in _err180b and "ساخت کاربر" in _err180b and len(_adds180b) == 1)
 finally:
     um.get_api = _orig_get_api180
+
+
+
+print("== انتخاب نسخه خاص از داخل ربات (بک‌پورت) ==")
+check("نگاشت نمایش نسخه بک‌پورت درست است",
+      _updater.display_version("1.3.271") == ("1.3.176", True)
+      and _updater.display_version("1.3.279") == ("1.3.279", False)
+      and _updater.display_version("1.3.184") == ("1.3.184", False))
+check("اعتبارسنجی فرمت نسخه در بک‌پورت",
+      _updater.is_valid_version("1.3.271") and not _updater.is_valid_version("../x"))
+_ctx = _NS(user_data={}, bot=_AMock())
+_old_lrv = _updater.list_recent_versions
+_updater.list_recent_versions = lambda limit=100: ["1.3.271", "1.3.176", "1.3.279"]
+try:
+    _upd, _q = _fake_cb("adm:versions")
+    _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:versions", 111))
+    _cbs = [b.callback_data for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    check("پیکر نسخه در بک‌پورت: بک‌پورت هست، اصلِ بدون انتخاب نسخه حذف شده",
+          "adm:ver:1.3.271:0" in _cbs and "adm:ver:1.3.176:0" not in _cbs
+          and "adm:ver:1.3.279:0" in _cbs)
+finally:
+    _updater.list_recent_versions = _old_lrv
+
+check("نسخه بک‌پورت درست ست شده است", APP_VERSION == "1.3.275")
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
