@@ -293,7 +293,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.100")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.195")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -424,7 +424,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.100" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.195" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -517,7 +517,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.100" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.195" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3686,7 +3686,7 @@ check("حذف سفارش فقط مدیر اصلی با تأیید؛ وابسته
       and _gone64b and f"#{_o64b_id} —" not in _after64b_txt
       and _prod64_del is True and admin_service.get_product(_prod64.id) is None)
 
-print("== پاک‌شدن سابقه چت برای همه مدیران در هر مرحله‌ای (نسخه‌های 1.3.65 و 1.3.100) ==")
+print("== پاک‌شدن سابقه چت برای همه مدیران در هر مرحله‌ای (نسخه‌های 1.3.65 و 1.3.195) ==")
 admin_service.set_setting("admin_msg_ids:2001", "[]")
 _common._TRACKED_MSG_IDS[2001] = [8101, 8102]
 _upd, _q = _fake_cb("main", tg=2001)
@@ -5439,7 +5439,7 @@ check("کاربر بدون یوزرنیم تلگرام: پایه یوزرنیم 
       and any(c.isdigit() for c in _r98n["username"].rsplit("_", 1)[-1]))
 
 
-print("== پاک‌شدن سابقه چت مدیران: ردیابی فایل/ویدئو + حذف ورودی فلو + /start مدیر میانی (نسخه 1.3.100) ==")
+print("== پاک‌شدن سابقه چت مدیران: ردیابی فایل/ویدئو + حذف ورودی فلو + /start مدیر میانی (نسخه 1.3.195) ==")
 from telegram.ext import ExtBot as _ExtBot100
 _bot100 = object.__new__(_bot_main._TrackingExtBot)
 _common._TRACKED_MSG_IDS.pop(111, None)
@@ -5485,5 +5485,29 @@ check("مدیر میانی با /start: پیام استارت و سابقه قب
       and _ctx100b.user_data == {})
 _common._TRACKED_MSG_IDS.pop(2001, None)
 
+
+
+
+print("== انتخاب نسخه خاص از داخل ربات (بک‌پورت) ==")
+check("نگاشت نمایش نسخه بک‌پورت درست است",
+      _updater.display_version("1.3.271") == ("1.3.176", True)
+      and _updater.display_version("1.3.279") == ("1.3.279", False)
+      and _updater.display_version("1.3.184") == ("1.3.184", False))
+check("اعتبارسنجی فرمت نسخه در بک‌پورت",
+      _updater.is_valid_version("1.3.271") and not _updater.is_valid_version("../x"))
+_ctx = _NS(user_data={}, bot=_AMock())
+_old_lrv = _updater.list_recent_versions
+_updater.list_recent_versions = lambda limit=100: ["1.3.271", "1.3.176", "1.3.279"]
+try:
+    _upd, _q = _fake_cb("adm:versions")
+    _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:versions", 111))
+    _cbs = [b.callback_data for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    check("پیکر نسخه در بک‌پورت: بک‌پورت هست، اصلِ بدون انتخاب نسخه حذف شده",
+          "adm:ver:1.3.271:0" in _cbs and "adm:ver:1.3.176:0" not in _cbs
+          and "adm:ver:1.3.279:0" in _cbs)
+finally:
+    _updater.list_recent_versions = _old_lrv
+
+check("نسخه بک‌پورت درست ست شده است", APP_VERSION == "1.3.195")
 
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
