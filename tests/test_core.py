@@ -293,7 +293,7 @@ from app.bot.admin_handlers import SRV_FIELD_FA, SRV_NEW_STEPS
 from app.bot import common as bot_common
 from contextlib import contextmanager as _cm
 
-check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.179")
+check("نسخه ربات 1.3.39 است", APP_VERSION == "1.3.274")
 check("فیلدهای پورت/پروتکل OpenVPN از فرم سرور حذف شدند",
       "ovpn_port" not in SRV_FIELD_FA and "ovpn_proto" not in SRV_FIELD_FA
       and all(k not in ("ovpn_port", "ovpn_proto") for k, _ in SRV_NEW_STEPS))
@@ -424,7 +424,7 @@ check("/start وضعیت و داده قبلی کاربر را کامل پاک م
 # --- اطلاعات آپدیت ---
 from app.services import updater as _updater
 _info = _updater.repo_info()
-check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.179" and bool(_info["commit"]))
+check("repo_info نسخه و کامیت را می‌خواند", _info["version"] == "1.3.274" and bool(_info["commit"]))
 
 print("== فاز ۳: تست دود هندلرهای تلگرام (SSL/حذف/ovpn/ویدئو/آپدیت) ==")
 from unittest.mock import AsyncMock as _AMock
@@ -517,7 +517,7 @@ _upd, _q = _fake_cb("adm:update")
 _ctx = _NS(user_data={}, bot=_AMock())
 _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:update", 111))
 check("صفحه آپدیت ربات نسخه جاری را نشان می‌دهد",
-      "1.3.179" in str(_q.edit_message_text.call_args.args[0]))
+      "1.3.274" in str(_q.edit_message_text.call_args.args[0]))
 admin_service.delete_server(srv_ui.id)
 
 
@@ -3022,7 +3022,7 @@ try:
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_imp_id}", 111))
     _pm_pw = _q.edit_message_text.call_args.kwargs["reply_markup"]
     _cbs_pw = _markup_cbs(_pm_pw)
-    check("بازشدن صفحه اکانت بدون رمز هیچ خواندن زنده‌ای ندارد: پسورد از دیتابیس است و دکمه خواندن دستی رمز حاضر است (نسخه 1.3.179)",
+    check("بازشدن صفحه اکانت بدون رمز هیچ خواندن زنده‌ای ندارد: پسورد از دیتابیس است و دکمه خواندن دستی رمز حاضر است (نسخه 1.3.274)",
           f"adm:accpwset:{_ac_imp_id}" in _cbs_pw and f"adm:accfg:{_ac_imp_id}" not in _cbs_pw
           and "ExistingPw123" not in str(_q.edit_message_text.call_args.args[0])
           and _pw_set_calls == [])
@@ -3082,7 +3082,7 @@ try:
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_imp3_id}", 111))
     _txt_auto = str(_q.edit_message_text.call_args.args[0])
     _cbs_auto = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-    check("از همان پیام اول جستجو: اطلاعات اکانت از دیتابیس حاضر است و رمز خودکار از سرور خوانده نمی‌شود؛ دکمه خواندن دستی رمز هست (نسخه 1.3.179)",
+    check("از همان پیام اول جستجو: اطلاعات اکانت از دیتابیس حاضر است و رمز خودکار از سرور خوانده نمی‌شود؛ دکمه خواندن دستی رمز هست (نسخه 1.3.274)",
           _auto_get == [] and _auto_set == []
           and "vpnadmimp3" in _txt_auto and "AutoPw999" not in _txt_auto
           and "📅 شروع:" in _txt_auto and "انقضا:" in _txt_auto
@@ -3094,7 +3094,7 @@ try:
     _auto_get.clear()
     _upd, _q = _fake_cb(f"adm:acc:{_ac_imp4_id}", tg=2001)
     _asyncio.run(_adm_h.handle_callback(_upd, _NS(user_data={}, bot=_AMock()), f"adm:acc:{_ac_imp4_id}", 2001))
-    check("هنگام نمایش کارت هیچ رمز خواندنی از سرور انجام نمی‌شود (نه مدیر اصلی نه پشتیبان؛ نسخه 1.3.179)",
+    check("هنگام نمایش کارت هیچ رمز خواندنی از سرور انجام نمی‌شود (نه مدیر اصلی نه پشتیبان؛ نسخه 1.3.274)",
           _auto_get == [] and _auto_set == [])
 finally:
     _prov_auto.um.get_user_password = _orig_get_auto
@@ -3205,7 +3205,7 @@ finally:
     _prov_exp.um.get_user_expiry = _orig_getexp
     _prov_exp.um.get_user_start = _orig_getstart_exp
     _prov_exp.um.get_user_password = _orig_getpw_exp
-check("با بازشدن اکانت ایمپورت‌شده هیچ خواندن زنده‌ای از سرور نیست: انقضا فقط از سینک روزانه ساعت ۲۴ می‌آید (نسخه 1.3.179)",
+check("با بازشدن اکانت ایمپورت‌شده هیچ خواندن زنده‌ای از سرور نیست: انقضا فقط از سینک روزانه ساعت ۲۴ می‌آید (نسخه 1.3.274)",
       _exp_calls == []
       and _common.fmt_dt(_exp_dt) not in str(_q.edit_message_text.call_args.args[0]))
 
@@ -3847,7 +3847,7 @@ try:
                                         f"adm:mktlist:{server_id}:1:q_mkt", 111))
     _only66_txt = str(_q.edit_message_text.call_args.args[0])
     _only66_cbs = _markup_cbs(_q.edit_message_text.call_args.kwargs["reply_markup"])
-    check("لیست میکروتیک از دیتابیس یکدست است: کاربر سابقاً فقط‌میکروتیک هم اکانت ربات است و برچسب تفکیک ندارد (نسخه 1.3.122/1.3.179)",
+    check("لیست میکروتیک از دیتابیس یکدست است: کاربر سابقاً فقط‌میکروتیک هم اکانت ربات است و برچسب تفکیک ندارد (نسخه 1.3.122/1.3.274)",
           "در ربات (آخرین سینک روزانه):" in _list66_txt
           and "(3 کاربر)" in _list66_txt
           and "مالک تلگرام: 889906" in _list66_txt
@@ -6119,7 +6119,7 @@ try:
             break
         _seen115e.add(_t115e)
         _txt115e_parts.append(_t115e)
-    _txt115e = "\n".join(_txt115e_parts)  # همه صفحه‌های فیلتر منقضیِ دیتابیس (نسخه 1.3.179)
+    _txt115e = "\n".join(_txt115e_parts)  # همه صفحه‌های فیلتر منقضیِ دیتابیس (نسخه 1.3.274)
     _upd115s, _q115s = _fake_cb("adm:allusersmkt", tg=2001)
     _asyncio.run(_adm_h.handle_callback(
         _upd115s, _NS(user_data={}, bot=_AMock()), "adm:allusersmkt", 2001))
@@ -6196,7 +6196,7 @@ try:
         _seen116.add(_t116)
         _txt116_parts.append(_t116)
         _cbs116 += _markup_cbs(_q116.edit_message_text.call_args.kwargs["reply_markup"])
-    _txt116 = "\n".join(_txt116_parts)  # همه صفحه‌های غیرفعال‌های دیتابیس (نسخه 1.3.179)
+    _txt116 = "\n".join(_txt116_parts)  # همه صفحه‌های غیرفعال‌های دیتابیس (نسخه 1.3.274)
     check("فیلتر غیرفعال‌های سرور: فقط disableهای روی میکروتیک دیده می‌شوند و دکمه فعال‌سازی دارند",
           "غیرفعال‌های روی سرور" in _txt116 and "tog116botexp" in _txt116
           and "tog116onlyoff" in _txt116 and "tog116onlyon" not in _txt116
@@ -6249,7 +6249,7 @@ try:
         _seen116u.add(_t116u)
         _txt116u_parts.append(_t116u)
         _cbs116u += _markup_cbs(_q116u.edit_message_text.call_args.kwargs["reply_markup"])
-    _txt116u = "\n".join(_txt116u_parts)  # همه صفحه‌های غیرفعالِ همه سرورها از دیتابیس (نسخه 1.3.179)
+    _txt116u = "\n".join(_txt116u_parts)  # همه صفحه‌های غیرفعالِ همه سرورها از دیتابیس (نسخه 1.3.274)
     check("نمای همه سرورها: فیلتر غیرفعال‌های سرور و دکمه‌های فعال/غیرفعال‌کردن هست",
           "tog116botacc" in _txt116u and "tog116botexp" in _txt116u
           and "tog116onlyon" not in _txt116u
@@ -7581,7 +7581,7 @@ _prov_exp.um.get_all_volume_limits = lambda _sid: {}
 _prov_exp.um.get_all_expiries = lambda _sid: {}
 _prov_exp.um.get_all_starts = lambda _sid: {}
 try:
-    _d129 = _prov_exp.list_mikrotik_users_for_admin(server_id, live=True)  # ایمپورت سینک روزانه شبیه‌سازی شود (نسخه 1.3.179)
+    _d129 = _prov_exp.list_mikrotik_users_for_admin(server_id, live=True)  # ایمپورت سینک روزانه شبیه‌سازی شود (نسخه 1.3.274)
 finally:
     _prov_exp.um.fetch_existing_users = _orig_fetch129
     _prov_exp.um.get_all_volume_limits = _orig_vol129
@@ -8811,7 +8811,7 @@ try:
           _r151b["pushed"] is True and ("vpn151b", "یادداشت مدیر ۱۵۱") in _pushed151
           and _151b_cmt == "یادداشت مدیر ۱۵۱")
     _r151c = provisioning.set_account_comment_for_admin(_cmt_a_id, "متن مدیر")
-    check("نسخه 1.3.179: متن مدیر در ربات ذخیره و روی MikroTik نوشته می‌شود (بدون خواندن لحظه‌ای)",
+    check("نسخه 1.3.274: متن مدیر در ربات ذخیره و روی MikroTik نوشته می‌شود (بدون خواندن لحظه‌ای)",
           _r151c["source"] == "bot" and _r151c["comment"] == "متن مدیر"
           and ("vpn151a", "متن مدیر") in _pushed151)
     _mt_comments151["vpn151b"] = ""
@@ -8938,7 +8938,7 @@ _root152 = os.path.join(os.path.dirname(__file__), "..")
 def _read152(rel):
     with open(os.path.join(_root152, rel), encoding="utf-8") as f:
         return f.read()
-check("اعلان رسید: کامنت از دیتابیس می‌آید و برایش به MikroTik وصل نمی‌شود (1.3.179)",
+check("اعلان رسید: کامنت از دیتابیس می‌آید و برایش به MikroTik وصل نمی‌شود (1.3.274)",
       "💬 کامنت اکانت" in _read152("app/bot/main.py")
       and "refresh_account_comment" not in _read152("app/bot/main.py"))
 check("فهرست رسیدهای در انتظار مدیر کامنت اکانت را نشان می‌دهد",
@@ -8981,7 +8981,7 @@ try:
     _pushed153.clear()
     _r153c = provisioning.set_server_user_comment_for_admin(
         server_id, "vpn153acc", "متن مدیر")
-    check("نسخه 1.3.179: از لیست هم متن مدیر در ربات و روی MikroTik ثبت می‌شود",
+    check("نسخه 1.3.274: از لیست هم متن مدیر در ربات و روی MikroTik ثبت می‌شود",
           _r153c["source"] == "bot" and _r153c["comment"] == "متن مدیر"
           and ("vpn153acc", "متن مدیر") in _pushed153)
     _r153d = provisioning.set_server_user_comment_for_admin(server_id, "vpn153acc", "-")
@@ -9011,10 +9011,10 @@ _root154 = os.path.join(os.path.dirname(__file__), "..")
 def _read154(rel):
     with open(os.path.join(_root154, rel), encoding="utf-8") as f:
         return f.read()
-check("صفحه اکانت کامنت را از دیتابیس می‌خواند؛ خواندن لحظه‌ای از MikroTik حذف شده (1.3.179)",
+check("صفحه اکانت کامنت را از دیتابیس می‌خواند؛ خواندن لحظه‌ای از MikroTik حذف شده (1.3.274)",
       "refresh_account_comment, acc_id" not in _read154("app/bot/admin_handlers.py")
       and 'if not c.get("comment")' not in _read154("app/bot/admin_handlers.py"))
-check("اعلان رسید تمدید کامنت را از دیتابیس می‌خواند (1.3.179)",
+check("اعلان رسید تمدید کامنت را از دیتابیس می‌خواند (1.3.274)",
       "refresh_account_comment" not in _read154("app/bot/main.py")
       and "and not _acc_cmt152" not in _read154("app/bot/main.py"))
 check("فهرست‌های MikroTik کامنت زنده سرور را می‌خوانند و در ربات ذخیره می‌کنند",
@@ -9437,7 +9437,7 @@ with SessionLocal() as _db164brand:
     _acc_brand164_id = _db164brand.query(UserAccount).filter_by(username="vpnbrand270").first().id
 _orig_fetch164 = um.fetch_existing_users
 def _fake_fetch164(sid):
-    raise AssertionError("search_all_users_for_ref نباید زنده از MikroTik بخواند (1.3.179)")
+    raise AssertionError("search_all_users_for_ref نباید زنده از MikroTik بخواند (1.3.274)")
 um.fetch_existing_users = _fake_fetch164
 try:
     _res164a = referral_svc.search_all_users_for_ref("vpnbrand270", exclude_user_id=_target164_id)
@@ -9732,7 +9732,7 @@ with SessionLocal() as _db170live:
     _db170live.commit()
 _orig_fetch170 = um.fetch_existing_users
 def _fake_fetch170(sid):
-    raise AssertionError("search_all_users_for_ref نباید زنده از MikroTik بخواند (1.3.179)")
+    raise AssertionError("search_all_users_for_ref نباید زنده از MikroTik بخواند (1.3.274)")
 um.fetch_existing_users = _fake_fetch170
 try:
     _live170a = referral_svc.search_all_users_for_ref("FatehiLive170")["mikrotik_users"]
@@ -9778,7 +9778,7 @@ with SessionLocal() as _db172:
     _db172.commit()
 
 def _fake_fetch172(sid):
-    raise AssertionError("search_all_users_for_ref نباید زنده از MikroTik بخواند (1.3.179)")
+    raise AssertionError("search_all_users_for_ref نباید زنده از MikroTik بخواند (1.3.274)")
 
 _orig_fetch172 = um.fetch_existing_users
 um.fetch_existing_users = _fake_fetch172
@@ -10104,7 +10104,7 @@ with _mt83.priority_api_mode():
 check("هنگام پروویژنینگ، ارتباط اولویت‌دار (تأیید رسید) از ارتباط خواندنی عادی جلو می‌افتد",
       _gate178_order == ["first", "prio", "normal"] and _prio_inside178
       and not _mt83._api_priority_active())
-print("== سینک روزانه ساعت ۲۴، تبدیل کاربران MikroTik به اکانت ربات و حذف خواندن زنده (نسخه 1.3.179) ==")
+print("== سینک روزانه ساعت ۲۴، تبدیل کاربران MikroTik به اکانت ربات و حذف خواندن زنده (نسخه 1.3.274) ==")
 _sched179 = _jobs.start_scheduler(schedule_backup=False)
 try:
     _job179 = _sched179.get_job("daily_mikrotik_sync")
@@ -10164,7 +10164,7 @@ with SessionLocal() as _db179b:
           and _new179.comment == "کاربر تازه میکروتیک ۱۷۹")
 _o_fet179b = um.fetch_existing_users
 def _boom179(_sid):
-    raise AssertionError("خواندن زنده در جستجو/فهرست ممنوع است (1.3.179)")
+    raise AssertionError("خواندن زنده در جستجو/فهرست ممنوع است (1.3.274)")
 um.fetch_existing_users = _boom179  # type: ignore
 try:
     _res179 = referral_svc.search_all_users_for_ref("mtuser179new")
@@ -10193,4 +10193,28 @@ _gate179_rel.set()
 _t179.join(timeout=10)
 check("دروازه API سقف انتظار دارد و پس از مهلت با خطای مشخص timeout برمی‌گردد (گیر بی‌نهایت ندارد)",
       "timeout" in _gate179_err)
+
+
+print("== انتخاب نسخه خاص از داخل ربات (بک‌پورت) ==")
+check("نگاشت نمایش نسخه بک‌پورت درست است",
+      _updater.display_version("1.3.271") == ("1.3.176", True)
+      and _updater.display_version("1.3.279") == ("1.3.279", False)
+      and _updater.display_version("1.3.184") == ("1.3.184", False))
+check("اعتبارسنجی فرمت نسخه در بک‌پورت",
+      _updater.is_valid_version("1.3.271") and not _updater.is_valid_version("../x"))
+_ctx = _NS(user_data={}, bot=_AMock())
+_old_lrv = _updater.list_recent_versions
+_updater.list_recent_versions = lambda limit=100: ["1.3.271", "1.3.176", "1.3.279"]
+try:
+    _upd, _q = _fake_cb("adm:versions")
+    _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:versions", 111))
+    _cbs = [b.callback_data for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    check("پیکر نسخه در بک‌پورت: بک‌پورت هست، اصلِ بدون انتخاب نسخه حذف شده",
+          "adm:ver:1.3.271:0" in _cbs and "adm:ver:1.3.176:0" not in _cbs
+          and "adm:ver:1.3.279:0" in _cbs)
+finally:
+    _updater.list_recent_versions = _old_lrv
+
+check("نسخه بک‌پورت درست ست شده است", APP_VERSION == "1.3.274")
+
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
