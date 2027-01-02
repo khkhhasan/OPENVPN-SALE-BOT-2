@@ -9325,7 +9325,7 @@ _asyncio.run(_usr_h.handle_callback(_upd162f, _ctx162f, "referral", 888261))
 _162fcbs = _markup_cbs(_q162f.edit_message_text.call_args.kwargs.get("reply_markup"))
 check("پنل معرفی: کاربر بدون معرف دکمه «ثبت معرف من» دارد، دارای معرف ندارد",
       "setref" in _162ecbs and "setref" not in _162fcbs)
-print("== جستجوی معرف در کاربران میکروتیک (نام اکانت) (نسخه 1.3.163) ==")
+print("== جستجوی معرف در کاربران میکروتیک (نام اکانت) (نسخه 1.3.258) ==")
 with SessionLocal() as _db163:
     _db163.add(User(telegram_id=888270, first_name="Owner163", username="owner163"))
     _db163.add(User(telegram_id=888271, first_name="Target163", username="target163"))
@@ -9368,4 +9368,28 @@ _asyncio.run(_usr_h.handle_text(_upd163c, _ctx163c, _ctx163c.user_data["state"],
 _163ccbs = _markup_cbs(_upd163c.message.reply_text.call_args.kwargs.get("reply_markup"))
 check("کاربر هم با نام اکانت میکروتیک معرفش را از لیست انتخاب می‌کند",
       "refpick:888270" in _163ccbs)
+
+
+print("== انتخاب نسخه خاص از داخل ربات (بک‌پورت) ==")
+check("نگاشت نمایش نسخه بک‌پورت درست است",
+      _updater.display_version("1.3.271") == ("1.3.176", True)
+      and _updater.display_version("1.3.279") == ("1.3.279", False)
+      and _updater.display_version("1.3.184") == ("1.3.184", False))
+check("اعتبارسنجی فرمت نسخه در بک‌پورت",
+      _updater.is_valid_version("1.3.271") and not _updater.is_valid_version("../x"))
+_ctx = _NS(user_data={}, bot=_AMock())
+_old_lrv = _updater.list_recent_versions
+_updater.list_recent_versions = lambda limit=100: ["1.3.271", "1.3.176", "1.3.279"]
+try:
+    _upd, _q = _fake_cb("adm:versions")
+    _asyncio.run(_adm_h.handle_callback(_upd, _ctx, "adm:versions", 111))
+    _cbs = [b.callback_data for row in _q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    check("پیکر نسخه در بک‌پورت: بک‌پورت هست، اصلِ بدون انتخاب نسخه حذف شده",
+          "adm:ver:1.3.271:0" in _cbs and "adm:ver:1.3.176:0" not in _cbs
+          and "adm:ver:1.3.279:0" in _cbs)
+finally:
+    _updater.list_recent_versions = _old_lrv
+
+check("نسخه بک‌پورت درست ست شده است", APP_VERSION == "1.3.258")
+
 print(f"\n🎉 همه تست‌ها پاس شدند ({len(passed)} مورد). DB تست: {_tmp}/app.db")
